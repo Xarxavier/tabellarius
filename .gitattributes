@@ -1,0 +1,4 @@
+* text=auto
+# Shell scripts and git hooks run under bash on Linux CI: always LF.
+*.sh text eol=lf
+.githooks/* text eol=lf

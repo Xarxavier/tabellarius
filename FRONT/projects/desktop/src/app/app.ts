@@ -1,0 +1,249 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  DestroyRef,
+  ElementRef,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { CommandPalette, Icon, PaletteItem, ToastHost, ToastService } from '@tab/ui';
+
+import { AssistantPanel } from './assistant/assistant-panel';
+import { CalendarPage } from './calendar/calendar-page';
+import { CalendarStore, visibleOccurrences } from './calendar/calendar-store';
+import { CalendarView } from './calendar/calendar-view';
+import { EventEditor } from './calendar/event-editor';
+import { DesktopBridge } from './desktop-bridge';
+import { Compose } from './mail/compose';
+import { formatClock } from './mail/mail-queries';
+import { CLOCK, MailStore } from './mail/mail-store';
+import { MailboxView } from './mail/mailbox-view';
+import { MessageList } from './mail/message-list';
+import { ReadingSheet } from './mail/reading-sheet';
+import { SyncService } from './mail/sync.service';
+import { Appearance } from './shell/appearance';
+import { Dock } from './shell/dock';
+import { KeyboardService } from './shell/keyboard.service';
+import { buildPaletteEntries, PaletteCommand } from './shell/palette-items';
+import { Settings } from './shell/settings';
+import { ShellState } from './shell/shell-state';
+import { SyncOverlay } from './shell/sync-overlay';
+import { LockScreen } from './vault/lock-screen';
+import { Vault } from './vault/vault';
+
+/** Delay before the first sync, so the shell paints first. */
+const FIRST_SYNC_DELAY_MS = 350;
+
+/** The desktop shell ("Glass HUD"): title bar, dock, list, sheet, assistant and overlays. */
+@Component({
+  selector: 'tab-root',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [
+    AssistantPanel,
+    CalendarPage,
+    EventEditor,
+    CommandPalette,
+    Compose,
+    Dock,
+    Icon,
+    LockScreen,
+    MessageList,
+    ReadingSheet,
+    Settings,
+    SyncOverlay,
+    ToastHost,
+  ],
+  templateUrl: './app.html',
+  styleUrl: './app.css',
+})
+export class App {
+  protected readonly shell = inject(ShellState);
+  protected readonly sync = inject(SyncService);
+  protected readonly vault = inject(Vault);
+  private readonly store = inject(MailStore);
+  protected readonly calendar = inject(CalendarView);
+  private readonly calendarStore = inject(CalendarStore);
+  private readonly view = inject(MailboxView);
+  private readonly appearance = inject(Appearance);
+  private readonly toasts = inject(ToastService);
+  private readonly bridge = inject(DesktopBridge);
+  private readonly now = inject(CLOCK);
+  private readonly host = inject(ElementRef<HTMLElement>);
+  private readonly cmdButton = viewChild.required<ElementRef<HTMLButtonElement>>('cmd');
+  private readonly orbButton = viewChild<ElementRef<HTMLButtonElement>>('orb');
+
+  protected readonly paletteQuery = signal('');
+  private paletteOpener: HTMLElement | null = null;
+
+  private readonly paletteEntries = computed(() =>
+    buildPaletteEntries(this.paletteQuery(), {
+      accounts: this.store.accounts(),
+      messages: this.store.messages(),
+      now: this.now(),
+      assistantOpen: this.shell.assistantOpen(),
+      settingsOpen: this.shell.settingsOpen(),
+      density: this.appearance.density(),
+      module: this.shell.module(),
+      upcoming: this.upcoming(),
+      displayTz: this.calendar.displayTz(),
+    }),
+  );
+
+  /** Next 60 days of events, for palette search. */
+  private readonly upcoming = computed(() => {
+    const now = this.now();
+    return visibleOccurrences(
+      this.calendarStore.events(),
+      this.calendarStore.calendars(),
+      now,
+      new Date(now.getTime() + 60 * 86_400_000),
+      this.calendar.displayTz(),
+    );
+  });
+  protected readonly paletteItems = computed(() => this.paletteEntries().map((e) => e.item));
+
+  protected readonly syncLabel = computed(() => {
+    if (this.sync.syncing()) return 'Syncing…';
+    const at = this.sync.lastSyncedAt();
+    return at ? `Synced ${formatClock(at)}` : 'Not synced yet';
+  });
+
+  constructor() {
+    const keyboard = inject(KeyboardService);
+    const unregister = keyboard.register(
+      { key: 'k', ctrl: true },
+      () => (this.shell.paletteOpen() ? this.closePalette(true) : this.openPalette()),
+      { inInputs: true },
+    );
+    const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const timer = setTimeout(() => void this.sync.start(), reduced ? 0 : FIRST_SYNC_DELAY_MS);
+    inject(DestroyRef).onDestroy(() => {
+      unregister();
+      clearTimeout(timer);
+    });
+  }
+
+  protected openPalette(): void {
+    if (this.vault.state() === 'locked' || this.shell.paletteOpen()) return;
+    this.paletteOpener = document.activeElement as HTMLElement | null;
+    this.paletteQuery.set('');
+    this.shell.paletteOpen.set(true);
+  }
+
+  protected closePalette(restoreFocus: boolean): void {
+    if (!this.shell.paletteOpen()) return;
+    this.shell.paletteOpen.set(false);
+    if (!restoreFocus) return;
+    const opener = this.paletteOpener;
+    if (opener && opener !== document.body && document.contains(opener)) opener.focus();
+    else this.cmdButton().nativeElement.focus();
+  }
+
+  protected runPalette(item: PaletteItem): void {
+    const entry = this.paletteEntries().find((e) => e.item.id === item.id);
+    this.closePalette(false);
+    if (entry) this.execute(entry.command);
+    // Don't leave focus on something that just disappeared.
+    requestAnimationFrame(() => {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || active === document.body || !document.contains(active)) this.focusList();
+    });
+  }
+
+  private execute(command: PaletteCommand): void {
+    switch (command.type) {
+      case 'compose':
+        this.shell.openCompose();
+        break;
+      case 'sync':
+        void this.sync.start();
+        break;
+      case 'assistant':
+        this.setAssistant(!this.shell.assistantOpen());
+        break;
+      case 'settings':
+        this.toggleSettings();
+        break;
+      case 'density':
+        this.toasts.show(`Density: ${this.appearance.toggleDensity()}`);
+        break;
+      case 'lock':
+        this.lockVault();
+        break;
+      case 'folder':
+        this.shell.settingsOpen.set(false);
+        this.shell.module.set('mail');
+        this.view.navigate(command.scope, command.folder);
+        break;
+      case 'message':
+        this.shell.settingsOpen.set(false);
+        this.shell.module.set('mail');
+        this.view.goTo(command.id);
+        break;
+      case 'module':
+        this.shell.settingsOpen.set(false);
+        this.shell.module.set(command.module);
+        break;
+      case 'newEvent':
+        this.shell.settingsOpen.set(false);
+        this.shell.module.set('calendar');
+        this.calendar.createAt(this.calendar.anchor());
+        break;
+      case 'today':
+        this.shell.settingsOpen.set(false);
+        this.shell.module.set('calendar');
+        this.calendar.goToday();
+        break;
+      case 'calendarView':
+        this.shell.settingsOpen.set(false);
+        this.shell.module.set('calendar');
+        this.calendar.setView(command.view);
+        break;
+      case 'event': {
+        const occurrence = this.upcoming().find((o) => o.key === command.key);
+        if (!occurrence) break;
+        this.shell.settingsOpen.set(false);
+        this.shell.module.set('calendar');
+        this.calendar.goTo(this.calendar.dateOf(occurrence.start));
+        this.calendar.editor.set({ mode: 'edit', occurrence });
+        break;
+      }
+    }
+  }
+
+  protected setAssistant(open: boolean): void {
+    this.shell.assistantOpen.set(open);
+    if (!open) requestAnimationFrame(() => this.orbButton()?.nativeElement.focus());
+  }
+
+  protected toggleSettings(): void {
+    this.shell.settingsOpen.update((open) => !open);
+  }
+
+  protected lockVault(): void {
+    this.closePalette(false);
+    this.vault.lock();
+  }
+
+  protected afterUnlock(): void {
+    requestAnimationFrame(() => this.focusList());
+  }
+
+  protected windowControl(action: 'minimize' | 'maximize' | 'close'): void {
+    if (!this.bridge.available) {
+      this.toasts.show('Window controls work in the desktop app');
+      return;
+    }
+    if (action === 'minimize') void this.bridge.minimize();
+    else if (action === 'maximize') void this.bridge.toggleMaximize();
+    else void this.bridge.close();
+  }
+
+  private focusList(): void {
+    const root = this.host.nativeElement as HTMLElement;
+    const target = root.querySelector<HTMLElement>('.card-main[tabindex="0"]') ?? this.cmdButton().nativeElement;
+    target.focus();
+  }
+}

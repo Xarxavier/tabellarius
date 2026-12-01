@@ -1,0 +1,59 @@
+import { inject, Injectable } from '@angular/core';
+import { ToastService } from '@tab/ui';
+
+import { CalendarStore } from './calendar-store';
+import { CalendarView } from './calendar-view';
+import { Occurrence } from './models';
+import { addMinutesLocal, formatLocal, instantOf, wallTimeOf } from './tz';
+
+/** Calendar edits with toasts and undo: drag/keyboard moves, resizes, deletes. */
+@Injectable({ providedIn: 'root' })
+export class CalendarActions {
+  private readonly store = inject(CalendarStore);
+  private readonly view = inject(CalendarView);
+  private readonly toasts = inject(ToastService);
+
+  /**
+   * Moves an occurrence by `startDelta` minutes and changes its end by `endDelta` minutes,
+   * measured on the display zone's wall clock, then stored in the event's own zone.
+   */
+  shift(occurrence: Occurrence, startDelta: number, endDelta: number): void {
+    if (!startDelta && !endDelta) return;
+    const event = occurrence.event;
+    let start: string;
+    let end: string;
+    if (event.allDay) {
+      const days = Math.round(startDelta / 1440);
+      const endDays = Math.round(endDelta / 1440);
+      if (!days && !endDays) return;
+      start = formatLocal(addMinutesLocal(wallTimeOf(occurrence.start, this.view.displayTz()), days * 1440));
+      end = formatLocal(addMinutesLocal(wallTimeOf(occurrence.end, this.view.displayTz()), endDays * 1440));
+    } else {
+      const display = this.view.displayTz();
+      const tz = event.tzid ?? display;
+      const move = (instant: Date, delta: number) =>
+        formatLocal(wallTimeOf(instantOf(addMinutesLocal(wallTimeOf(instant, display), delta), display), tz));
+      start = move(occurrence.start, startDelta);
+      end = move(occurrence.end, endDelta);
+    }
+    if (end <= start) {
+      this.toasts.show('An event must end after it starts');
+      return;
+    }
+    const undo = this.store.move(event.uid, occurrence.recurrenceId, start, end, 'occurrence');
+    const what = startDelta === endDelta ? 'moved' : 'resized';
+    this.toasts.show(event.rrule ? `Occurrence ${what}` : `Event ${what}`, undo);
+  }
+
+  delete(occurrence: Occurrence): void {
+    const recurring = !!occurrence.event.rrule;
+    const undo = recurring
+      ? this.store.deleteOccurrence(occurrence.uid, occurrence.recurrenceId)
+      : this.store.delete(occurrence.uid);
+    this.toasts.show(recurring ? 'Occurrence deleted' : 'Event deleted', undo);
+  }
+
+  deleteSeries(occurrence: Occurrence): void {
+    this.toasts.show('Series deleted', this.store.delete(occurrence.uid));
+  }
+}

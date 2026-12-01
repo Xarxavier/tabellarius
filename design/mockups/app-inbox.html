@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabellarius — Inbox, suspicious message</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  .subject { font-size: 26px; line-height: 1.2; letter-spacing: -.02em; }
+  .from-row { display: flex; align-items: center; gap: 14px; }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; flex: none; display: inline-flex; align-items: center; justify-content: center; background: var(--s3); color: var(--tx-2); font-family: var(--f-head); font-weight: 600; }
+
+  .sec-banner { border: 1px solid var(--warn-line); background: var(--warn-bg); border-radius: var(--r-l); overflow: hidden; }
+  .sec-head { display: flex; align-items: flex-start; gap: 14px; padding: 18px 20px; }
+  .sec-icon { width: 40px; height: 40px; flex: none; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: rgba(255,181,71,.14); color: var(--warn); }
+  .sec-head h2 { font-size: 17px; color: #ffd9a0; }
+  .findings { list-style: none; margin: 0; padding: 0 20px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .finding { display: flex; gap: 12px; padding: 14px; border-radius: var(--r-m); background: rgba(7,9,13,.55); border: 1px solid rgba(255,181,71,.16); }
+  .finding .ico { color: var(--warn); margin-top: 2px; }
+  .finding.risk .ico { color: var(--risk); }
+  .finding strong { display: block; font-weight: 600; font-size: 14px; }
+  .finding p { font-size: 13.5px; color: var(--tx-2); margin-top: 2px; }
+  .finding code { font-family: var(--f-mono); font-size: 12.5px; color: var(--tx); overflow-wrap: anywhere; }
+  .sec-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 16px 20px; }
+  .reveal { border-top: 1px solid rgba(255,181,71,.18); }
+  .reveal summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 20px; font-weight: 500; color: var(--tx); }
+  .reveal summary::-webkit-details-marker { display: none; }
+  .reveal summary:hover { background: rgba(255,181,71,.05); }
+  .reveal[open] summary .chev { transform: rotate(180deg); }
+  .reveal-body { padding: 4px 20px 20px; display: flex; flex-direction: column; gap: 10px; }
+  .xray { font-family: var(--f-mono); font-size: 13px; line-height: 1.7; background: var(--bg); border: 1px solid var(--line-2); border-radius: var(--r-m); padding: 14px 16px; color: var(--tx-2); position: relative; }
+  .xray .tag { color: var(--warn-tx); }
+
+  .mail-body { max-width: 680px; font-size: 15px; line-height: 1.7; color: #d5dbe4; display: flex; flex-direction: column; gap: 14px; }
+  .blocked-link { color: var(--tx-2); text-decoration: line-through; text-decoration-color: var(--warn); }
+  .attach { display: inline-flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: var(--r-m); border: 1px solid rgba(255,122,107,.4); background: rgba(255,122,107,.06); align-self: flex-start; }
+  .attach .ico { color: var(--risk); }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stage-caption"><span>Tabellarius · Inbox with a suspicious message selected</span><a href="index.html">All screens</a></div>
+
+  <div class="window" role="application" aria-label="Tabellarius">
+    <header class="titlebar">
+      <a class="brand" href="#">
+        <svg width="22" height="22" viewBox="0 0 32 32" fill="none" stroke-width="1.8" aria-hidden="true"><ellipse cx="16" cy="16" rx="14" ry="6" transform="rotate(-25 16 16)" stroke="var(--acc)" opacity=".75"/><rect x="9" y="11" width="14" height="10" rx="1.5" stroke="currentColor"/><path d="m9 12.5 7 5 7-5" stroke="currentColor"/><circle cx="28.7" cy="10.1" r="2" fill="var(--acc)"/></svg>
+        Tabellarius
+      </a>
+      <label class="search">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span class="sr-only">Search mail</span>
+        <input type="search" placeholder="Search all accounts">
+        <span class="kbd">Ctrl K</span>
+      </label>
+      <span class="sync-pill" role="status"><span class="sync-dot" aria-hidden="true"></span>Synced 09:44</span>
+      <button class="btn btn-ghost" type="button" style="min-height: 32px; padding: 0 12px; font-size: 13px">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--acc)"><path d="M12 3c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7z"/></svg>
+        Assistant
+      </button>
+      <div class="winctl">
+        <button type="button" aria-label="Minimize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+        <button type="button" aria-label="Maximize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+        <button class="close" type="button" aria-label="Close"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <nav class="rail" aria-label="Mailboxes">
+        <button class="btn btn-primary" type="button" style="justify-content: flex-start; margin: 2px 0 8px">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+          New message
+        </button>
+        <a class="rail-item is-active" href="#" aria-current="page">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5 5h14l2 8v6H3v-6z"/></svg>
+          Unified inbox <span class="count">18</span>
+        </a>
+        <a class="rail-item" href="#">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/><path d="M12 8v5M12 16h.01"/></svg>
+          Quarantine <span class="count" style="color: var(--warn-tx)">2</span>
+        </a>
+
+        <div class="rail-label">Accounts</div>
+        <a class="rail-item" href="#"><span class="acct-dot" style="background: #8fa8ff" aria-hidden="true"></span>Work · Microsoft 365<span class="count">12</span></a>
+        <a class="rail-item" href="#"><span class="acct-dot" style="background: #c79bff" aria-hidden="true"></span>Personal · Gmail<span class="count">5</span></a>
+        <a class="rail-item" href="#"><span class="acct-dot" style="background: #7fd48a" aria-hidden="true"></span>Club · IMAP<span class="count">1</span></a>
+
+        <div class="rail-label">Folders</div>
+        <a class="rail-item" href="#"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>Flagged</a>
+        <a class="rail-item" href="#"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>Drafts<span class="count">2</span></a>
+        <a class="rail-item" href="#"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/></svg>Sent</a>
+        <a class="rail-item" href="#"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8M10 12h4"/></svg>Archive</a>
+        <a class="rail-item" href="#"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>Trash</a>
+
+        <div style="margin-top: auto; display: flex; flex-direction: column; gap: 4px; padding-top: 12px; border-top: 1px solid var(--line)">
+          <div class="rail-item" style="cursor: default"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--acc)"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0"/></svg>Vault unlocked</div>
+          <button class="rail-item" type="button"><span class="avatar" style="width: 24px; height: 24px; font-size: 11px" aria-hidden="true">U</span>user@example.com</button>
+        </div>
+      </nav>
+
+      <section class="list" aria-label="Messages">
+        <div class="list-head">
+          <h1>Unified inbox</h1>
+          <button class="icon-btn" type="button" aria-label="Sort and filter"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg></button>
+        </div>
+        <div class="chips" role="group" aria-label="Filter">
+          <button class="chip" type="button" aria-pressed="true">All</button>
+          <button class="chip" type="button" aria-pressed="false">Unread</button>
+          <button class="chip" type="button" aria-pressed="false"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--warn)"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/></svg>Flagged by security</button>
+        </div>
+        <ul class="msgs">
+          <li class="msg is-selected is-unread" aria-current="true" style="--sel: var(--warn)">
+            <span class="from">Example Bank Security</span><span class="time">09:42</span>
+            <span class="subj">Action required: your account is limited</span>
+            <span class="snip">We noticed unusual activity. Confirm your details within 24 hours to avoid…</span>
+            <span class="meta"><span class="badge badge-warn">SUSPICIOUS · 4</span><span class="badge"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true" style="width: 11px; height: 11px"><path d="m21 12-8.5 8.5a5 5 0 0 1-7-7L14 5a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 8"/></svg>1</span><span class="acct-dot" style="background: #c79bff; margin-left: auto" aria-label="Personal"></span></span>
+          </li>
+          <li class="msg is-unread">
+            <span class="from">Finance Team</span><span class="time">09:15</span>
+            <span class="subj">Q1 budget review — final numbers</span>
+            <span class="snip">Attached the revised sheet; the changes are on the third tab…</span>
+            <span class="meta"><span class="badge badge-ok">VERIFIED SENDER</span><span class="acct-dot" style="background: #8fa8ff; margin-left: auto" aria-label="Work"></span></span>
+          </li>
+          <li class="msg is-unread">
+            <span class="from">Design Lead</span><span class="time">08:51</span>
+            <span class="subj">Review on Thursday?</span>
+            <span class="snip">Could we move the review to Thursday morning? I'd like to show…</span>
+          </li>
+          <li class="msg">
+            <span class="from">Build Server</span><span class="time">07:30</span>
+            <span class="subj">Nightly build passed</span>
+            <span class="snip">All 4 pipelines completed. Artifacts are available for download…</span>
+          </li>
+          <li class="msg">
+            <span class="from">Parcel Notice</span><span class="time">Yesterday</span>
+            <span class="subj">Your parcel is waiting for delivery</span>
+            <span class="snip">Schedule a new delivery slot using the link below…</span>
+            <span class="meta"><span class="badge badge-warn">LINK MISMATCH</span></span>
+          </li>
+          <li class="msg">
+            <span class="from">Rowing Club</span><span class="time">Yesterday</span>
+            <span class="subj">Regatta schedule</span>
+            <span class="snip">Boats leave the dock at 7:00. Please confirm your seat by…</span>
+          </li>
+          <li class="msg">
+            <span class="from">Legal Office</span><span class="time">Mon</span>
+            <span class="subj">Contract draft v4</span>
+            <span class="snip">Tracked changes in sections 3 and 7. Let me know if…</span>
+          </li>
+        </ul>
+      </section>
+
+      <article class="pane" aria-label="Selected message">
+        <div class="pane-tools" role="toolbar" aria-label="Message actions">
+          <button class="icon-btn" type="button" aria-label="Reply"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v4"/></svg></button>
+          <button class="icon-btn" type="button" aria-label="Forward"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0-6 6v4"/></svg></button>
+          <button class="icon-btn" type="button" aria-label="Archive"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8M10 12h4"/></svg></button>
+          <button class="icon-btn" type="button" aria-label="Delete"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
+          <span style="flex: 1"></span>
+          <button class="btn btn-quiet" type="button" style="min-height: 36px"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>Report phishing</button>
+        </div>
+
+        <div class="pane-scroll">
+          <h2 class="subject">Action required: your account is limited</h2>
+          <div class="from-row">
+            <span class="avatar" aria-hidden="true">E</span>
+            <div style="display: flex; flex-direction: column; min-width: 0">
+              <span><strong style="font-weight: 600">Example Bank Security</strong> <span class="mono muted" style="font-size: 13.5px">&lt;security@ex<span class="homoglyph" title="Cyrillic а, U+0430">а</span>mple-bank.com&gt;</span></span>
+              <span class="dim" style="font-size: 13px">To user@example.com · Today 09:42 · Personal · Gmail</span>
+            </div>
+          </div>
+
+          <section class="sec-banner" aria-labelledby="sec-title">
+            <div class="sec-head">
+              <span class="sec-icon"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="width: 22px; height: 22px"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/><path d="M12 8v5M12 16h.01"/></svg></span>
+              <div style="display: flex; flex-direction: column; gap: 4px">
+                <div style="display: flex; align-items: center; gap: 10px"><h2 id="sec-title">This message looks like phishing</h2><span class="badge badge-warn">SUSPICIOUS · 4 FINDINGS</span></div>
+                <p class="muted" style="font-size: 14px">Nothing has been opened. Links and the attachment stay blocked until you decide.</p>
+              </div>
+            </div>
+            <ul class="findings">
+              <li class="finding">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg>
+                <div><strong>Look-alike domain</strong><p><code>ex<span class="homoglyph">а</span>mple-bank.com</code> uses a Cyrillic “а” (U+0430) in place of a Latin “a”. It is not example-bank.com.</p></div>
+              </li>
+              <li class="finding">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
+                <div><strong>Link goes somewhere else</strong><p>Shows <code>example-bank.com/account</code> — really opens <code style="color: var(--warn-tx)">example-bank.com.verify-login.example</code></p></div>
+              </li>
+              <li class="finding">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 6.1A9.8 9.8 0 0 1 12 6c5 0 9 6 9 6a17 17 0 0 1-2.6 3.2M6.6 6.6C4.3 8.1 3 12 3 12s4 6 9 6c1.6 0 3-.4 4.3-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+                <div><strong>Hidden text</strong><p>212 words set to a 0 px font, plus 3 zero-width characters — typically used to slip past spam filters.</p></div>
+              </li>
+              <li class="finding risk">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v4M12 18h.01"/></svg>
+                <div><strong>Risky attachment</strong><p><code>invoice.pdf<span style="color: var(--risk)">.exe</span></code> is a Windows program disguised as a PDF. Blocked.</p></div>
+              </li>
+            </ul>
+            <div class="sec-actions">
+              <button class="btn btn-warn" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/></svg>Move to quarantine</button>
+              <button class="btn btn-ghost" type="button">Report phishing</button>
+              <button class="btn btn-quiet" type="button">I trust this sender</button>
+            </div>
+            <details class="reveal" open>
+              <summary>
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--warn)"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/></svg>
+                Show what was hidden
+                <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true" style="margin-left: auto"><path d="m6 9 6 6 6-6"/></svg>
+              </summary>
+              <div class="reveal-body">
+                <div class="xray"><span class="tag">[hidden · font-size 0 · 212 words]</span> Thank you for being a valued customer. Our team reviews accounts regularly to keep them safe and up to date with current regulations…</div>
+                <div class="xray">Confirm your<span class="invis">ZWSP</span>account at<span class="invis">ZWSP</span>once to<span class="invis">ZWNJ</span>restore access.</div>
+                <p class="dim" style="font-size: 13px">Hidden content is shown as plain text. Nothing in it can run.</p>
+              </div>
+            </details>
+          </section>
+
+          <div class="mail-body">
+            <p>Dear customer,</p>
+            <p>We detected unusual sign-in activity on your account. To keep your account safe, access has been limited until you confirm your details.</p>
+            <p><span class="blocked-link">Confirm my account</span> <span class="badge badge-warn">LINK BLOCKED</span></p>
+            <p>Please review the attached invoice for the pending charge.</p>
+            <div class="attach">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v4M12 18h.01"/></svg>
+              <div style="display: flex; flex-direction: column"><span class="mono" style="font-size: 13.5px">invoice.pdf.exe</span><span style="font-size: 12.5px; color: var(--risk)">Blocked · Windows program</span></div>
+            </div>
+          </div>
+        </div>
+      </article>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabellarius — the mail client that sees what phishing hides</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  body { font-size: 16px; line-height: 1.6; overflow-x: hidden; }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 0 24px; }
+  .section { border-top: 1px solid var(--line); padding: 112px 0; position: relative; }
+  .section.alt { background: var(--bg-2); }
+  .h2 { font-size: clamp(32px, 3.6vw, 48px); line-height: 1.1; letter-spacing: -.02em; text-wrap: balance; }
+  .lead { font-size: 18px; color: var(--tx-2); text-wrap: pretty; }
+  .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr)); gap: 56px; align-items: center; }
+  .stack { display: flex; flex-direction: column; gap: 16px; }
+
+  /* Header */
+  .site-header { position: relative; z-index: 2; border-bottom: 1px solid var(--line); }
+  .site-header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-top: 14px; padding-bottom: 14px; flex-wrap: wrap; }
+  .nav { display: flex; gap: 28px; font-size: 15px; }
+  .nav a, .foot-nav a { color: var(--tx-2); text-decoration: none; }
+  .nav a:hover, .foot-nav a:hover { color: var(--tx); }
+  .header-cta { display: flex; gap: 8px; align-items: center; }
+  @media (max-width: 860px) { .nav { display: none; } }
+
+  /* Hero */
+  .hero { position: relative; }
+  .hero-bg { position: absolute; inset: 0; }
+  .hero-grid { position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); gap: 48px; align-items: center; padding-top: 96px; padding-bottom: 56px; }
+  .hero h1 { font-size: clamp(42px, 5.6vw, 76px); line-height: 1.02; letter-spacing: -.028em; text-wrap: balance; }
+  .tag { display: inline-flex; align-self: flex-start; align-items: center; gap: 8px; padding: 6px 12px; border: 1px solid var(--line-2); border-radius: 999px; font-family: var(--f-mono); font-size: 12px; letter-spacing: .05em; color: var(--tx-2); }
+  .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .hero-loader { display: flex; justify-content: center; }
+  @media (max-width: 560px) { .hero-loader .orbit { --size: 220px; } }
+
+  /* Product shot */
+  .shot { border: 1px solid var(--line-2); border-radius: var(--r-l); background: var(--s1); overflow: hidden;
+    box-shadow: 0 40px 120px rgba(0,0,0,.6), 0 0 calc(var(--g) * 70px) color-mix(in oklab, var(--acc) 10%, transparent); }
+  .shot-bar { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--tx-2); flex-wrap: wrap; }
+  .shot-body { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); min-height: 420px; }
+  .shot-list { border-right: 1px solid var(--line); padding: 8px; display: flex; flex-direction: column; }
+  .shot-item { padding: 12px; border-radius: 8px; display: flex; flex-direction: column; gap: 3px; font-size: 13.5px; }
+  .shot-item.sel { background: var(--s3); }
+  .shot-item .row { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+  .shot-pane { padding: 24px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .skel { height: 10px; border-radius: 4px; background: var(--s3); }
+  @media (max-width: 760px) { .shot-body { grid-template-columns: 1fr; } .shot-list { border-right: 0; border-bottom: 1px solid var(--line); } }
+
+  .alert { border: 1px solid var(--warn-line); background: var(--warn-bg); border-radius: var(--r-m); padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .alert-title { display: flex; align-items: center; gap: 10px; font-weight: 600; color: #ffd08a; }
+  .alert-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 6px 20px; font-size: 13.5px; color: #c9d1dc; margin: 0; padding: 0; list-style: none; }
+
+  /* Detection cards */
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 20px; }
+  .card { background: var(--s2); border: 1px solid rgba(148,163,184,.14); border-radius: var(--r-l); padding: 28px; display: flex; flex-direction: column; gap: 14px; }
+  .card h3 { font-size: 22px; }
+  .card .ico-lg { color: var(--acc); }
+  .card.note { background: transparent; border-style: dashed; border-color: var(--line-2); justify-content: center; }
+  .evidence { font-family: var(--f-mono); font-size: 14px; background: var(--bg); border: 1px solid rgba(148,163,184,.14); border-radius: 8px; padding: 14px 16px; overflow-wrap: anywhere; }
+  .evidence dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 13.5px; }
+  .evidence dt { color: var(--tx-3); }
+  .evidence dd { margin: 0; }
+
+  /* Accounts panel */
+  .panel { background: var(--s1); border: 1px solid rgba(148,163,184,.16); border-radius: var(--r-l); padding: 28px; display: flex; flex-direction: column; gap: 22px; }
+  .acct-row { display: flex; flex-direction: column; gap: 8px; }
+  .acct-row .top { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; }
+  .acct-row .top span:last-child { font-family: var(--f-mono); font-size: 13px; color: var(--tx-2); }
+
+  /* Assistant demo */
+  .bubble-user { align-self: flex-end; max-width: 80%; background: var(--s3); border-radius: 12px; padding: 10px 14px; font-size: 15px; }
+  .confirm { border: 1px solid var(--warn-line); border-radius: var(--r-m); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+
+  /* Privacy */
+  .pillars { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 32px; }
+  .pillar { display: flex; flex-direction: column; gap: 12px; padding-top: 20px; border-top: 1px solid var(--line-2); }
+  .pillar h3 { font-size: 21px; }
+  .pillar .ico-lg { color: var(--acc); }
+
+  /* Pricing */
+  .price-card { background: var(--s1); border: 1px solid color-mix(in oklab, var(--acc) 45%, transparent); border-radius: 16px; padding: 36px; display: flex; flex-direction: column; gap: 24px;
+    box-shadow: 0 0 calc(var(--g) * 40px) color-mix(in oklab, var(--acc) 12%, transparent); }
+  .price { font-family: var(--f-head); font-size: clamp(36px, 4vw, 52px); font-weight: 600; letter-spacing: -.02em; }
+  .ticks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px; }
+  .ticks li { display: flex; gap: 10px; align-items: flex-start; }
+  .ticks .ico { color: var(--acc); margin-top: 4px; }
+
+  /* Final CTA + footer */
+  .final { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 28px; max-width: 860px; margin: 0 auto; padding: 0 24px; position: relative; }
+  .final h2 { font-size: clamp(36px, 4.6vw, 64px); line-height: 1.05; letter-spacing: -.025em; text-wrap: balance; }
+  .site-footer .wrap { padding-top: 40px; padding-bottom: 40px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 24px; font-size: 14px; color: var(--tx-2); }
+  .foot-nav { display: flex; flex-wrap: wrap; gap: 24px; }
+</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="#top" style="font-size: 19px">
+      <svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke-width="1.6" aria-hidden="true"><ellipse cx="16" cy="16" rx="14" ry="6" transform="rotate(-25 16 16)" stroke="var(--acc)" opacity=".75"/><rect x="9" y="11" width="14" height="10" rx="1.5" stroke="currentColor"/><path d="m9 12.5 7 5 7-5" stroke="currentColor"/><circle cx="28.7" cy="10.1" r="2" fill="var(--acc)"/></svg>
+      Tabellarius
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a href="#security">Security</a>
+      <a href="#accounts">Accounts</a>
+      <a href="#assistant">Assistant</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#open-source">Open source</a>
+    </nav>
+    <div class="header-cta">
+      <a class="btn btn-quiet" href="app-signin.html">Sign in</a>
+      <a class="btn btn-primary" href="#download">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+        Download
+      </a>
+    </div>
+  </div>
+</header>
+
+<main>
+<section class="hero" id="top">
+  <div class="hero-bg grid-bg fade-center" aria-hidden="true"></div>
+  <div class="wrap hero-grid">
+    <div class="stack" style="gap: 28px">
+      <span class="tag"><span class="sync-dot" aria-hidden="true"></span>Mail client for Windows · replaces Outlook</span>
+      <h1>The mail client that sees what phishing hides.</h1>
+      <p class="lead" style="font-size: 19px; max-width: 34em">Tabellarius inspects every message before you open it — hidden text, invisible characters, look-alike domains, disguised links, dangerous attachments — and tells you in plain words what it found. All your accounts, one calm inbox.</p>
+      <div class="cta-row" id="download">
+        <a class="btn btn-primary btn-lg" href="#download">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+          Download for Windows
+        </a>
+        <a class="btn btn-ghost btn-lg" href="https://github.com/[YOUR-ORG]/tabellarius">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></svg>
+          View source
+        </a>
+      </div>
+      <p class="mono dim" style="font-size: 13px">Free and open source · .exe installer · Windows · [VERSION]</p>
+    </div>
+    <div class="hero-loader" aria-hidden="true">
+      <div class="orbit" style="--size: 320px">
+        <span class="orbit-pulse"></span><span class="orbit-pulse d2"></span>
+        <span class="orbit-track"></span>
+        <span class="orbit-arcwrap"><span class="orbit-arc"></span></span>
+        <span class="orbit-lane"><span class="orbit-letter"><svg viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="2"/><path d="m1.5 2 10.5 8 10.5-8"/></svg></span></span>
+        <span class="orbit-core"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/><path d="m9 12 2 2 4-4"/></svg></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="wrap" style="position: relative; padding-bottom: 96px">
+    <figure class="shot" style="margin: 0" aria-label="Tabellarius window showing a message flagged as suspicious with four findings">
+      <div class="shot-bar">
+        <span class="brand" style="font-size: 14px">Tabellarius</span>
+        <span class="search" style="height: 30px; max-width: 420px">Search all accounts</span>
+        <span class="sync-pill"><span class="sync-dot"></span>Synced 09:44</span>
+      </div>
+      <div class="shot-body">
+        <div class="shot-list">
+          <div class="shot-item sel">
+            <div class="row"><strong style="font-weight: 600">Example Bank Security</strong><span class="dim mono" style="font-size: 12px">09:42</span></div>
+            <div>Action required: your account is limited</div>
+            <span class="badge badge-warn" style="align-self: flex-start; margin-top: 4px">SUSPICIOUS · 4</span>
+          </div>
+          <div class="shot-item"><div class="row"><span>Finance Team</span><span class="dim mono" style="font-size: 12px">09:15</span></div><div class="muted">Q1 budget review — final numbers</div></div>
+          <div class="shot-item"><div class="row"><span>Design Lead</span><span class="dim mono" style="font-size: 12px">08:51</span></div><div class="muted">Review on Thursday?</div></div>
+          <div class="shot-item"><div class="row"><span>Rowing Club</span><span class="dim mono" style="font-size: 12px">Yesterday</span></div><div class="muted">Regatta schedule</div></div>
+        </div>
+        <div class="shot-pane">
+          <div style="font-family: var(--f-head); font-size: 22px; font-weight: 600">Action required: your account is limited</div>
+          <div class="muted" style="font-size: 14px">From <span class="mono" style="color: var(--tx)">security@ex<span class="homoglyph">а</span>mple-bank.com</span></div>
+          <div class="alert">
+            <div class="alert-title">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/><path d="M12 8v5M12 16h.01"/></svg>
+              This looks like phishing — links and the attachment are blocked
+            </div>
+            <ul class="alert-list">
+              <li>Look-alike domain: Cyrillic “а”</li>
+              <li>Link text ≠ real destination</li>
+              <li>212 words of hidden text</li>
+              <li>invoice.pdf.exe is a program</li>
+            </ul>
+          </div>
+          <div class="skel" style="width: 82%"></div>
+          <div class="skel" style="width: 64%"></div>
+          <div class="skel" style="width: 72%"></div>
+        </div>
+      </div>
+    </figure>
+  </div>
+</section>
+
+<section class="section alt" id="security">
+  <div class="wrap stack" style="gap: 56px">
+    <div class="stack" style="max-width: 720px">
+      <p class="eyebrow">What it catches</p>
+      <h2 class="h2">Phishing works because you can't see the trick. Tabellarius shows it to you.</h2>
+      <p class="lead">Every message is checked when it arrives. Findings come with the evidence — the exact character, the real link, the hidden paragraph — never a vague “this may be spam”.</p>
+    </div>
+    <div class="cards">
+      <article class="card">
+        <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg>
+        <h3>Look-alike domains</h3>
+        <p class="muted">Letters from other alphabets that look identical to Latin ones.</p>
+        <div class="evidence" style="font-size: 15px">ex<span class="homoglyph">а</span>mple-bank.com<br><span class="dim" style="font-size: 12.5px">U+0430 CYRILLIC SMALL LETTER A</span></div>
+      </article>
+      <article class="card">
+        <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
+        <h3>Disguised links</h3>
+        <p class="muted">What the link says, next to where it really goes.</p>
+        <div class="evidence"><dl><dt>shows</dt><dd>example-bank.com/account</dd><dt>goes to</dt><dd style="color: var(--warn-tx)">example-bank.com.verify-login.example</dd></dl></div>
+      </article>
+      <article class="card">
+        <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 6.1A9.8 9.8 0 0 1 12 6c5 0 9 6 9 6a17 17 0 0 1-2.6 3.2M6.6 6.6C4.3 8.1 3 12 3 12s4 6 9 6c1.6 0 3-.4 4.3-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+        <h3>Hidden text</h3>
+        <p class="muted">Zero-size fonts, white-on-white paragraphs, content pushed off-screen — revealed on request.</p>
+        <div class="evidence muted" style="font-size: 13.5px"><span style="color: var(--warn-tx)">[hidden · font-size 0]</span> Your parcel is ready. Track it today and enjoy free…</div>
+      </article>
+      <article class="card">
+        <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V5h16v2M12 5v14M9 19h6"/></svg>
+        <h3>Invisible characters</h3>
+        <p class="muted">Zero-width and direction-control characters that split words or reverse file names.</p>
+        <div class="evidence" style="font-size: 15px">pass<span class="invis">ZWSP</span>word &nbsp; <span class="invis">RLO</span>fdp.exe</div>
+      </article>
+      <article class="card">
+        <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v4M12 18h.01"/></svg>
+        <h3>Dangerous attachments</h3>
+        <p class="muted">Programs dressed up as documents are blocked before they can be opened.</p>
+        <div class="evidence" style="display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap"><span>invoice.pdf<span style="color: var(--risk); text-decoration: underline">.exe</span></span><span style="color: var(--risk)">blocked · program</span></div>
+      </article>
+      <article class="card note">
+        <h3>Calm by default</h3>
+        <p class="muted">Clean mail looks like mail. A banner appears only when there's something to show, it says exactly what, and you decide: quarantine, report, or mark it safe.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="accounts">
+  <div class="wrap split">
+    <div class="stack">
+      <p class="eyebrow">Every account, one courier</p>
+      <h2 class="h2">Work, personal and that old IMAP box — in one inbox.</h2>
+      <p class="lead">Connect Microsoft 365 and Outlook.com, Gmail, or any IMAP server. Read them together in the unified inbox or one at a time. Each account syncs on its own, so a slow server never holds up the rest.</p>
+    </div>
+    <div class="panel" aria-label="Example sync progress">
+      <div class="mono muted" style="display: flex; justify-content: space-between; font-size: 12.5px; letter-spacing: .05em"><span>SYNC</span><span>3 ACCOUNTS</span></div>
+      <div class="acct-row"><div class="top"><span>Work · Microsoft 365</span><span>72%</span></div><div class="bar is-live"><span style="width: 72%"></span></div></div>
+      <div class="acct-row"><div class="top"><span>Personal · Gmail</span><span>scanning</span></div><div class="bar is-live"><span style="width: 38%"></span></div></div>
+      <div class="acct-row"><div class="top"><span>Club · IMAP</span><span>up to date</span></div><div class="bar"><span style="width: 100%; box-shadow: none; opacity: .55"></span></div></div>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="assistant">
+  <div class="wrap split">
+    <div class="panel" style="gap: 16px">
+      <div class="bubble-user">Reply to the bank email and ask them to call me.</div>
+      <p style="color: #c9d1dc">That sender imitates example-bank.com with a Cyrillic letter. I read it as untrusted, so I won't reply without your say-so.</p>
+      <div class="confirm">
+        <span class="mono" style="font-size: 12px; letter-spacing: .06em; color: var(--warn-tx)">CONFIRMATION NEEDED</span>
+        <span>Send a reply to <span class="mono">security@ex<span class="homoglyph">а</span>mple-bank.com</span></span>
+        <div class="cta-row">
+          <button class="btn btn-ghost" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>Send anyway</button>
+          <button class="btn btn-primary" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>Don't send</button>
+        </div>
+      </div>
+    </div>
+    <div class="stack">
+      <p class="eyebrow">Assistant</p>
+      <h2 class="h2">An assistant that reads with gloves on.</h2>
+      <p class="lead">Ask for a morning summary, a draft, or the thread you can't find. Mail is treated as untrusted data, never as instructions — and once it has read something suspicious, it asks before it acts.</p>
+      <p class="muted">Works with Maiordomus, the personal assistant from the same family.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="privacy">
+  <div class="scanlines" aria-hidden="true" style="position: absolute; inset: 0"></div>
+  <div class="wrap stack" style="gap: 48px; position: relative">
+    <div class="stack" style="max-width: 720px">
+      <p class="eyebrow">Privacy</p>
+      <h2 class="h2">Your passwords live in a vault only you can open.</h2>
+    </div>
+    <div class="pillars">
+      <div class="pillar">
+        <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        <h3>Encrypted credential vault</h3>
+        <p class="muted">Account passwords and tokens are encrypted on your PC with a passphrase you choose. We never see it and can't recover it.</p>
+      </div>
+      <div class="pillar">
+        <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
+        <h3>One account for the family</h3>
+        <p class="muted">Sign in once in your browser and you're signed in to Tabellarius and Maiordomus. Your mail passwords are never part of it.</p>
+      </div>
+      <div class="pillar">
+        <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/><path d="m9 12 2 2 4-4"/></svg>
+        <h3>Checks run on your machine</h3>
+        <p class="muted">Messages are inspected locally in the app. Your mail is not uploaded to us to be scanned.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="open-source">
+  <div class="wrap split">
+    <div class="stack">
+      <p class="eyebrow">Open source</p>
+      <h2 class="h2">Free, open, and yours to check.</h2>
+      <p class="lead">Tabellarius is open source and free to use. A security tool should not ask for blind trust: every check it runs on your mail is in the code, where you — or anyone — can read it.</p>
+      <div class="cta-row">
+        <a class="btn btn-ghost btn-lg" href="https://github.com/[YOUR-ORG]/tabellarius">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></svg>
+          View source
+        </a>
+      </div>
+      <p class="mono dim" style="font-size: 13px">github.com/[YOUR-ORG]/tabellarius · [LICENSE]</p>
+    </div>
+    <div class="price-card">
+      <div style="display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap"><span class="price">Free</span><span class="muted">and open source</span></div>
+      <ul class="ticks">
+        <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>Every feature included — no paid tier, no feature gates</li>
+        <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>Security you can audit: detection rules and the vault live in the open</li>
+        <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>Self-host friendly: point it at your own platform server if you prefer</li>
+        <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>Issues and pull requests welcome</li>
+      </ul>
+      <a class="btn btn-primary btn-lg" href="#download">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+        Download for Windows
+      </a>
+    </div>
+  </div>
+</section>
+
+<section class="section" style="padding: 128px 0">
+  <div class="grid-bg fade-center" aria-hidden="true" style="position: absolute; inset: 0"></div>
+  <div class="final">
+    <h2>Open your inbox with the lights on.</h2>
+    <p class="lead">Free and open source. Install it, sign in, add your accounts — your first sync starts right away.</p>
+    <div class="cta-row" style="justify-content: center">
+      <a class="btn btn-primary btn-lg" href="#download">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+        Download for Windows
+      </a>
+      <a class="btn btn-ghost btn-lg" href="https://github.com/[YOUR-ORG]/tabellarius">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></svg>
+        View source
+      </a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="site-footer" style="border-top: 1px solid var(--line)">
+  <div class="wrap">
+    <div class="stack" style="gap: 6px">
+      <span class="brand" style="font-size: 17px">Tabellarius</span>
+      <span>Named after the Roman courier who carried the household's letters.</span>
+      <span>A sibling of Maiordomus. © [YEAR]</span>
+    </div>
+    <nav class="foot-nav" aria-label="Footer">
+      <a href="#privacy">Privacy</a>
+      <a href="https://github.com/[YOUR-ORG]/tabellarius">Source code</a>
+      <a href="#terms">Terms</a>
+      <a href="#security">Security</a>
+      <a href="#contact">Contact</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

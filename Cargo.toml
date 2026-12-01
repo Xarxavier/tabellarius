@@ -1,0 +1,69 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/tabellarius-application",
+    "crates/tabellarius-infrastructure-memory",
+    "crates/tabellarius-infrastructure-oidc",
+    "crates/tabellarius-infrastructure-postgres",
+    "crates/tabellarius-mock-oidc",
+    "apps/web",
+    "apps/desktop/src-tauri",
+]
+# The desktop app needs platform WebView libraries to build, so plain `cargo build/test/clippy`
+# at the root covers the server side only. Build the desktop app with `-p tabellarius-desktop`.
+default-members = [
+    "crates/tabellarius-application",
+    "crates/tabellarius-infrastructure-memory",
+    "crates/tabellarius-infrastructure-oidc",
+    "crates/tabellarius-infrastructure-postgres",
+    "crates/tabellarius-mock-oidc",
+    "apps/web",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+tabellarius-application = { path = "crates/tabellarius-application" }
+tabellarius-infrastructure-memory = { path = "crates/tabellarius-infrastructure-memory" }
+tabellarius-infrastructure-oidc = { path = "crates/tabellarius-infrastructure-oidc" }
+tabellarius-infrastructure-postgres = { path = "crates/tabellarius-infrastructure-postgres" }
+tabellarius-mock-oidc = { path = "crates/tabellarius-mock-oidc" }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+openidconnect = "4"
+rand = "0.9"
+rsa = { version = "0.9", features = ["sha2", "getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "macros", "migrate"] }
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "set-header", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# RSA key generation in the test-only mock issuer is unbearably slow unoptimized.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3

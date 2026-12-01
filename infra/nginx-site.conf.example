@@ -1,0 +1,72 @@
+# /etc/nginx/sites-available/tabellarius.example.com
+# Port 80 until a certificate exists; certbot then adds 443 and the redirect.
+# This file is included in nginx's http {} context, so map/limit_req_zone/log_format work here.
+
+# --- Rate limits (first line of defence; the app has its own per-IP limits too) ---
+limit_req_zone $binary_remote_addr zone=tab_telemetry:10m rate=2r/s;
+limit_req_zone $binary_remote_addr zone=tab_auth:10m rate=1r/s;
+
+# --- Access logs without full client IPs ---
+# nginx logs the client address of every request by default. Telemetry and sign-in requests
+# would otherwise leave IPs on disk even though the app never stores them. This keeps only
+# the /24 (IPv4) or /48 (IPv6). Alternatively: `access_log off;` for /api/telemetry/.
+map $remote_addr $remote_addr_anon {
+    ~(?P<ip>\d+\.\d+\.\d+)\.\d+    $ip.0;
+    ~(?P<ip>[^:]+:[^:]+:[^:]+):    $ip::;
+    default                        0.0.0.0;
+}
+log_format tab_anon '$remote_addr_anon - [$time_local] "$request" $status $body_bytes_sent "$http_referer"';
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name tabellarius.example.com;
+
+    access_log /var/log/nginx/tabellarius.access.log tab_anon;
+
+    # HSTS (the app sends it too; nginx covers its own error pages). Only once https works.
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # Installers can be large; serve them straight from disk.
+    location /downloads/ {
+        alias /opt/tabellarius/app/wwwroot/downloads/;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    }
+
+    # Public usage-statistics endpoint: small bodies, bursty clients.
+    location /api/telemetry/ {
+        limit_req zone=tab_telemetry burst=20 nodelay;
+        limit_req_status 429;
+        client_max_body_size 1k;
+        proxy_pass http://127.0.0.1:5200;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        # The app trusts only the LAST X-Forwarded-For entry, and only from loopback: set it to
+        # the real client address, replacing anything the client sent. Behind a CDN, configure
+        # real_ip_header/set_real_ip_from first or every visitor shares one rate-limit bucket.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Sign-in redirects.
+    location /auth/ {
+        limit_req zone=tab_auth burst=10 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:5200;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:5200;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+        client_max_body_size 1m;
+    }
+}

@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabellarius — First run</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  .setup { flex: 1; display: grid; grid-template-columns: 460px 1fr; min-height: 0; }
+  .side { position: relative; overflow: hidden; background: var(--s1); border-right: 1px solid var(--line); padding: 48px 44px; display: flex; flex-direction: column; gap: 40px; }
+  .side .grid-bg { position: absolute; inset: 0; }
+  .side > * { position: relative; }
+  .side h1 { font-size: 34px; line-height: 1.1; letter-spacing: -.02em; }
+  .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .step-btn { width: 100%; display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 0 14px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--tx-2); font: inherit; text-align: left; cursor: pointer; }
+  .step-btn:hover { background: rgba(148,163,184,.08); color: var(--tx); }
+  .step-btn[aria-current="step"] { background: var(--s3); color: var(--tx); border-color: var(--line); }
+  .step-num { width: 30px; height: 30px; border-radius: 50%; flex: none; display: inline-flex; align-items: center; justify-content: center; font-family: var(--f-mono); font-size: 13px; border: 1px solid var(--line-2); }
+  .step-btn[aria-current="step"] .step-num { border-color: var(--acc); color: var(--acc); box-shadow: 0 0 calc(var(--g) * 12px) color-mix(in oklab, var(--acc) 50%, transparent); }
+  .step-btn.is-done .step-num { background: var(--acc); color: var(--on-acc); border-color: var(--acc); }
+  .step-btn small { display: block; font-size: 12.5px; color: var(--tx-3); }
+
+  .content { display: flex; flex-direction: column; min-height: 0; }
+  .panel-wrap { flex: 1; overflow-y: auto; display: flex; justify-content: center; padding: 64px 48px 32px; }
+  .step-panel { width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 24px; }
+  .step-panel[hidden] { display: none; }
+  .step-panel h2 { font-size: 28px; letter-spacing: -.02em; }
+  .footer-bar { display: flex; justify-content: space-between; gap: 12px; padding: 16px 48px; border-top: 1px solid var(--line); }
+
+  .browser-card { display: flex; align-items: center; gap: 16px; padding: 18px; border-radius: var(--r-l); background: var(--s2); border: 1px solid var(--line); }
+  .wait { display: inline-flex; align-items: center; gap: 10px; font-family: var(--f-mono); font-size: 13px; color: var(--tx-2); }
+  .spin-sm { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid rgba(148,163,184,.25); border-top-color: var(--acc); animation: spin .9s linear infinite; flex: none; }
+
+  .providers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .provider { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 18px; min-height: 120px; border-radius: var(--r-l); border: 1px solid var(--line-2); background: var(--s2); color: var(--tx); font: inherit; text-align: left; cursor: pointer; }
+  .provider:hover { border-color: color-mix(in oklab, var(--acc) 55%, transparent); background: var(--s3); }
+  .provider .ico { color: var(--acc); width: 22px; height: 22px; }
+  .provider strong { font-weight: 600; }
+  .provider span { font-size: 12.5px; color: var(--tx-3); }
+  .added { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .added li { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: var(--r-m); background: var(--s1); border: 1px solid var(--line); font-size: 14px; }
+
+  .field { display: flex; flex-direction: column; gap: 8px; }
+  .field label { font-size: 14px; font-weight: 500; }
+  .input { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 6px 0 14px; border-radius: 10px; background: var(--s1); border: 1px solid var(--line-2); }
+  .input:focus-within { border-color: var(--acc); box-shadow: 0 0 0 3px color-mix(in oklab, var(--acc) 18%, transparent); }
+  .input input { flex: 1; min-width: 0; height: 100%; background: transparent; border: 0; color: var(--tx); font: inherit; font-size: 15px; }
+  .input input:focus { outline: none; }
+  .strength { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .strength span { height: 4px; border-radius: 2px; background: var(--s3); }
+  .strength span.on { background: var(--acc); box-shadow: 0 0 calc(var(--g) * 8px) var(--acc); }
+  .note { display: flex; gap: 12px; padding: 14px 16px; border-radius: var(--r-m); border: 1px solid var(--warn-line); background: var(--warn-bg); font-size: 14px; color: #e9dcc6; }
+  .note .ico { color: var(--warn); margin-top: 2px; }
+  .check { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; cursor: pointer; }
+  .check input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--acc); }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stage-caption"><span>Tabellarius · First run (click the steps or Continue)</span><a href="index.html">All screens</a></div>
+
+  <div class="window" role="application" aria-label="Tabellarius setup">
+    <header class="titlebar">
+      <span class="brand">
+        <svg width="22" height="22" viewBox="0 0 32 32" fill="none" stroke-width="1.8" aria-hidden="true"><ellipse cx="16" cy="16" rx="14" ry="6" transform="rotate(-25 16 16)" stroke="var(--acc)" opacity=".75"/><rect x="9" y="11" width="14" height="10" rx="1.5" stroke="currentColor"/><path d="m9 12.5 7 5 7-5" stroke="currentColor"/><circle cx="28.7" cy="10.1" r="2" fill="var(--acc)"/></svg>
+        Tabellarius
+      </span>
+      <span style="flex: 1"></span>
+      <div class="winctl">
+        <button type="button" aria-label="Minimize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+        <button type="button" aria-label="Maximize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+        <button class="close" type="button" aria-label="Close"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+    </header>
+
+    <div class="setup">
+      <aside class="side">
+        <div class="grid-bg fade-center" aria-hidden="true"></div>
+        <div style="display: flex; flex-direction: column; gap: 14px">
+          <p class="eyebrow">Welcome</p>
+          <h1>Let's set up your courier.</h1>
+          <p class="muted">Three steps. Your mail passwords stay on this PC, locked in a vault only you can open.</p>
+        </div>
+        <ol class="steps" aria-label="Setup steps">
+          <li><button class="step-btn is-done" type="button" data-step="1"><span class="step-num">1</span><span>Platform account<small>Sign in once for the whole family</small></span></button></li>
+          <li><button class="step-btn" type="button" data-step="2" aria-current="step"><span class="step-num">2</span><span>Mail accounts<small>Microsoft, Gmail or IMAP</small></span></button></li>
+          <li><button class="step-btn" type="button" data-step="3"><span class="step-num">3</span><span>Vault passphrase<small>Encrypts your credentials</small></span></button></li>
+        </ol>
+        <div class="orbit" style="--size: 150px; margin-top: auto; align-self: center; opacity: .9" aria-hidden="true">
+          <span class="orbit-track"></span>
+          <span class="orbit-arcwrap"><span class="orbit-arc"></span></span>
+          <span class="orbit-lane"><span class="orbit-letter"><svg viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="2"/><path d="m1.5 2 10.5 8 10.5-8"/></svg></span></span>
+          <span class="orbit-core"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
+        </div>
+      </aside>
+
+      <section class="content">
+        <div class="panel-wrap">
+          <!-- Step 1 -->
+          <div class="step-panel" data-panel="1" hidden>
+            <p class="eyebrow">Step 1 of 3</p>
+            <h2>Sign in to Tabellarius</h2>
+            <p class="muted">One account for Tabellarius and Maiordomus. It never holds your mail passwords.</p>
+            <div class="browser-card">
+              <svg class="ico ico-lg" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--acc)"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M13 13l4 0M17 13v4"/></svg>
+              <div style="display: flex; flex-direction: column; gap: 2px; flex: 1">
+                <strong style="font-weight: 600">Continue in your browser</strong>
+                <span class="dim" style="font-size: 13.5px">We'll open your default browser. Come back here when you're done.</span>
+              </div>
+            </div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center">
+              <button class="btn btn-primary btn-lg" type="button">
+                Open browser to sign in
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+              </button>
+              <span class="wait" role="status"><span class="spin-sm" aria-hidden="true"></span>Waiting for the browser…</span>
+            </div>
+            <p class="muted" style="font-size: 14px">No account yet? <a href="#">Create one</a> — it takes a minute.</p>
+          </div>
+
+          <!-- Step 2 -->
+          <div class="step-panel" data-panel="2">
+            <p class="eyebrow">Step 2 of 3</p>
+            <h2>Add your mail accounts</h2>
+            <p class="muted">Add as many as you like. You can add more later from Settings.</p>
+            <div class="providers">
+              <button class="provider" type="button">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/></svg>
+                <strong>Microsoft</strong><span>Outlook.com, Hotmail, Microsoft 365</span>
+              </button>
+              <button class="provider" type="button">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+                <strong>Google</strong><span>Gmail and Google Workspace</span>
+              </button>
+              <button class="provider" type="button">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/></svg>
+                <strong>Other</strong><span>Any IMAP / SMTP server</span>
+              </button>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 10px">
+              <span class="dim mono" style="font-size: 12px; letter-spacing: .06em">ADDED</span>
+              <ul class="added">
+                <li><span class="acct-dot" style="background: #8fa8ff" aria-hidden="true"></span><span style="flex: 1">work@example.com <span class="dim">· Microsoft 365</span></span><span class="badge badge-ok"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true" style="width: 11px; height: 11px"><path d="m5 12 5 5 9-10"/></svg>CONNECTED</span><button class="icon-btn" type="button" aria-label="Remove work@example.com"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></li>
+                <li><span class="acct-dot" style="background: #c79bff" aria-hidden="true"></span><span style="flex: 1">me@example.org <span class="dim">· Gmail</span></span><span class="badge badge-ok"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true" style="width: 11px; height: 11px"><path d="m5 12 5 5 9-10"/></svg>CONNECTED</span><button class="icon-btn" type="button" aria-label="Remove me@example.org"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></li>
+                <li><span class="acct-dot" style="background: #7fd48a" aria-hidden="true"></span><span style="flex: 1">club@example.net <span class="dim">· IMAP</span></span><span class="wait" style="font-size: 12px"><span class="spin-sm" aria-hidden="true"></span>Testing connection</span></li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- Step 3 -->
+          <div class="step-panel" data-panel="3" hidden>
+            <p class="eyebrow">Step 3 of 3</p>
+            <h2>Create your vault passphrase</h2>
+            <p class="muted">It encrypts your account passwords and tokens on this PC. You'll type it when Tabellarius starts.</p>
+            <div class="field">
+              <label for="pass">Passphrase</label>
+              <div class="input">
+                <input id="pass" type="password" value="copper lantern orbit quietly" autocomplete="new-password" aria-describedby="pass-hint">
+                <button class="icon-btn" type="button" aria-label="Show passphrase"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/></svg></button>
+              </div>
+              <div class="strength" aria-hidden="true"><span class="on"></span><span class="on"></span><span class="on"></span><span></span></div>
+              <p id="pass-hint" style="font-size: 13.5px"><strong style="color: var(--acc); font-weight: 600">Strong</strong> <span class="muted">· four random words. Longer beats complicated.</span></p>
+            </div>
+            <div class="field">
+              <label for="pass2">Repeat passphrase</label>
+              <div class="input"><input id="pass2" type="password" value="copper lantern orbit quietly" autocomplete="new-password"></div>
+            </div>
+            <div class="note" role="note">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17h.01"/></svg>
+              <span><strong style="font-weight: 600">We can't recover it.</strong> The passphrase never leaves this PC. If you forget it, you'll reset the vault and sign in to each mail account again.</span>
+            </div>
+            <label class="check"><input type="checkbox" checked> I understand Tabellarius can't recover my passphrase.</label>
+          </div>
+        </div>
+
+        <div class="footer-bar">
+          <button class="btn btn-quiet" type="button" id="back">Back</button>
+          <button class="btn btn-primary" type="button" id="next">Continue</button>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+<script>
+  // Mockup-only step switching.
+  var step = 2;
+  var labels = { 1: 'Continue', 2: 'Continue', 3: 'Create vault and start sync' };
+  function show(n) {
+    step = Math.max(1, Math.min(3, n));
+    document.querySelectorAll('[data-panel]').forEach(function (p) { p.hidden = Number(p.dataset.panel) !== step; });
+    document.querySelectorAll('.step-btn').forEach(function (b) {
+      var s = Number(b.dataset.step);
+      if (s === step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+      b.classList.toggle('is-done', s < step);
+    });
+    document.getElementById('next').textContent = labels[step];
+    document.getElementById('back').disabled = step === 1;
+  }
+  document.querySelectorAll('.step-btn').forEach(function (b) { b.addEventListener('click', function () { show(Number(b.dataset.step)); }); });
+  document.getElementById('next').addEventListener('click', function () { if (step === 3) { location.href = 'app-sync.html'; } else { show(step + 1); } });
+  document.getElementById('back').addEventListener('click', function () { show(step - 1); });
+  show(2);
+</script>
+</body>
+</html>

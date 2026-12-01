@@ -1,0 +1,1661 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabellarius — Design C · Daylight precision</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* =====================================================================
+   Design C — "Daylight precision"
+   Paper ground, ink type, hairline rules, strict grid, mono metadata.
+   ONE electric ink (electric blue) for focus, selection and the sync
+   moment only. Blue was chosen over signal orange because orange would
+   collide with the warning hue that security findings depend on; blue
+   also matches the platform convention for focus and selection.
+   Security uses its own warm scale (amber / vermilion / crimson).
+   ===================================================================== */
+:root {
+  --f-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  --stage: #E3E1DB;
+  --paper: #F3F2EE;
+  --surface: #FAF9F6;
+  --sunk: #EAE9E4;
+  --ink: #111214;
+  --ink-2: #3F4147;
+  --ink-3: #5C5F66;
+  --rule: rgba(17, 18, 20, .12);
+  --rule-2: rgba(17, 18, 20, .26);
+  --on-ink: #F3F2EE;
+
+  --acc: #1F3BFF;            /* electric blue — 5.9:1 on paper */
+  --acc-text: #1F3BFF;
+
+  --warn: #A83A00;           /* security vermilion — 6.9:1 on paper */
+  --warn-bg: #FBEDE2;
+  --warn-line: #DDA07A;
+  --on-warn: #FFFFFF;
+  --risk: #AE1230;           /* critical */
+  --risk-bg: #FBE7EA;
+  --med: #855300;            /* medium severity */
+  --ok: #1B6B3A;
+
+  --toast-bg: #111214;
+  --toast-tx: #F3F2EE;
+  --img-a: #CAD3C6;
+  --img-b: #8EA59B;
+  --shadow: 0 1px 0 rgba(17,18,20,.04), 0 18px 48px rgba(17,18,20,.14);
+  color-scheme: light;
+}
+:root[data-accent="violet"] { --acc: #6420D8; --acc-text: #6420D8; }
+:root[data-accent="teal"]   { --acc: #00727A; --acc-text: #00727A; }
+
+:root[data-theme="dark"] {
+  --stage: #060607;
+  --paper: #0F1012;
+  --surface: #16181B;
+  --sunk: #0B0C0D;
+  --ink: #EDECE7;
+  --ink-2: #BEBFC3;
+  --ink-3: #9598A1;
+  --rule: rgba(237, 236, 231, .11);
+  --rule-2: rgba(237, 236, 231, .26);
+  --on-ink: #111214;
+
+  --acc: #7D93FF;
+  --acc-text: #93A5FF;
+
+  --warn: #FF9F66;
+  --warn-bg: #261710;
+  --warn-line: #7A4626;
+  --on-warn: #1A0C04;
+  --risk: #FF7D8F;
+  --risk-bg: #2A1117;
+  --med: #E7B254;
+  --ok: #72D49C;
+
+  --toast-bg: #EDECE7;
+  --toast-tx: #111214;
+  --img-a: #2E3B36;
+  --img-b: #1B2522;
+  --shadow: 0 0 0 1px rgba(237,236,231,.06), 0 24px 60px rgba(0,0,0,.6);
+  color-scheme: dark;
+}
+:root[data-theme="dark"][data-accent="violet"] { --acc: #B193FF; --acc-text: #B9A0FF; }
+:root[data-theme="dark"][data-accent="teal"]   { --acc: #3FD2DB; --acc-text: #5CD9E1; }
+
+:root {
+  --acc-tint: color-mix(in srgb, var(--acc) 8%, transparent);
+  --acc-tint-2: color-mix(in srgb, var(--acc) 14%, transparent);
+  --acc-glow: color-mix(in srgb, var(--acc) 55%, transparent);
+  --acc-haze: color-mix(in srgb, var(--acc) 22%, transparent);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; }
+body { background: var(--stage); color: var(--ink); font-family: var(--f-sans); font-size: 14px; line-height: 1.45; -webkit-font-smoothing: antialiased; overflow-x: auto; }
+h1, h2, h3, p { margin: 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+.mono { font-family: var(--f-mono); font-feature-settings: "zero" 1; }
+.sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.ico-sm { width: 13px; height: 13px; }
+kbd { font-family: var(--f-mono); font-size: 11px; line-height: 1; padding: 2px 5px; border: 1px solid var(--rule-2); border-bottom-width: 2px; border-radius: 2px; color: var(--ink-2); background: var(--surface); }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 11px; border: 1px solid var(--rule-2); border-radius: 2px; background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 500; white-space: nowrap; }
+.btn:hover { border-color: var(--ink); }
+.btn kbd { margin-left: 2px; }
+.btn-primary { background: var(--ink); border-color: var(--ink); color: var(--on-ink); }
+.btn-primary kbd { background: transparent; color: var(--on-ink); border-color: color-mix(in srgb, var(--on-ink) 45%, transparent); }
+.btn-primary:hover { background: color-mix(in srgb, var(--ink) 86%, var(--paper)); }
+.btn-warn { background: var(--warn); border-color: var(--warn); color: var(--on-warn); }
+.btn-warn:hover { border-color: var(--warn); filter: brightness(.94); }
+.btn-quiet { border-color: transparent; background: transparent; }
+.btn-quiet:hover { border-color: var(--rule-2); }
+.ibtn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 2px; background: transparent; color: var(--ink-2); }
+.ibtn:hover { border-color: var(--rule-2); color: var(--ink); }
+.ibtn[aria-pressed="true"] { color: var(--acc-text); border-color: var(--acc); }
+.ibtn:disabled { opacity: .45; cursor: not-allowed; }
+.label { font-family: var(--f-mono); font-size: 11px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
+
+/* ------------------------------------------------------------------ */
+/* Stage + window                                                      */
+/* ------------------------------------------------------------------ */
+.proto-stage { min-height: 100vh; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px; }
+.proto-cap { width: 100%; max-width: 1440px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-family: var(--f-mono); font-size: 12px; color: var(--ink-3); }
+.proto-cap a { color: var(--ink-2); }
+#fit { position: relative; flex: none; }
+#win { position: absolute; top: 0; left: 0; transform-origin: 0 0; width: 1440px; height: 900px; display: flex; flex-direction: column; background: var(--paper); border: 1px solid var(--rule-2); box-shadow: var(--shadow); overflow: hidden; }
+
+/* Title bar */
+.titlebar { flex: none; height: 44px; display: flex; align-items: center; gap: 14px; padding: 0 0 0 14px; border-bottom: 1px solid var(--rule-2); background: var(--surface); }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 196px; }
+.brand b { font-weight: 600; font-size: 13px; letter-spacing: .16em; }
+.brand .ver { font-family: var(--f-mono); font-size: 11px; color: var(--ink-3); }
+.search { flex: 1; max-width: 520px; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 6px 0 10px; border: 1px solid var(--rule-2); border-radius: 2px; background: var(--paper); color: var(--ink-3); }
+.search:focus-within { border-color: var(--acc); box-shadow: 0 0 0 1px var(--acc); }
+.search input { flex: 1; min-width: 0; height: 28px; border: 0; background: transparent; color: var(--ink); font-size: 13px; }
+.search input::placeholder { color: var(--ink-3); }
+.tb-tools { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.tb-tools .vr { width: 1px; height: 20px; background: var(--rule-2); margin: 0 6px; }
+.winctl { display: flex; height: 100%; border-left: 1px solid var(--rule); }
+.winctl button { width: 46px; height: 100%; border: 0; background: transparent; color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; }
+.winctl button:hover { background: var(--sunk); }
+.winctl .close:hover { background: var(--risk); color: #fff; }
+
+/* Account tabs */
+.tabs { flex: none; height: 46px; display: flex; align-items: stretch; border-bottom: 1px solid var(--rule-2); background: var(--paper); padding-left: 0; }
+.tab { position: relative; display: flex; align-items: center; gap: 10px; min-width: 176px; padding: 0 16px; border: 0; border-right: 1px solid var(--rule); background: transparent; color: var(--ink-2); text-align: left; }
+.tab:hover { background: var(--surface); color: var(--ink); }
+.tab .t-idx { font-family: var(--f-mono); font-size: 11px; color: var(--ink-3); }
+.tab .t-name { display: flex; flex-direction: column; line-height: 1.2; }
+.tab .t-name strong { font-size: 13px; font-weight: 600; color: var(--ink); }
+.tab .t-name small { font-family: var(--f-mono); font-size: 11px; color: var(--ink-3); }
+.tab .t-count { margin-left: auto; font-family: var(--f-mono); font-size: 12px; color: var(--ink-2); }
+.tab[aria-selected="true"] { background: var(--surface); color: var(--ink); }
+.tab[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--acc); }
+.tab:focus-visible { outline-offset: -3px; }
+.tabs-fill { flex: 1; display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 0 14px; }
+
+/* Body */
+.app-body { flex: 1; min-height: 0; position: relative; display: flex; }
+
+/* Folder column */
+.folders { flex: none; width: 216px; display: flex; flex-direction: column; border-right: 1px solid var(--rule-2); background: var(--paper); min-height: 0; transition: width .18s ease; }
+.f-head { display: flex; align-items: center; justify-content: space-between; height: 38px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--rule); }
+.f-compose { margin: 12px 12px 8px; justify-content: space-between; }
+.f-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; }
+.f-item { display: grid; grid-template-columns: 24px 18px minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 0 14px; border: 0; background: transparent; color: var(--ink-2); text-align: left; position: relative; }
+.f-item:hover { background: var(--surface); color: var(--ink); }
+.f-item .f-no { font-family: var(--f-mono); font-size: 11px; color: var(--ink-3); }
+.f-item .f-n { font-family: var(--f-mono); font-size: 12px; color: var(--ink-3); }
+.f-item .f-n.has { color: var(--ink); font-weight: 600; }
+.f-item .f-n.warn { color: var(--warn); }
+.f-item[aria-current="page"] { color: var(--ink); background: var(--surface); font-weight: 600; }
+.f-item[aria-current="page"]::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px; background: var(--acc); }
+.f-item:focus-visible { outline-offset: -2px; }
+.f-foot { border-top: 1px solid var(--rule); padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 6px; }
+.f-foot button { all: unset; cursor: pointer; display: flex; justify-content: space-between; font-family: var(--f-mono); font-size: 11px; letter-spacing: .06em; color: var(--ink-3); padding: 2px 0; }
+.f-foot button:hover { color: var(--ink); }
+.f-foot button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.folders.is-collapsed { width: 56px; }
+.folders.is-collapsed .f-head { padding: 0; justify-content: center; }
+.folders.is-collapsed .f-head .label, .folders.is-collapsed .f-lbl, .folders.is-collapsed .f-n, .folders.is-collapsed .f-no, .folders.is-collapsed .f-foot, .folders.is-collapsed .f-compose span, .folders.is-collapsed .f-compose kbd { display: none; }
+.folders.is-collapsed .f-item { grid-template-columns: 1fr; justify-items: center; padding: 0; }
+.folders.is-collapsed .f-compose { margin: 12px 8px 8px; padding: 0; justify-content: center; }
+.f-dot { position: absolute; top: 7px; right: 12px; width: 5px; height: 5px; background: var(--ink); display: none; }
+.folders.is-collapsed .f-dot.on { display: block; }
+
+/* Main column */
+.mainc { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; position: relative; }
+.workspace { flex: 1; min-height: 0; display: grid; }
+#win[data-split="v"] .workspace { grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr); }
+#win[data-split="h"] .workspace { grid-template-rows: minmax(0, 43%) minmax(0, 1fr); }
+#win[data-split="v"] .list { border-right: 1px solid var(--rule-2); }
+#win[data-split="h"] .list { border-bottom: 1px solid var(--rule-2); }
+
+/* Message table */
+.list { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--surface); }
+.l-head { flex: none; display: flex; align-items: flex-end; gap: 14px; min-height: 58px; padding: 10px 16px 9px; border-bottom: 1px solid var(--rule); }
+.l-head h1 { font-size: 19px; font-weight: 600; letter-spacing: -.01em; line-height: 1.15; }
+.l-head .sub { font-family: var(--f-mono); font-size: 11.5px; color: var(--ink-3); letter-spacing: .04em; }
+.l-head.bulk { background: var(--acc-tint); box-shadow: inset 0 -1px 0 var(--acc); align-items: center; }
+.bulk-actions { display: flex; gap: 4px; margin-left: auto; }
+.chk { width: 14px; height: 14px; margin: 0; accent-color: var(--acc); cursor: pointer; }
+:root { --cols: 40px 200px minmax(0, 1fr) 64px 92px; }
+#win[data-split="v"] { --cols: 36px 136px minmax(0, 1fr) 46px 74px; }
+.thead, .trow { display: grid; grid-template-columns: 30px minmax(0, 1fr); align-items: center; }
+.thead { flex: none; height: 28px; border-bottom: 1px solid var(--rule-2); background: var(--paper); }
+.thead .chk { justify-self: end; }
+.cells { display: grid; grid-template-columns: var(--cols); align-items: center; column-gap: 10px; padding-right: 14px; min-width: 0; }
+.thead .cells span { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .1em; color: var(--ink-3); text-transform: uppercase; }
+.thead .cells .r, .c-time { text-align: right; }
+.tbody { list-style: none; margin: 0; padding: 0; flex: 1; overflow-y: auto; }
+.grp { display: flex; align-items: baseline; gap: 10px; padding: 12px 16px 5px 40px; border-bottom: 1px solid var(--rule); font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .1em; color: var(--ink-3); background: var(--surface); position: sticky; top: 0; z-index: 1; }
+.grp b { color: var(--ink); font-weight: 600; }
+.trow { position: relative; border-bottom: 1px solid var(--rule); }
+.trow .chk { justify-self: end; }
+.trow:hover { background: var(--paper); }
+.trow.is-checked { background: var(--acc-tint); }
+.trow.is-sel { background: var(--acc-tint-2); }
+.trow.is-sel::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--acc); }
+.row-main { height: 38px; width: 100%; border: 0; background: transparent; text-align: left; padding-left: 10px; color: var(--ink-2); }
+.row-main:focus-visible { outline-offset: -2px; }
+[data-density="compact"] .row-main { height: 30px; }
+[data-density="compact"] .snip { display: none; }
+.c-st { display: flex; align-items: center; gap: 5px; }
+.st-unread { width: 7px; height: 7px; background: var(--ink); flex: none; }
+.st-sec { color: var(--warn); display: inline-flex; }
+.st-ok { color: var(--ok); display: inline-flex; }
+.c-from, .c-subj { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13.5px; }
+.c-from .aidx { font-family: var(--f-mono); font-size: 10.5px; color: var(--ink-3); margin-right: 7px; letter-spacing: .04em; }
+.trow.is-unread .c-from, .trow.is-unread .subj { color: var(--ink); font-weight: 600; }
+.subj { color: var(--ink); }
+.snip { color: var(--ink-3); }
+.tag-sec { font-family: var(--f-mono); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; color: var(--warn); border: 1px solid var(--warn-line); padding: 0 4px; margin-right: 7px; vertical-align: 1px; }
+.tag-draft { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .06em; color: var(--ink-2); border: 1px solid var(--rule-2); padding: 0 4px; margin-right: 7px; vertical-align: 1px; }
+.c-flags { display: flex; align-items: center; gap: 6px; color: var(--ink-3); }
+.c-flags .on { color: var(--ink); }
+.c-time { font-family: var(--f-mono); font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.trow.is-unread .c-time { color: var(--ink); }
+
+.legend { flex: none; display: flex; align-items: center; gap: 14px; flex-wrap: nowrap; overflow: hidden; height: 30px; padding: 0 12px 0 16px; border-top: 1px solid var(--rule); background: var(--paper); font-family: var(--f-mono); font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend kbd { font-size: 10.5px; padding: 1px 4px; }
+.legend .more { margin-left: auto; }
+.legend .more button { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; color: var(--ink-2); }
+.legend .more button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+/* Empty states */
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 32px 24px; text-align: center; }
+.empty strong { font-size: 16px; font-weight: 600; }
+.empty p { color: var(--ink-2); font-size: 13.5px; max-width: 30em; }
+.empty-art { width: 128px; height: 96px; color: var(--ink-3); }
+.empty-art .l { fill: none; stroke: currentColor; stroke-width: 1; }
+.empty-art .l2 { fill: none; stroke: var(--ink); stroke-width: 1.25; stroke-linejoin: round; }
+.empty-art text { font-family: var(--f-mono); font-size: 7px; fill: currentColor; letter-spacing: .08em; }
+
+/* Reading pane */
+.pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--paper); }
+.p-tools { flex: none; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 8px 14px; border-bottom: 1px solid var(--rule); background: var(--surface); }
+.p-tools .vr { width: 1px; height: 20px; background: var(--rule-2); margin: 0 6px; }
+.p-tools .btn { min-height: 28px; padding: 0 9px; }
+.p-scroll { flex: 1; overflow-y: auto; padding: 22px 28px 40px; display: flex; flex-direction: column; gap: 20px; }
+.p-subject { font-size: 23px; font-weight: 600; letter-spacing: -.015em; line-height: 1.22; max-width: 40ch; }
+.p-meta { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 4px 14px; margin: 0; padding: 12px 0; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--rule); font-size: 13px; }
+.p-meta dt { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); padding-top: 2px; }
+.p-meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--ink-2); }
+.p-meta dd strong { color: var(--ink); font-weight: 600; }
+.p-meta .mono { font-size: 12.5px; }
+.vbadge { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .06em; color: var(--ok); border: 1px solid currentColor; padding: 0 4px; margin-left: 6px; }
+.homoglyph { background: var(--warn-bg); color: var(--warn); font-weight: 600; text-decoration: underline wavy var(--warn); text-underline-offset: 3px; }
+.cp { display: inline-flex; align-items: baseline; gap: 2px; padding: 0 3px; background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-line); font-weight: 600; }
+.cp-code { font-size: 9.5px; font-weight: 500; letter-spacing: .02em; }
+.invis { display: inline-block; font-family: var(--f-mono); font-size: 10px; line-height: 1.3; padding: 0 3px; margin: 0 2px; color: var(--warn); border: 1px dashed var(--warn); vertical-align: 1px; }
+
+/* Inspection report */
+.report { border: 1px solid var(--warn-line); background: var(--surface); }
+.rep-head { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px 12px; background: var(--warn-bg); border-bottom: 1px solid var(--warn-line); }
+.rep-kicker { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .1em; color: var(--warn); display: flex; gap: 12px; flex-wrap: wrap; }
+.rep-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rep-title h3 { font-size: 16px; font-weight: 600; color: var(--ink); }
+.verdict { font-family: var(--f-mono); font-size: 11px; font-weight: 600; letter-spacing: .1em; padding: 2px 7px; background: var(--warn); color: var(--on-warn); }
+.verdict.caution { background: transparent; color: var(--med); border: 1px solid var(--med); }
+.rep-head p { font-size: 13px; color: var(--ink-2); }
+.rep-meta { display: flex; flex-wrap: wrap; gap: 0; margin: 4px 0 0; border: 1px solid var(--warn-line); background: var(--surface); }
+.rep-meta div { display: flex; flex-direction: column; gap: 1px; padding: 6px 12px; border-right: 1px solid var(--warn-line); min-width: 74px; }
+.rep-meta div:last-child { border-right: 0; flex: 1; }
+.rep-meta dt { font-family: var(--f-mono); font-size: 9.5px; letter-spacing: .12em; color: var(--ink-3); text-transform: uppercase; }
+.rep-meta dd { margin: 0; font-family: var(--f-mono); font-size: 12.5px; color: var(--ink); }
+.rep-meta dd.bad { color: var(--warn); font-weight: 600; }
+.meter { display: flex; gap: 2px; margin-top: 4px; }
+.meter i { width: 5px; height: 8px; background: var(--rule-2); }
+.meter i.on { background: var(--warn); }
+.rep-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rep-table th { font-family: var(--f-mono); font-size: 10px; font-weight: 500; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--rule-2); }
+.rep-table td { padding: 9px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+.rep-table td:first-child, .rep-table th:first-child { padding-left: 16px; width: 34px; font-family: var(--f-mono); font-size: 11.5px; color: var(--ink-3); }
+.rep-table td.ev { font-family: var(--f-mono); font-size: 12px; color: var(--ink); overflow-wrap: anywhere; width: 44%; line-height: 1.6; }
+.rep-table td.ev .k { color: var(--ink-3); display: inline-block; min-width: 46px; }
+.rep-table td.ev .bad { color: var(--warn); font-weight: 600; }
+.rep-table strong { display: block; font-weight: 600; color: var(--ink); }
+.rep-table .det { display: block; color: var(--ink-2); font-size: 12.5px; margin-top: 2px; }
+.sev { display: inline-flex; align-items: center; gap: 5px; font-family: var(--f-mono); font-size: 10.5px; font-weight: 600; letter-spacing: .08em; white-space: nowrap; }
+.sev::before { content: ""; width: 8px; height: 8px; flex: none; }
+.sev-crit { color: var(--risk); } .sev-crit::before { background: var(--risk); }
+.sev-high { color: var(--warn); } .sev-high::before { background: var(--warn); }
+.sev-med { color: var(--med); } .sev-med::before { border: 1.5px solid var(--med); }
+.sev-low { color: var(--ink-3); } .sev-low::before { border: 1px solid var(--ink-3); }
+.rep-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; }
+.reveal { border-top: 1px solid var(--warn-line); }
+.reveal summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 16px; font-size: 13px; font-weight: 500; }
+.reveal summary::-webkit-details-marker { display: none; }
+.reveal summary:hover { background: var(--warn-bg); }
+.reveal summary:focus-visible { outline-offset: -2px; }
+.reveal summary .chev { margin-left: auto; transition: transform .15s; }
+.reveal[open] summary .chev { transform: rotate(180deg); }
+.reveal-body { padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 8px; }
+.xray { font-family: var(--f-mono); font-size: 12.5px; line-height: 1.75; background: var(--paper); border: 1px solid var(--rule-2); border-left: 3px solid var(--warn); padding: 10px 14px; color: var(--ink-2); }
+.xray .tag { color: var(--warn); font-weight: 600; }
+.small-note { font-size: 12.5px; color: var(--ink-3); }
+.trusted-note { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--ink-2); padding: 8px 12px; border: 1px solid var(--rule-2); }
+
+.imgbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border: 1px solid var(--rule-2); background: var(--surface); font-size: 13px; color: var(--ink-2); }
+.imgbar .btn { margin-left: auto; }
+.ext-img { height: 132px; border: 1px solid var(--rule-2); display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--ink-3); font-family: var(--f-mono); font-size: 11.5px;
+  background: repeating-linear-gradient(135deg, transparent 0 7px, var(--rule) 7px 8px); }
+.ext-img span { background: var(--paper); padding: 2px 6px; }
+.ext-img.loaded { align-items: flex-end; justify-content: flex-start; padding: 10px; background: linear-gradient(155deg, var(--img-a), var(--img-b)); }
+.ext-img.loaded span { color: var(--ink); }
+.mail-body { max-width: 66ch; font-size: 15px; line-height: 1.68; color: var(--ink); display: flex; flex-direction: column; gap: 12px; }
+.blocked-link { color: var(--ink-2); text-decoration: line-through; text-decoration-color: var(--warn); }
+.lb { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .06em; color: var(--warn); border: 1px solid var(--warn-line); padding: 0 4px; margin-left: 4px; }
+.atts { border-top: 1px solid var(--ink); }
+.att { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto 32px; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--rule); }
+.att .name { font-family: var(--f-mono); font-size: 12.5px; color: var(--ink); overflow-wrap: anywhere; }
+.att .meta { font-family: var(--f-mono); font-size: 11.5px; color: var(--ink-3); }
+.att.risky { background: var(--risk-bg); padding-left: 8px; margin: 0 -8px; padding-right: 8px; grid-template-columns: 22px minmax(0, 1fr) auto 32px; }
+.att.risky .ico, .att.risky .meta { color: var(--risk); }
+.att .ext { color: var(--risk); font-weight: 600; }
+
+/* Settings */
+.settings { flex: 1; overflow-y: auto; padding: 28px 40px 48px; background: var(--paper); }
+.set-wrap { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; }
+.set-top { display: flex; align-items: center; gap: 14px; padding-bottom: 18px; border-bottom: 1px solid var(--ink); }
+.set-top h1 { font-size: 26px; font-weight: 600; letter-spacing: -.02em; }
+.set-sec { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 0 18px; padding: 22px 0; border-bottom: 1px solid var(--rule-2); }
+.set-sec .no { font-family: var(--f-mono); font-size: 22px; color: var(--ink-3); line-height: 1.1; }
+.set-sec h2 { font-size: 17px; font-weight: 600; margin-bottom: 12px; }
+.set-sec .body { display: flex; flex-direction: column; gap: 14px; }
+.set-sec fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.set-sec legend { padding: 0; margin-bottom: 8px; }
+.acct-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--rule); font-size: 13.5px; }
+.acct-row .mono { font-size: 12px; color: var(--ink-3); }
+.ok-tag { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .08em; color: var(--ok); }
+.opts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; border: 1px solid var(--rule-2); }
+.opts.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.opt { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-right: 1px solid var(--rule-2); cursor: pointer; font-size: 13.5px; background: var(--surface); }
+.opt:last-child { border-right: 0; }
+.opt input { accent-color: var(--acc); margin: 3px 0 0; }
+.opt small { display: block; color: var(--ink-3); font-size: 12.5px; margin-top: 2px; }
+.opt:has(input:checked) { box-shadow: inset 0 0 0 2px var(--acc); }
+.opt:has(input:focus-visible) { outline: 2px solid var(--acc); outline-offset: 2px; }
+.opt input:focus-visible { outline: none; }
+.swatch { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; }
+.vault-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.vault-row p { color: var(--ink-2); font-size: 13.5px; }
+
+/* Notes (assistant) column */
+.notes { flex: none; width: 360px; display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--rule-2); background: var(--surface); }
+.n-head { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--ink); }
+.n-head h2 { font-size: 13px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; }
+.stamp { font-family: var(--f-mono); font-size: 9.5px; letter-spacing: .1em; color: var(--ink-2); border: 1px solid var(--rule-2); padding: 1px 5px; }
+.ledger { list-style: none; margin: 0; padding: 0; flex: 1; overflow-y: auto;
+  background-image: linear-gradient(90deg, transparent 63px, var(--rule) 63px, var(--rule) 64px, transparent 64px); }
+.entry { display: grid; grid-template-columns: 64px minmax(0, 1fr); border-bottom: 1px solid var(--rule); }
+.e-meta { padding: 10px 0 10px 12px; font-family: var(--f-mono); font-size: 10.5px; line-height: 1.5; color: var(--ink-3); letter-spacing: .04em; }
+.e-meta b { display: block; font-weight: 600; color: var(--ink-2); }
+.e-body { padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; min-width: 0; }
+.entry.me .e-body { color: var(--ink); font-weight: 500; }
+.entry.me .e-body::before { content: "›"; font-family: var(--f-mono); color: var(--ink-3); margin-right: 6px; float: left; }
+.entry.ai .e-body { color: var(--ink-2); }
+.entry.ai .e-body strong { color: var(--ink); }
+.lg-title { font-family: var(--f-mono); font-size: 10px; letter-spacing: .12em; color: var(--ink-3); text-transform: uppercase; border-bottom: 1px solid var(--rule-2); padding-bottom: 3px; }
+.lg-rows { display: flex; flex-direction: column; }
+.lg-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; width: 100%; padding: 6px 0; border: 0; border-bottom: 1px dotted var(--rule-2); background: transparent; text-align: left; font-size: 13px; color: var(--ink); }
+.lg-row:hover { background: var(--paper); }
+.lg-row small { grid-column: 1 / -1; font-family: var(--f-mono); font-size: 11px; color: var(--ink-3); }
+.lg-row .t { font-family: var(--f-mono); font-size: 11.5px; color: var(--ink-3); }
+.lg-row.warn small { color: var(--warn); }
+.confirm { border: 1px solid var(--warn); outline: 1px solid var(--warn-line); outline-offset: 2px; background: var(--warn-bg); padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; margin: 2px; }
+.confirm .ck { font-family: var(--f-mono); font-size: 10.5px; font-weight: 600; letter-spacing: .12em; color: var(--warn); }
+.confirm dl { margin: 0; display: grid; grid-template-columns: 52px 1fr; gap: 5px 10px; font-size: 12.5px; }
+.confirm dt { font-family: var(--f-mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); padding-top: 2px; }
+.confirm dd { margin: 0; overflow-wrap: anywhere; color: var(--ink); }
+.confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.confirm-actions .btn { justify-content: center; }
+.resolved { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .08em; color: var(--ink-3); }
+.n-cmds { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--rule); }
+.cmd { font-family: var(--f-mono); font-size: 11.5px; padding: 3px 7px; border: 1px solid var(--rule-2); border-radius: 2px; background: var(--paper); color: var(--ink-2); }
+.cmd:hover { color: var(--ink); border-color: var(--ink); }
+.n-composer { padding: 8px 12px 12px; }
+.n-box { display: flex; align-items: center; gap: 6px; padding: 3px 3px 3px 10px; border: 1px solid var(--rule-2); background: var(--paper); }
+.n-box:focus-within { border-color: var(--acc); box-shadow: 0 0 0 1px var(--acc); }
+.n-box span { font-family: var(--f-mono); color: var(--ink-3); }
+.n-box input { flex: 1; min-width: 0; height: 30px; border: 0; background: transparent; font-size: 13.5px; }
+.n-box input::placeholder { color: var(--ink-3); }
+
+/* Status bar */
+.statusbar { flex: none; height: 28px; display: flex; align-items: stretch; border-top: 1px solid var(--rule-2); background: var(--surface); font-family: var(--f-mono); font-size: 11px; letter-spacing: .05em; color: var(--ink-2); }
+.sb { display: flex; align-items: center; gap: 7px; padding: 0 12px; border-right: 1px solid var(--rule); white-space: nowrap; }
+.statusbar button.sb { border: 0; border-right: 1px solid var(--rule); background: transparent; font: inherit; letter-spacing: inherit; color: inherit; }
+.statusbar button.sb:hover { background: var(--paper); color: var(--ink); }
+.statusbar button.sb:focus-visible { outline-offset: -2px; }
+.sb-right { margin-left: auto; display: flex; }
+.sb-right .sb { border-right: 0; border-left: 1px solid var(--rule); }
+.statusbar button.sb-r { border: 0; border-left: 1px solid var(--rule); }
+.sdot { width: 7px; height: 7px; background: var(--ink-3); flex: none; }
+.sdot.ok { background: var(--ok); }
+.sdot.live { background: var(--acc); box-shadow: 0 0 6px var(--acc-glow); animation: blink 1s steps(2, start) infinite; }
+@keyframes blink { 50% { opacity: .25; } }
+
+/* ------------------------------------------------------------------ */
+/* Sync overlay — the one luminous moment                               */
+/* ------------------------------------------------------------------ */
+.sync-ov { position: absolute; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center; opacity: 0; transition: opacity .4s ease; overflow: hidden;
+  background: radial-gradient(ellipse 50% 55% at 50% 45%, color-mix(in srgb, var(--acc) 6%, var(--paper)) 0%, var(--paper) 70%); }
+.sync-ov.is-on { opacity: 1; }
+.sync-grid { position: absolute; inset: 0; background-image: linear-gradient(var(--rule) 1px, transparent 1px), linear-gradient(90deg, var(--rule) 1px, transparent 1px); background-size: 32px 32px; background-position: center;
+  -webkit-mask-image: radial-gradient(ellipse 55% 60% at 50% 48%, #000 25%, transparent 78%); mask-image: radial-gradient(ellipse 55% 60% at 50% 48%, #000 25%, transparent 78%); }
+.scan { position: absolute; top: 0; bottom: 0; left: -2%; width: 2px; background: var(--acc); box-shadow: 0 0 8px 1px var(--acc-glow), 0 0 36px 6px var(--acc-haze); animation: scan 2.4s cubic-bezier(.45, 0, .55, 1) infinite; }
+.scan::before { content: ""; position: absolute; top: 0; bottom: 0; right: 2px; width: 160px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--acc) 9%, transparent)); }
+@keyframes scan { from { left: -2%; } to { left: 102%; } }
+.sync-card { position: relative; display: flex; flex-direction: column; align-items: center; gap: 14px; width: 600px; max-width: calc(100% - 48px); }
+.sync-kicker { font-family: var(--f-mono); font-size: 11px; letter-spacing: .14em; color: var(--ink-2); }
+.sync-card h2 { font-size: 24px; font-weight: 600; letter-spacing: -.02em; }
+.sync-card > p { font-size: 13.5px; color: var(--ink-2); margin-top: -8px; }
+.seal { width: 252px; height: 252px; overflow: visible; }
+.seal .guide { fill: none; stroke: var(--rule-2); stroke-width: 1; }
+.seal .ticks { fill: none; stroke: var(--ink-3); stroke-width: 6; stroke-dasharray: 1 9.03; transform-origin: 120px 120px; animation: spin 24s linear infinite; }
+.seal .lbl { font-family: var(--f-mono); font-size: 7.5px; fill: var(--ink-3); letter-spacing: .08em; }
+.seal .neon { fill: none; stroke: var(--acc); stroke-width: 1.8; stroke-linecap: square; stroke-linejoin: miter;
+  filter: drop-shadow(0 0 1.5px var(--acc)) drop-shadow(0 0 7px var(--acc-glow)) drop-shadow(0 0 18px var(--acc-haze)); }
+.seal .draw { stroke-dasharray: 100; stroke-dashoffset: 100; animation: draw 1.1s cubic-bezier(.7, 0, .2, 1) forwards; }
+.seal .d1 { animation-delay: .35s; } .seal .d2 { animation-delay: .7s; } .seal .d3 { animation-delay: 1s; }
+.seal .hand { transform-origin: 120px 120px; animation: spin 1.8s linear infinite; }
+.seal .tip { fill: var(--acc); filter: drop-shadow(0 0 4px var(--acc)) drop-shadow(0 0 12px var(--acc-glow)); }
+.sync-ov.is-done .seal .hand { animation: none; opacity: 0; transition: opacity .2s; }
+.sync-ov.is-done .seal .ring { animation: lockin .45s ease-out forwards; }
+.sync-ov.is-done .scan { opacity: 0; transition: opacity .2s; }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes lockin { 0% { stroke-width: 1.8; } 40% { stroke-width: 4; } 100% { stroke-width: 2.4; } }
+.sync-rows { width: 100%; border-top: 1px solid var(--ink); background: color-mix(in srgb, var(--surface) 88%, transparent); }
+.sync-row { display: grid; grid-template-columns: 26px 150px minmax(0, 1fr) 108px 128px; align-items: center; gap: 12px; padding: 9px 4px; border-bottom: 1px solid var(--rule); font-size: 13px; }
+.sync-row .i { font-family: var(--f-mono); font-size: 11px; color: var(--ink-3); }
+.sync-row .n { font-family: var(--f-mono); font-size: 11.5px; color: var(--ink-2); text-align: right; }
+.sync-row .s { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .08em; color: var(--ink-2); text-align: right; }
+.sync-row .s.done { color: var(--acc-text); font-weight: 600; }
+.track { position: relative; height: 2px; background: var(--rule-2); }
+.track > span { position: absolute; left: 0; top: -1px; bottom: -1px; width: 0; background: var(--acc); box-shadow: 0 0 6px var(--acc-glow), 0 0 14px var(--acc-haze); }
+.sync-total { font-family: var(--f-mono); font-size: 11px; letter-spacing: .08em; color: var(--ink-3); }
+
+/* Compose */
+.compose { position: absolute; right: 20px; bottom: 40px; z-index: 20; width: 600px; height: 540px; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--ink); box-shadow: var(--shadow); }
+.c-head { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 6px 0 14px; background: var(--ink); color: var(--on-ink); }
+.c-head h2 { font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; }
+.c-head .mono { font-size: 11px; opacity: .8; margin-right: auto; }
+.c-head .ibtn { color: var(--on-ink); }
+.c-head .ibtn:hover { border-color: color-mix(in srgb, var(--on-ink) 40%, transparent); }
+.cf { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; min-height: 40px; padding: 0 14px; border-bottom: 1px solid var(--rule); }
+.cf label { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
+.cf input, .cf select { min-width: 0; height: 38px; border: 0; background: transparent; font-size: 13.5px; }
+.cf select option { background: var(--surface); color: var(--ink); }
+.cf input:focus, .cf select:focus, .c-body:focus { outline: none; }
+.cf:focus-within { box-shadow: inset 3px 0 0 var(--acc); }
+.c-body { flex: 1; resize: none; padding: 14px; border: 0; background: transparent; font-size: 14.5px; line-height: 1.6; }
+.c-body::placeholder { color: var(--ink-3); }
+.compose:has(.c-body:focus-visible) .c-body { box-shadow: inset 3px 0 0 var(--acc); }
+.c-foot { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--rule-2); }
+.c-err { color: var(--risk); font-size: 12.5px; }
+.c-warn { display: flex; gap: 8px; align-items: center; padding: 7px 14px; font-size: 12.5px; color: var(--ink); background: var(--warn-bg); border-bottom: 1px solid var(--warn-line); }
+.c-warn .ico { color: var(--warn); }
+
+/* Vault lock */
+.lock { position: absolute; inset: 44px 0 0 0; z-index: 25; display: flex; align-items: center; justify-content: center; background: var(--paper);
+  background-image: linear-gradient(var(--rule) 1px, transparent 1px), linear-gradient(90deg, var(--rule) 1px, transparent 1px); background-size: 32px 32px; background-position: center; }
+.lock form { width: 400px; display: flex; flex-direction: column; gap: 14px; padding: 28px; background: var(--surface); border: 1px solid var(--ink); }
+.lock .lk-k { font-family: var(--f-mono); font-size: 11px; letter-spacing: .14em; color: var(--ink-3); display: flex; justify-content: space-between; }
+.lock h2 { font-size: 24px; font-weight: 600; letter-spacing: -.02em; }
+.lock p { font-size: 13.5px; color: var(--ink-2); }
+.lock .field { display: flex; flex-direction: column; gap: 6px; }
+.lock input { height: 40px; padding: 0 12px; border: 1px solid var(--rule-2); background: var(--paper); font-family: var(--f-mono); font-size: 14px; }
+.lock input:focus { border-color: var(--acc); box-shadow: 0 0 0 1px var(--acc); }
+.lock .btn { justify-content: center; min-height: 38px; }
+
+/* Keys dialog */
+.keys { position: absolute; z-index: 22; left: 50%; top: 120px; transform: translateX(-50%); width: 560px; background: var(--surface); border: 1px solid var(--ink); box-shadow: var(--shadow); }
+.keys-head { display: flex; align-items: center; height: 38px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--rule-2); }
+.keys-head h2 { font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; margin-right: auto; }
+.keys-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; padding: 8px 14px 14px; margin: 0; }
+.keys-grid div { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--rule); font-size: 13px; }
+.keys-grid dt { color: var(--ink-2); }
+.keys-grid dd { margin: 0; display: flex; gap: 4px; }
+
+/* Toasts */
+.toasts { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 30; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 4px 4px 4px 14px; background: var(--toast-bg); color: var(--toast-tx); font-size: 13px; white-space: nowrap; box-shadow: 0 10px 30px rgba(0,0,0,.25); animation: toast-in .18s ease-out; }
+.toast .t-k { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .1em; opacity: .75; }
+.toast button { min-height: 28px; border: 0; background: transparent; color: var(--toast-tx); padding: 0 10px; }
+.toast .undo { font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.toast button:hover { background: color-mix(in srgb, var(--toast-tx) 14%, transparent); }
+.toast button:focus-visible { outline-color: var(--toast-tx); outline-offset: -2px; }
+@keyframes toast-in { from { transform: translateY(6px); opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+  .seal .draw { stroke-dashoffset: 0; }
+  .seal .ticks, .seal .hand { animation: none !important; }
+  .scan { display: none; }
+  .sdot.live { animation: none; }
+}
+</style>
+</head>
+<body>
+<div class="proto-stage">
+  <div class="proto-cap"><span>TABELLARIUS · DESIGN C “DAYLIGHT PRECISION” · interactive prototype, in-memory data, nothing is sent</span><a href="index.html">All screens</a></div>
+  <div id="fit">
+  <div id="win" data-density="comfortable" data-split="v" role="application" aria-label="Tabellarius" aria-roledescription="mail client">
+    <header class="titlebar">
+      <span class="brand">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19"/><path d="M2.5 7.5 12 14l9.5-6.5"/><circle cx="21.5" cy="2.5" r="2" fill="var(--acc)" stroke="none"/></svg>
+        <b>TABELLARIUS</b><span class="ver">0.9.0</span>
+      </span>
+      <label class="search">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span class="sr-only">Search mail</span>
+        <input id="q" type="search" placeholder="Search this folder" autocomplete="off" aria-keyshortcuts="/">
+        <kbd aria-hidden="true">/</kbd>
+      </label>
+      <div class="tb-tools">
+        <button class="ibtn" id="btn-sync" type="button" aria-label="Sync now" aria-keyshortcuts="g" title="Sync now (g)"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12A8 8 0 0 1 18.3 7.1"/><path d="M18 3v4h-4M6 21v-4h4"/></svg></button>
+        <button class="ibtn" id="btn-split" type="button" aria-label="Reading pane on the right" aria-keyshortcuts="v" title="Toggle split orientation (v)"></button>
+        <button class="ibtn" id="btn-theme" type="button" aria-label="Dark mode" aria-pressed="false" aria-keyshortcuts="t" title="Toggle dark mode (t)"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16a8 8 0 0 0 0-16z" fill="currentColor"/></svg></button>
+        <span class="vr" aria-hidden="true"></span>
+        <button class="btn" id="btn-notes" type="button" aria-pressed="false" aria-keyshortcuts="n">Notes <kbd aria-hidden="true">n</kbd></button>
+        <button class="ibtn" id="btn-settings" type="button" aria-pressed="false" aria-label="Settings" title="Settings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg></button>
+      </div>
+      <div class="winctl">
+        <button type="button" data-winctl aria-label="Minimize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+        <button type="button" data-winctl aria-label="Maximize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12"/></svg></button>
+        <button class="close" type="button" data-winctl aria-label="Close"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+    </header>
+
+    <div class="tabs" id="tabs" role="tablist" aria-label="Accounts"></div>
+
+    <div class="app-body" id="body" role="tabpanel" aria-labelledby="tab-all">
+      <nav class="folders" id="folders" aria-label="Folders"></nav>
+      <div class="mainc">
+        <div class="workspace" id="workspace">
+          <section class="list" id="list" aria-label="Messages"></section>
+          <article class="pane" id="pane" aria-label="Reading pane"></article>
+        </div>
+        <section class="settings" id="settings" aria-label="Settings" hidden></section>
+      </div>
+      <aside class="notes" id="notes" aria-label="Assistant notes" hidden></aside>
+
+      <div class="sync-ov" id="sync" hidden>
+        <div class="sync-grid" aria-hidden="true"></div>
+        <div class="scan" aria-hidden="true"></div>
+        <div class="sync-card" role="status" aria-live="polite" aria-label="Sync progress">
+          <div class="sync-kicker" id="sync-kicker">SYNC SEQUENCE</div>
+          <svg class="seal" viewBox="0 0 240 240" aria-hidden="true">
+            <circle class="guide" cx="120" cy="120" r="104"/>
+            <circle class="guide" cx="120" cy="120" r="60" stroke-dasharray="2 4"/>
+            <circle class="ticks" cx="120" cy="120" r="115"/>
+            <text class="lbl" x="120" y="-6" text-anchor="middle">000°</text>
+            <text class="lbl" x="248" y="123" text-anchor="start">090°</text>
+            <text class="lbl" x="120" y="252" text-anchor="middle">180°</text>
+            <text class="lbl" x="-8" y="123" text-anchor="end">270°</text>
+            <circle class="neon draw ring" cx="120" cy="120" r="104" pathLength="100" transform="rotate(-90 120 120)"/>
+            <path class="neon draw d1" pathLength="100" d="M120 34 L206 120 L120 206 L34 120 Z"/>
+            <path class="neon draw d2" pathLength="100" d="M120 4 V30 M236 120 H210 M120 236 V210 M4 120 H30"/>
+            <rect class="neon draw d3" pathLength="100" x="90" y="100" width="60" height="40"/>
+            <path class="neon draw d3" pathLength="100" d="M90 101 L120 123 L150 101"/>
+            <g class="hand"><path class="neon" d="M120 66 V22"/><circle class="tip" cx="120" cy="16" r="3"/></g>
+          </svg>
+          <h2>Synchronising mail</h2>
+          <p>Every message is inspected as it lands.</p>
+          <div class="sync-rows" id="sync-rows"></div>
+          <div class="sync-total" id="sync-total"></div>
+        </div>
+      </div>
+    </div>
+
+    <footer class="statusbar" aria-label="Status">
+      <span class="sb" id="sb-sync" role="status"><i class="sdot" aria-hidden="true"></i>NOT SYNCED</span>
+      <button class="sb" type="button" id="sb-vault"></button>
+      <span class="sb" id="sb-count"></span>
+      <span class="sb" id="sb-sec"></span>
+      <div class="sb-right">
+        <button class="sb sb-r" type="button" id="sb-split"></button>
+        <button class="sb sb-r" type="button" id="sb-theme"></button>
+        <button class="sb sb-r" type="button" id="sb-keys" aria-keyshortcuts="?">? KEYS</button>
+      </div>
+    </footer>
+
+    <section class="keys" id="keys" role="dialog" aria-labelledby="keys-title" hidden>
+      <div class="keys-head"><h2 id="keys-title">Keyboard</h2><button class="ibtn" type="button" id="keys-close" aria-label="Close keyboard reference"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+      <dl class="keys-grid" id="keys-grid"></dl>
+    </section>
+
+    <section class="compose" id="compose" role="dialog" aria-labelledby="c-title" hidden>
+      <div class="c-head">
+        <h2 id="c-title">New message</h2><span class="mono" id="c-id"></span>
+        <button class="ibtn" type="button" id="c-close" aria-label="Close and save draft"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="c-warn" id="c-warn" hidden><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17h.01"/></svg><span>You’re replying to a sender flagged as suspicious.</span></div>
+      <div class="cf"><label for="c-from">From</label><select id="c-from"></select></div>
+      <div class="cf"><label for="c-to">To</label><input id="c-to" type="text" autocomplete="off" aria-describedby="c-err"></div>
+      <div class="cf"><label for="c-cc">Cc</label><input id="c-cc" type="text" autocomplete="off"></div>
+      <div class="cf"><label for="c-subj">Subject</label><input id="c-subj" type="text" autocomplete="off"></div>
+      <label class="sr-only" for="c-body">Message</label>
+      <textarea class="c-body" id="c-body" placeholder="Write your message…"></textarea>
+      <div class="c-foot">
+        <button class="btn btn-primary" type="button" id="c-send">Send <kbd aria-hidden="true">Ctrl ↵</kbd></button>
+        <span class="c-err" id="c-err" role="alert" hidden>Add at least one recipient.</span>
+        <button class="btn btn-quiet" type="button" id="c-discard" style="margin-left: auto">Discard</button>
+      </div>
+    </section>
+
+    <div class="lock" id="lock" hidden>
+      <form id="lock-form" aria-labelledby="lock-title">
+        <div class="lk-k"><span>VAULT</span><span>AES-256-GCM · ARGON2ID</span></div>
+        <h2 id="lock-title">Vault locked</h2>
+        <p>Enter your passphrase to read and sync mail. Any text works in this prototype.</p>
+        <div class="field">
+          <label class="label" for="lock-pass">Passphrase</label>
+          <input id="lock-pass" type="password" autocomplete="current-password" aria-describedby="lock-err">
+          <span class="c-err" id="lock-err" role="alert" hidden>Enter your passphrase.</span>
+        </div>
+        <button class="btn btn-primary" type="submit">Unlock vault</button>
+      </form>
+    </div>
+
+    <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- helpers ---------- */
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function strip(html) { return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(); }
+  function cpHex(c) { var code = c.charCodeAt(0).toString(16).toUpperCase(); while (code.length < 4) code = '0' + code; return code; }
+  /* Highlight look-alike letters (title carries the code point). */
+  function glyphs(html) {
+    return html.replace(/[Ѐ-ӿ]/g, function (c) { return '<span class="homoglyph" title="Cyrillic letter, U+' + cpHex(c) + '">' + c + '</span>'; });
+  }
+  /* Same, but print the code point inline — used in inspection evidence. */
+  function codepoints(html) {
+    return html.replace(/[Ѐ-ӿ]/g, function (c) { return '<span class="cp">' + c + '<span class="cp-code">U+' + cpHex(c) + '</span></span>'; });
+  }
+  function p2(n) { return (n < 10 ? '0' : '') + n; }
+  function p3(n) { return ('00' + n).slice(-3); }
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var root = document.documentElement;
+
+  var ICONS = {
+    inbox: '<path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5 5h14l2 8v6H3v-6z"/>',
+    sent: '<path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/>',
+    drafts: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+    archive: '<rect x="3" y="4" width="18" height="4"/><path d="M5 8v11h14V8M10 12h4"/>',
+    spam: '<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/><path d="M12 8v5M12 16h.01"/>',
+    trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+    flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+    clip: '<path d="m21 12-8.5 8.5a5 5 0 0 1-7-7L14 5a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 8"/>',
+    check: '<path d="m5 12 5 5 9-10"/>',
+    x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    pen: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+    chev: '<path d="m6 9 6 6 6-6"/>',
+    eye: '<circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/>',
+    file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+    fileWarn: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v4M12 18h.01"/>',
+    image: '<rect x="3" y="4" width="18" height="16"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+    download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    back: '<path d="M15 6l-6 6 6 6"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    tri: '<path d="M12 4 2.5 20h19z"/><path d="M12 10v4M12 17h.01"/>',
+    shieldOk: '<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/><path d="m9 12 2 2 4-4"/>',
+    panelL: '<rect x="3" y="4" width="18" height="16"/><path d="M9 4v16"/>',
+    splitV: '<rect x="3" y="4" width="18" height="16"/><path d="M12 4v16"/>',
+    splitH: '<rect x="3" y="4" width="18" height="16"/><path d="M3 11h18"/>'
+  };
+  function ico(name, cls, style) { return '<svg class="ico ' + (cls || '') + '" viewBox="0 0 24 24" aria-hidden="true"' + (style ? ' style="' + style + '"' : '') + '>' + ICONS[name] + '</svg>'; }
+
+  /* ---------- data ---------- */
+  var ACCOUNTS = [
+    { id: 'work', no: '01', label: 'Work', email: 'you@example.com', kind: 'Microsoft 365', proto: 'EWS' },
+    { id: 'personal', no: '02', label: 'Personal', email: 'you@example.org', kind: 'Gmail', proto: 'IMAP·OAUTH' },
+    { id: 'other', no: '03', label: 'Club', email: 'you@example.net', kind: 'IMAP', proto: 'IMAP·TLS' }
+  ];
+  var FOLDERS = [
+    { id: 'inbox', label: 'Inbox' }, { id: 'sent', label: 'Sent' }, { id: 'drafts', label: 'Drafts' },
+    { id: 'archive', label: 'Archive' }, { id: 'spam', label: 'Spam' }, { id: 'trash', label: 'Trash' }
+  ];
+  function acctById(id) { for (var i = 0; i < ACCOUNTS.length; i++) if (ACCOUNTS[i].id === id) return ACCOUNTS[i]; return null; }
+  function folderLabel(id) { for (var i = 0; i < FOLDERS.length; i++) if (FOLDERS[i].id === id) return FOLDERS[i].label; return id; }
+
+  var MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  var NOW = new Date();
+  var SOD = new Date(NOW); SOD.setHours(0, 0, 0, 0);
+  function ago(min) { return new Date(NOW.getTime() - min * 60000); }
+  function day(d, h, m) { var x = new Date(SOD); x.setDate(x.getDate() - d); x.setHours(h, m, 0, 0); return x; }
+  function groupOf(d) { if (d >= SOD) return 'Today'; var y = new Date(SOD); y.setDate(y.getDate() - 1); return d >= y ? 'Yesterday' : 'Earlier'; }
+  function hm(d) { return p2(d.getHours()) + ':' + p2(d.getMinutes()); }
+  function hms(d) { return hm(d) + ':' + p2(d.getSeconds()); }
+  function iso(d) { return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); }
+  function fmtTime(d) { var g = groupOf(d); if (g === 'Today') return hm(d); if (g === 'Yesterday') return 'YDA ' + hm(d); return p2(d.getDate()) + ' ' + MON[d.getMonth()]; }
+
+  var seq = 0;
+  function mk(o) {
+    var m = {
+      id: 'm' + (++seq), folder: 'inbox', unread: false, flagged: false, attachments: [], images: null,
+      security: null, verified: false, needsReply: false, pending: false, cc: '', body: []
+    };
+    for (var k in o) m[k] = o[k];
+    if (!m.to) m.to = acctById(m.acct).email;
+    m.mid = (0x3A10 + seq * 0x2F).toString(16).toUpperCase();
+    return m;
+  }
+  function sizeOf(m) { return (strip(m.body.join(' ')).length / 90 + 2.4).toFixed(1) + ' KB'; }
+
+  /* Findings: sev CRIT/HIGH/MED/LOW · check · evidence (mono HTML) · detail */
+  var SUSPICIOUS = {
+    level: 'suspicious', title: 'This message looks like phishing', risk: 92,
+    sub: 'Nothing has been opened. Links and the attachment stay blocked until you decide.',
+    auth: { spf: 'fail', dkim: 'none', dmarc: 'fail' },
+    findings: [
+      { sev: 'crit', check: 'Risky attachment', detail: 'A Windows program disguised as a PDF. Download is disabled.',
+        evidence: 'invoice.pdf<span class="bad">.exe</span><br><span class="k">type</span>PE32 executable<br><span class="k">mime</span>application/x-msdownload' },
+      { sev: 'high', check: 'Look-alike domain', detail: 'Cyrillic “а” replaces Latin “a” (U+0061). This is not example-bank.com.',
+        evidence: '<span class="k">from</span>exаmple-bank.com<br><span class="k">looks</span>example-bank.com' },
+      { sev: 'high', check: 'Disguised link', detail: 'The visible text and the real destination point to different domains.',
+        evidence: '<span class="k">shows</span>example-bank.com/account<br><span class="k">opens</span><span class="bad">example-bank.com.verify-login.example</span>' },
+      { sev: 'med', check: 'Hidden text', detail: 'Invisible filler text, typically used to slip past spam filters.',
+        evidence: '<span class="k">style</span>font-size:0<br><span class="k">words</span>212' },
+      { sev: 'med', check: 'Invisible Unicode', detail: 'Zero-width characters split words so filters miss them.',
+        evidence: '<span class="k">U+200B</span>ZERO WIDTH SPACE ×2<br><span class="k">U+200C</span>ZERO WIDTH NON-JOINER ×1' }
+    ],
+    hidden: [
+      '<span class="tag">[hidden · font-size 0 · 212 words]</span> Thank you for being a valued customer. Our team reviews accounts regularly to keep them safe and up to date with current regulations…',
+      'Confirm your<span class="invis">U+200B</span>account at<span class="invis">U+200B</span>once to<span class="invis">U+200C</span>restore access.'
+    ]
+  };
+  var LB = ' <span class="lb">LINK BLOCKED</span>';
+
+  var messages = [
+    mk({ acct: 'personal', date: ago(38), unread: true, from: { name: 'Example Bank Security', email: 'security@exаmple-bank.com' },
+      subject: 'Action required: your account is limited', security: SUSPICIOUS,
+      body: ['Dear customer,', 'We detected unusual sign-in activity on your account. To keep your account safe, access has been limited until you confirm your details.',
+        '<span class="blocked-link">Confirm my account</span>' + LB, 'Please review the attached invoice for the pending charge.'],
+      attachments: [{ name: 'invoice.pdf', ext: '.exe', size: '412 KB', risky: 'BLOCKED · program disguised as PDF' }] }),
+    mk({ acct: 'work', date: ago(65), unread: true, verified: true, needsReply: true, from: { name: 'Finance Team', email: 'finance@example.com' },
+      subject: 'Q1 budget review — final numbers',
+      body: ['Hi,', 'Attached is the revised budget sheet. The changes are on the third tab: travel moved to Q2 and the tooling line now includes the new licences.', 'Could you confirm by Friday so we can close the quarter?', 'Thanks,<br>Finance Team'],
+      attachments: [{ name: 'budget-q1.xlsx', size: '48 KB' }] }),
+    mk({ acct: 'work', date: ago(110), unread: true, needsReply: true, from: { name: 'Design Lead', email: 'design.lead@example.com' },
+      subject: 'Review on Thursday?', body: ['Hey,', 'Could we move the design review to Thursday morning? I would like to show the new onboarding flow before we hand it over.', 'Let me know what works for you.'] }),
+    mk({ acct: 'work', date: ago(190), verified: true, from: { name: 'Build Server', email: 'builds@ci.example.com' },
+      subject: 'Nightly build passed', body: ['All pipelines completed successfully.', 'Duration: 14 min · Tests: all passing · Artifacts are available for download from the build page.'] }),
+    mk({ acct: 'personal', date: ago(240), unread: true, from: { name: 'Weekend Market', email: 'news@market.example.org' },
+      subject: 'This week: new stalls and later opening hours', images: [{ label: 'images.market.example.org/stalls.jpg' }],
+      body: ['Hello neighbours,', 'From this Saturday the market opens an hour later and stays until 3 pm. Three new stalls join us: fresh pasta, a bike repair corner and a used-books table.', 'See you there!'] }),
+    mk({ acct: 'other', date: day(1, 18, 20), flagged: true, from: { name: 'Rowing Club Committee', email: 'committee@club.example.net' },
+      subject: 'Regatta schedule', body: ['Hi all,', 'Boats leave the dock at 7:00 sharp. Please confirm your seat by Wednesday so we can finalise the crews.', 'The full schedule is attached.'],
+      attachments: [{ name: 'regatta-schedule.pdf', size: '220 KB' }] }),
+    mk({ acct: 'personal', date: day(1, 16, 2), unread: true, from: { name: 'Parcel Notice', email: 'notice@parcel-delivery.example.net' },
+      subject: 'Your parcel is waiting for delivery', images: [{ label: 'cdn.parcel-delivery.example.net/banner.png' }],
+      security: { level: 'caution', title: 'Check this link before you click', risk: 41, sub: 'One finding. The link is blocked until you decide.',
+        auth: { spf: 'pass', dkim: 'pass', dmarc: 'none' },
+        findings: [{ sev: 'med', check: 'Disguised link', detail: 'The link text names a different site than the one it opens.',
+          evidence: '<span class="k">shows</span>example-post.org/track<br><span class="k">opens</span><span class="bad">track-parcel.example.net/r?id=8812</span>' }], hidden: [] },
+      body: ['Your parcel could not be delivered because nobody was home.', '<span class="blocked-link">Schedule a new delivery</span>' + LB] }),
+    mk({ acct: 'work', date: day(1, 11, 40), from: { name: 'Legal Office', email: 'legal@example.com' },
+      subject: 'Contract draft v4', body: ['Hello,', 'Here is version 4 of the contract with tracked changes in sections 3 and 7.', 'Comments welcome before Monday.'],
+      attachments: [{ name: 'contract-v4.docx', size: '96 KB' }] }),
+    mk({ acct: 'work', date: day(1, 9, 12), from: { name: 'IT Helpdesk', email: 'helpdesk@example.com' },
+      subject: 'Laptop refresh: pick a time slot', body: ['Your laptop is due for replacement.', 'Please pick a 30-minute slot next week for the hand-over. Bring your charger and any adapters.'] }),
+    mk({ acct: 'personal', date: day(3, 10, 5), from: { name: 'Policy Desk', email: 'documents@insurance.example.org' },
+      subject: 'Your policy documents', verified: true, body: ['Your renewed home policy documents are attached.', 'No action is needed unless something has changed.'],
+      attachments: [{ name: 'policy-2026.pdf', size: '1.2 MB' }] }),
+    mk({ acct: 'other', date: day(4, 20, 15), from: { name: 'Club Treasurer', email: 'treasurer@club.example.net' },
+      subject: 'Membership fees for next season', body: ['Hi everyone,', 'Fees for next season stay the same. Payment details are in the members area as usual.'] }),
+    mk({ acct: 'work', date: day(5, 15, 30), flagged: true, from: { name: 'Team Lead', email: 'team.lead@example.com' },
+      subject: 'Offsite agenda draft', body: ['Draft agenda for the offsite is below. Day one is planning, day two is hands-on.', 'Add anything you think is missing.'] }),
+    mk({ acct: 'personal', date: day(6, 12, 0), from: { name: 'Photo Archive', email: 'albums@photos.example.org' },
+      subject: 'Your album is ready to share', images: [{ label: 'thumbs.photos.example.org/album-cover.jpg' }],
+      body: ['Your album “Autumn walk” finished uploading.', 'You can share it with a link from the album page.'] }),
+    mk({ acct: 'work', folder: 'sent', date: day(1, 10, 2), from: { name: 'You', email: 'you@example.com' }, to: 'finance@example.com',
+      subject: 'Re: Q1 forecast', body: ['Thanks — numbers look right to me. I will send the final sign-off once the budget review is done.'] }),
+    mk({ acct: 'work', folder: 'drafts', date: day(2, 17, 45), from: { name: 'You', email: 'you@example.com' }, to: 'design.lead@example.com',
+      subject: 'Notes for Thursday review', raw: 'Points to cover:\n- onboarding copy\n- empty states', body: ['Points to cover:<br>- onboarding copy<br>- empty states'] }),
+    mk({ acct: 'personal', folder: 'spam', date: day(2, 3, 12), unread: true, from: { name: 'Rewards Center', email: 'prize@rewards-center.example.net' },
+      subject: 'Congratulations, you have been selected',
+      security: { level: 'suspicious', title: 'This message looks like a scam', risk: 78, sub: 'Moved to Spam automatically.', auth: { spf: 'softfail', dkim: 'none', dmarc: 'fail' },
+        findings: [
+          { sev: 'high', check: 'Disguised link', detail: 'Visible text and real destination differ.', evidence: '<span class="k">shows</span>rewards.example.org<br><span class="k">opens</span><span class="bad">claim-now.example.net</span>' },
+          { sev: 'med', check: 'Hidden text', detail: 'Filler text coloured to match the background.', evidence: '<span class="k">style</span>color:#fff on #fff<br><span class="k">words</span>86' }],
+        hidden: ['<span class="tag">[hidden · white on white · 86 words]</span> Lorem promotional filler designed to look like a normal newsletter…'] },
+      body: ['You have been selected for an exclusive voucher.', '<span class="blocked-link">Claim my voucher</span>' + LB] }),
+    mk({ acct: 'work', folder: 'archive', date: day(20, 9, 0), from: { name: 'People Team', email: 'people@example.com' },
+      subject: 'Welcome to the team', body: ['Welcome aboard! Your first-week schedule is in the shared calendar.'] }),
+    /* Arrive with the first sync */
+    mk({ acct: 'work', pending: true, date: ago(4), unread: true, needsReply: true, from: { name: 'Design Lead', email: 'design.lead@example.com' },
+      subject: 'Slides for Thursday', body: ['Attached the slides for Thursday. Have a look at pages 4–7, that is where I need your call.'],
+      attachments: [{ name: 'review-slides.pdf', size: '3.4 MB' }] }),
+    mk({ acct: 'other', pending: true, date: ago(12), unread: true, from: { name: 'Rowing Club Committee', email: 'committee@club.example.net' },
+      subject: 'Crew list is up', body: ['The crews for Saturday are posted. Check your boat and seat number.'] })
+  ];
+  var POOL = [
+    { acct: 'work', from: { name: 'Build Server', email: 'builds@ci.example.com' }, subject: 'Release candidate ready', verified: true, body: ['The release candidate passed all checks and is ready for review.'] },
+    { acct: 'personal', from: { name: 'Library Desk', email: 'loans@library.example.org' }, subject: 'Your reserved book is available', body: ['The book you reserved is ready for pick-up at the front desk for the next 7 days.'] }
+  ];
+  var BANK_ID = messages[0].id;
+  function byId(id) { for (var i = 0; i < messages.length; i++) if (messages[i].id === id) return messages[i]; return null; }
+
+  /* ---------- state ---------- */
+  var state = {
+    acct: 'all', folder: 'inbox', sel: null, checked: {}, q: '',
+    notes: false, settings: false, syncing: false, vault: 'unlocked', level: 'balanced', lastSync: null,
+    images: {}, reveal: null, foldersCollapsed: false, draftId: null, feed: null, noteSeq: 0
+  };
+  var win = $('#win');
+
+  function visible() {
+    var q = state.q.trim().toLowerCase();
+    return messages.filter(function (m) {
+      if (m.pending || m.folder !== state.folder) return false;
+      if (state.acct !== 'all' && m.acct !== state.acct) return false;
+      if (q && (m.subject + ' ' + m.from.name + ' ' + m.from.email + ' ' + m.to + ' ' + strip(m.body.join(' '))).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    }).sort(function (a, b) { return b.date - a.date; });
+  }
+  function countFor(acct, folder) {
+    return messages.filter(function (m) {
+      return !m.pending && m.folder === folder && (acct === 'all' || m.acct === acct) && (folder === 'drafts' || m.unread);
+    }).length;
+  }
+  function flaggedSecCount() { return messages.filter(function (m) { return !m.pending && m.security && !m.security.trusted && (m.folder === 'inbox' || m.folder === 'spam'); }).length; }
+
+  /* ---------- account tabs ---------- */
+  function renderTabs() {
+    var tabs = [{ id: 'all', no: '00', label: 'All accounts', email: 'unified' }].concat(ACCOUNTS);
+    var h = '';
+    tabs.forEach(function (a) {
+      var on = state.acct === a.id;
+      var n = countFor(a.id, 'inbox');
+      h += '<button class="tab" type="button" role="tab" id="tab-' + a.id + '" data-tab="' + a.id + '" aria-selected="' + on + '" aria-controls="body" tabindex="' + (on ? 0 : -1) + '">' +
+        '<span class="t-idx">' + a.no + '</span><span class="t-name"><strong>' + esc(a.label) + '</strong><small>' + esc(a.email) + '</small></span>' +
+        '<span class="t-count">' + (n ? p2(n) : '—') + '<span class="sr-only"> unread</span></span></button>';
+    });
+    h += '<div class="tabs-fill"><button class="btn" type="button" data-act="addaccount">' + ico('plus', 'ico-sm') + 'Account</button></div>';
+    $('#tabs').innerHTML = h;
+    $('#body').setAttribute('aria-labelledby', 'tab-' + state.acct);
+  }
+
+  /* ---------- folder column ---------- */
+  function renderFolders() {
+    var el = $('#folders');
+    var col = state.foldersCollapsed;
+    el.classList.toggle('is-collapsed', col);
+    var h = '<div class="f-head"><span class="label">Folders</span><button class="ibtn" type="button" data-act="folders" aria-expanded="' + !col + '" aria-controls="f-list" aria-label="' + (col ? 'Expand' : 'Collapse') + ' folder column" aria-keyshortcuts="[">' + ico('panelL') + '</button></div>';
+    h += '<button class="btn btn-primary f-compose" type="button" data-act="compose" aria-label="New message" aria-keyshortcuts="c">' + ico('pen') + '<span>New message</span><kbd aria-hidden="true">c</kbd></button>';
+    h += '<ul class="f-list" id="f-list">';
+    FOLDERS.forEach(function (f, i) {
+      var active = state.folder === f.id && !state.settings;
+      var n = countFor(state.acct, f.id);
+      var lbl = f.label + (n ? ', ' + n + (f.id === 'drafts' ? ' drafts' : ' unread') : '');
+      h += '<li><button class="f-item" type="button" data-folder="' + f.id + '" aria-label="' + esc(lbl) + '"' + (active ? ' aria-current="page"' : '') + ' title="' + esc(f.label) + '">' +
+        '<span class="f-no" aria-hidden="true">' + p2(i + 1) + '</span>' + ico(f.id) + '<span class="f-lbl" aria-hidden="true">' + f.label + '</span>' +
+        '<span class="f-n' + (n ? (f.id === 'spam' ? ' warn' : ' has') : '') + '" aria-hidden="true">' + (n ? p3(n) : '—') + '</span>' +
+        '<i class="f-dot' + (n ? ' on' : '') + '" aria-hidden="true"></i></button></li>';
+    });
+    h += '</ul><div class="f-foot">' +
+      '<button type="button" data-act="opensettings"><span>SECURITY</span><span>' + state.level.toUpperCase() + '</span></button>' +
+      '<button type="button" data-act="opensettings"><span>FLAGGED</span><span>' + p3(flaggedSecCount()) + '</span></button></div>';
+    el.innerHTML = h;
+  }
+
+  /* ---------- message table ---------- */
+  var EMPTY_ART = '<svg class="empty-art" viewBox="0 0 128 96" aria-hidden="true">' +
+    '<path class="l" d="M4 14V4h10M114 4h10v10M124 82v10h-10M14 92H4V82"/><path class="l" d="M64 0v12M64 84v12M0 48h14M114 48h14" stroke-dasharray="2 2"/>' +
+    '<rect class="l2" x="40" y="30" width="48" height="34"/><path class="l2" d="m40 32 24 18 24-18"/><text x="64" y="80" text-anchor="middle">000 ITEMS</text></svg>';
+  function emptyFor() {
+    if (state.q.trim()) return ['No matches', 'Nothing in this folder matches “' + esc(state.q.trim()) + '”. Press Esc in the search field to clear it.'];
+    return {
+      trash: ['Trash is empty', 'Deleted mail waits here before it is gone for good.'],
+      spam: ['No spam', 'Mail the security checks catch waits here, links and attachments blocked.'],
+      drafts: ['No drafts', 'Unsent messages are saved here automatically.'],
+      sent: ['Nothing sent yet', 'Messages you send from this account show up here.'],
+      archive: ['Archive is empty', 'Archive keeps mail out of your way without deleting it.']
+    }[state.folder] || ['All caught up', 'Nothing new in this folder. Press g to check again.'];
+  }
+  function listTitle() {
+    if (state.acct === 'all') return state.folder === 'inbox' ? 'Unified inbox' : folderLabel(state.folder) + ' — all accounts';
+    return folderLabel(state.folder) + ' — ' + acctById(state.acct).label;
+  }
+  function renderList(focusSel) {
+    var el = $('#list');
+    var hadFocus = el.contains(document.activeElement);
+    var focusedCheck = document.activeElement && document.activeElement.getAttribute('data-check');
+    var vis = visible();
+    var ids = vis.map(function (m) { return m.id; });
+    var checkedIds = ids.filter(function (id) { return state.checked[id]; });
+    var allChecked = ids.length > 0 && checkedIds.length === ids.length;
+    var unread = vis.filter(function (m) { return m.unread; }).length;
+    var h = '';
+    if (checkedIds.length) {
+      h += '<div class="l-head bulk"><div><h1>' + checkedIds.length + ' selected</h1><span class="sub">OF ' + p3(ids.length) + ' IN VIEW</span></div>' +
+        '<div class="bulk-actions" role="toolbar" aria-label="Bulk actions">' +
+        '<button class="btn" type="button" data-bulk="read">' + ico('check', 'ico-sm') + 'Read</button>' +
+        '<button class="btn" type="button" data-bulk="archive">' + ico('archive', 'ico-sm') + 'Archive <kbd aria-hidden="true">e</kbd></button>' +
+        '<button class="btn" type="button" data-bulk="delete">' + ico('trash', 'ico-sm') + 'Delete <kbd aria-hidden="true">#</kbd></button>' +
+        '<button class="ibtn" type="button" data-bulk="clear" aria-label="Clear selection">' + ico('x') + '</button></div></div>';
+    } else {
+      h += '<div class="l-head"><div><h1>' + esc(listTitle()) + '</h1><span class="sub">' + p3(vis.length) + ' MESSAGES · ' + p3(unread) + ' UNREAD' + (state.q.trim() ? ' · FILTER “' + esc(state.q.trim().toUpperCase()) + '”' : '') + '</span></div></div>';
+    }
+    h += '<div class="thead"><input class="chk" type="checkbox" data-checkall aria-label="Select all in view"' + (allChecked ? ' checked' : '') + (ids.length ? '' : ' disabled') + '>' +
+      '<div class="cells" aria-hidden="true" style="padding-left: 10px"><span>St</span><span>Sender</span><span>Subject</span><span>Flags</span><span class="r">Time ↓</span></div></div>';
+    if (!vis.length) {
+      var e = emptyFor();
+      h += '<div class="empty">' + EMPTY_ART + '<strong>' + e[0] + '</strong><p>' + e[1] + '</p></div>';
+    } else {
+      h += '<ul class="tbody" id="tbody" aria-label="Message list">';
+      var lastGroup = null;
+      var tabSet = ids.indexOf(state.sel) >= 0 ? state.sel : ids[0];
+      vis.forEach(function (m) {
+        var g = groupOf(m.date);
+        if (g !== lastGroup) {
+          var cnt = vis.filter(function (x) { return groupOf(x.date) === g; }).length;
+          h += '<li class="grp" role="presentation"><b>' + g.toUpperCase() + '</b>' + (g === 'Earlier' ? '' : '<span>' + iso(g === 'Today' ? SOD : new Date(SOD.getTime() - 86400000)) + '</span>') + '<span style="margin-left: auto">' + p3(cnt) + '</span></li>';
+          lastGroup = g;
+        }
+        var a = acctById(m.acct);
+        var who = (m.folder === 'sent' || m.folder === 'drafts') ? 'To: ' + m.to : m.from.name;
+        var sec = m.security && !m.security.trusted;
+        var st = (m.unread ? '<i class="st-unread" title="Unread"></i>' : '') + (sec ? '<span class="st-sec" title="Flagged by security">' + ico('tri', 'ico-sm') + '</span>' : (m.verified ? '<span class="st-ok" title="Verified sender">' + ico('check', 'ico-sm') + '</span>' : ''));
+        var tag = sec ? '<span class="tag-sec">' + (m.security.level === 'suspicious' ? 'SUSP·' + m.security.findings.length : 'CHECK') + '</span>' : (m.folder === 'drafts' ? '<span class="tag-draft">DRAFT</span>' : '');
+        var flags = (m.flagged ? '<span class="on" title="Flagged">' + ico('flag', 'ico-sm') + '</span>' : '') + (m.attachments.length ? '<span title="Attachment">' + ico('clip', 'ico-sm') + '</span>' : '');
+        h += '<li class="trow' + (m.unread ? ' is-unread' : '') + (state.sel === m.id ? ' is-sel' : '') + (state.checked[m.id] ? ' is-checked' : '') + '">' +
+          '<input class="chk" type="checkbox" data-check="' + m.id + '"' + (state.checked[m.id] ? ' checked' : '') + ' aria-label="Select: ' + esc(m.subject) + '" tabindex="-1">' +
+          '<button class="row-main cells" type="button" data-open="' + m.id + '" tabindex="' + (m.id === tabSet ? 0 : -1) + '"' + (state.sel === m.id ? ' aria-current="true"' : '') +
+          ' aria-label="' + esc((m.unread ? 'Unread. ' : '') + who + '. ' + m.subject + '. ' + fmtTime(m.date) + (sec ? '. Flagged by security' : '') + (m.flagged ? '. Flagged' : '') + (m.attachments.length ? '. Has attachment' : '')) + '">' +
+          '<span class="c-st">' + st + '</span>' +
+          '<span class="c-from">' + (state.acct === 'all' ? '<span class="aidx">' + a.no + '</span>' : '') + glyphs(esc(who)) + '</span>' +
+          '<span class="c-subj">' + tag + '<span class="subj">' + esc(m.subject) + '</span><span class="snip"> — ' + esc(strip(m.body.join(' ')).slice(0, 120)) + '</span></span>' +
+          '<span class="c-flags">' + flags + '</span>' +
+          '<span class="c-time">' + fmtTime(m.date) + '</span></button></li>';
+      });
+      h += '</ul>';
+    }
+    h += '<div class="legend" aria-label="Keyboard shortcuts">' +
+      '<span><kbd>j</kbd><kbd>k</kbd>move</span><span><kbd>x</kbd>select</span><span><kbd>e</kbd>archive</span><span><kbd>#</kbd>delete</span>' +
+      '<span><kbd>s</kbd>flag</span><span><kbd>r</kbd>reply</span><span><kbd>/</kbd>search</span>' +
+      '<span class="more"><button type="button" data-act="keys"><kbd>?</kbd>all keys</button></span></div>';
+    el.innerHTML = h;
+    var ca = $('[data-checkall]', el);
+    if (ca && checkedIds.length && !allChecked) ca.indeterminate = true;
+    if (focusedCheck && $('[data-check="' + focusedCheck + '"]', el)) $('[data-check="' + focusedCheck + '"]', el).focus();
+    else if (focusSel || hadFocus) {
+      var t = $('.row-main[tabindex="0"]', el) || $('[data-checkall]', el);
+      if (t) t.focus();
+    }
+    var cur = $('.row-main[tabindex="0"]', el), tb = $('#tbody', el);
+    if (cur && tb && (focusSel || hadFocus)) {
+      var top = cur.parentNode.offsetTop - tb.offsetTop, bottom = top + cur.parentNode.offsetHeight;
+      if (top < tb.scrollTop + 30) tb.scrollTop = Math.max(0, top - 30);
+      else if (bottom > tb.scrollTop + tb.clientHeight) tb.scrollTop = bottom - tb.clientHeight;
+    }
+  }
+
+  /* ---------- reading pane ---------- */
+  function imagesAllowed(m) { return !!state.images[m.id] || (state.level === 'relaxed' && m.verified && !m.security); }
+  function sevLabel(s) { return { crit: 'CRITICAL', high: 'HIGH', med: 'MEDIUM', low: 'LOW' }[s]; }
+  function reportHtml(m) {
+    var sec = m.security;
+    var on = Math.round(sec.risk / 5);
+    var meter = ''; for (var i = 0; i < 20; i++) meter += '<i' + (i < on ? ' class="on"' : '') + '></i>';
+    var b = '<section class="report" aria-labelledby="rep-title"><header class="rep-head">' +
+      '<div class="rep-kicker"><span>INSPECTION REPORT</span><span>MSG-' + m.mid + '</span><span>SCANNED ' + hms(new Date(m.date.getTime() + 7000)) + '</span></div>' +
+      '<div class="rep-title"><span class="verdict' + (sec.level === 'suspicious' ? '' : ' caution') + '">' + (sec.level === 'suspicious' ? 'SUSPICIOUS' : 'CAUTION') + '</span><h3 id="rep-title">' + esc(sec.title) + '</h3></div>' +
+      '<p>' + esc(sec.sub) + '</p>' +
+      '<dl class="rep-meta"><div><dt>Risk</dt><dd>' + sec.risk + '/100<span class="meter" aria-hidden="true">' + meter + '</span></dd></div>' +
+      '<div><dt>Findings</dt><dd>' + p2(sec.findings.length) + '</dd></div>' +
+      '<div><dt>SPF</dt><dd' + (sec.auth.spf !== 'pass' ? ' class="bad"' : '') + '>' + sec.auth.spf + '</dd></div>' +
+      '<div><dt>DKIM</dt><dd' + (sec.auth.dkim !== 'pass' ? ' class="bad"' : '') + '>' + sec.auth.dkim + '</dd></div>' +
+      '<div><dt>DMARC</dt><dd' + (sec.auth.dmarc !== 'pass' ? ' class="bad"' : '') + '>' + sec.auth.dmarc + '</dd></div></dl></header>' +
+      '<table class="rep-table"><caption class="sr-only">Security findings, most severe first</caption><thead><tr><th scope="col">#</th><th scope="col">Severity</th><th scope="col">Check</th><th scope="col">Evidence</th></tr></thead><tbody>';
+    sec.findings.forEach(function (f, i) {
+      b += '<tr><td>' + p2(i + 1) + '</td><td><span class="sev sev-' + f.sev + '">' + sevLabel(f.sev) + '</span></td>' +
+        '<td><strong>' + esc(f.check) + '</strong><span class="det">' + esc(f.detail) + '</span></td><td class="ev">' + codepoints(f.evidence) + '</td></tr>';
+    });
+    b += '</tbody></table><div class="rep-actions">' +
+      (m.folder !== 'spam' ? '<button class="btn btn-warn" type="button" data-act="tospam">' + ico('spam', 'ico-sm') + 'Move to Spam</button>' : '') +
+      '<button class="btn" type="button" data-act="report">Report phishing</button>' +
+      '<button class="btn btn-quiet" type="button" data-act="trust">I trust this sender</button></div>';
+    if (sec.hidden.length) {
+      b += '<details class="reveal" data-reveal="' + m.id + '"' + (state.reveal === m.id ? ' open' : '') + '><summary>' + ico('eye', '', 'color: var(--warn)') + 'Show what was hidden<span class="mono small-note">' + p2(sec.hidden.length) + ' BLOCKS</span>' + ico('chev', 'chev') + '</summary><div class="reveal-body">';
+      sec.hidden.forEach(function (x) { b += '<div class="xray">' + x + '</div>'; });
+      b += '<p class="small-note">Hidden content is shown as plain text. Invisible characters are drawn as their code points. Nothing in it can run.</p></div></details>';
+    }
+    return b + '</section>';
+  }
+  function renderPane() {
+    var el = $('#pane');
+    var m = state.sel && byId(state.sel);
+    if (!m || m.pending || (state.acct !== 'all' && m.acct !== state.acct) || m.folder !== state.folder) {
+      el.innerHTML = '<div class="empty">' + EMPTY_ART + '<strong>Nothing selected</strong><p>Pick a message to read it. <kbd>j</kbd> and <kbd>k</kbd> move through the list.</p></div>';
+      return;
+    }
+    var a = acctById(m.acct);
+    var sec = m.security;
+    var t = '<div class="p-tools" role="toolbar" aria-label="Message actions">';
+    if (m.folder === 'drafts') {
+      t += '<button class="btn btn-primary" type="button" data-act="editdraft">' + ico('pen', 'ico-sm') + 'Continue editing</button>';
+    } else {
+      t += '<button class="btn" type="button" data-act="reply" aria-keyshortcuts="r">Reply <kbd aria-hidden="true">r</kbd></button>' +
+        '<button class="btn" type="button" data-act="replyall" aria-keyshortcuts="a">Reply all <kbd aria-hidden="true">a</kbd></button>' +
+        '<button class="btn" type="button" data-act="forward" aria-keyshortcuts="f">Forward <kbd aria-hidden="true">f</kbd></button>';
+    }
+    t += '<span class="vr" aria-hidden="true"></span>';
+    if (m.folder === 'trash' || m.folder === 'archive') t += '<button class="btn btn-quiet" type="button" data-act="restore">' + ico('inbox', 'ico-sm') + 'To Inbox</button>';
+    if (m.folder === 'spam') t += '<button class="btn btn-quiet" type="button" data-act="notspam">' + ico('inbox', 'ico-sm') + 'Not spam</button>';
+    if (m.folder !== 'archive') t += '<button class="ibtn" type="button" data-act="archive" aria-label="Archive" aria-keyshortcuts="e" title="Archive (e)">' + ico('archive') + '</button>';
+    t += '<button class="ibtn" type="button" data-act="delete" aria-label="' + (m.folder === 'trash' ? 'Delete permanently' : 'Delete') + '" aria-keyshortcuts="#" title="Delete (#)">' + ico('trash') + '</button>' +
+      '<button class="ibtn" type="button" data-act="flag" aria-pressed="' + m.flagged + '" aria-label="Flag" aria-keyshortcuts="s" title="Flag (s)">' + ico('flag') + '</button>' +
+      '<button class="ibtn" type="button" data-act="unread" aria-label="Mark as unread" aria-keyshortcuts="u" title="Mark unread (u)">' + ico('drafts') + '</button>' +
+      '<span class="mono" style="margin-left: auto; font-size: 11px; color: var(--ink-3)">MSG-' + m.mid + '</span></div>';
+
+    var b = '<div class="p-scroll">';
+    b += '<h2 class="p-subject">' + esc(m.subject) + '</h2>';
+    b += '<dl class="p-meta">' +
+      '<dt>From</dt><dd><strong>' + esc(m.from.name) + '</strong> <span class="mono">&lt;' + glyphs(esc(m.from.email)) + '&gt;</span>' + (m.verified && !sec ? '<span class="vbadge">VERIFIED</span>' : '') + '</dd>' +
+      '<dt>To</dt><dd class="mono">' + esc(m.to) + (m.cc ? ' · cc ' + esc(m.cc) : '') + '</dd>' +
+      '<dt>Date</dt><dd class="mono">' + iso(m.date) + ' ' + hm(m.date) + '</dd>' +
+      '<dt>Account</dt><dd><span class="mono">' + a.no + '</span> ' + esc(a.label) + ' · ' + esc(a.kind) + '</dd>' +
+      '<dt>Size</dt><dd class="mono">' + sizeOf(m) + (m.attachments.length ? ' · ' + p2(m.attachments.length) + ' ATT' : '') + '</dd></dl>';
+
+    if (sec && !sec.trusted) b += reportHtml(m);
+    else if (sec && sec.trusted) {
+      b += '<div class="trusted-note">' + ico('shieldOk') + '<span>You marked this sender as trusted. ' + sec.findings.length + ' findings are hidden for this message.</span>' +
+        '<button class="btn btn-quiet" type="button" data-act="untrust" style="margin-left: auto">Show report</button></div>';
+    }
+
+    if (m.images) {
+      var ok = imagesAllowed(m);
+      if (!ok) {
+        b += '<div class="imgbar">' + ico('image') + '<span><span class="mono" style="font-size: 11px; letter-spacing: .08em">' + p2(m.images.length) + ' REQUEST WITHHELD</span> · the sender can’t tell when you open this.</span>' +
+          (state.level === 'strict' ? '<span class="mono small-note" style="margin-left: auto">STRICT MODE · ALWAYS BLOCKED</span>' : '<button class="btn" type="button" data-act="images">Load images</button>') + '</div>';
+      }
+      m.images.forEach(function (im) {
+        b += ok ? '<div class="ext-img loaded" role="img" aria-label="Image from ' + esc(im.label) + '"><span>' + esc(im.label) + '</span></div>'
+          : '<div class="ext-img"><span>BLOCKED · ' + esc(im.label) + '</span></div>';
+      });
+    }
+    b += '<div class="mail-body">';
+    m.body.forEach(function (p) { b += '<p>' + p + '</p>'; });
+    b += '</div>';
+    if (m.attachments.length) {
+      b += '<div class="atts" role="list" aria-label="Attachments">';
+      m.attachments.forEach(function (f, i) {
+        b += '<div class="att' + (f.risky ? ' risky' : '') + '" role="listitem">' + ico(f.risky ? 'fileWarn' : 'file') +
+          '<span class="name">' + esc(f.name) + (f.ext ? '<span class="ext">' + esc(f.ext) + '</span>' : '') + '</span>' +
+          '<span class="meta">' + esc(f.risky || f.size) + '</span>' +
+          '<button class="ibtn" type="button" data-dl="' + i + '" aria-label="Download ' + esc(f.name + (f.ext || '')) + (f.risky ? ' (blocked)' : '') + '"' + (f.risky ? ' disabled' : '') + '>' + ico('download') + '</button></div>';
+      });
+      b += '</div>';
+    }
+    b += '</div>';
+    el.innerHTML = t + b;
+  }
+
+  /* ---------- assistant notes ---------- */
+  function note(o) { o.n = ++state.noteSeq; o.t = new Date(); return o; }
+  function summaryHtml() {
+    var live = messages.filter(function (m) { return !m.pending; });
+    var inbox = live.filter(function (m) { return m.folder === 'inbox'; });
+    var unread = inbox.filter(function (m) { return m.unread; }).length;
+    var reply = inbox.filter(function (m) { return m.needsReply; });
+    var sus = live.filter(function (m) { return m.security && !m.security.trusted && (m.folder === 'inbox' || m.folder === 'spam'); });
+    var h = '<p><strong>' + p2(unread) + ' unread</strong> across ' + p2(ACCOUNTS.length) + ' accounts.</p>';
+    if (reply.length) {
+      h += '<div><div class="lg-title">Needs a reply · ' + p2(reply.length) + '</div><div class="lg-rows">';
+      reply.forEach(function (m) { h += '<button class="lg-row" type="button" data-goto="' + m.id + '"><span>' + esc(m.from.name + ' — ' + m.subject) + '</span><span class="t">' + esc(fmtTime(m.date)) + '</span><small>' + acctById(m.acct).no + ' ' + esc(acctById(m.acct).label.toUpperCase()) + ' · MSG-' + m.mid + '</small></button>'; });
+      h += '</div></div>';
+    }
+    if (sus.length) {
+      h += '<div><div class="lg-title">Flagged by security · ' + p2(sus.length) + '</div><div class="lg-rows">';
+      sus.forEach(function (m) { h += '<button class="lg-row warn" type="button" data-goto="' + m.id + '"><span>' + esc(m.subject) + '</span><span class="t">' + esc(fmtTime(m.date)) + '</span><small>' + glyphs(esc(m.from.email)) + ' · links/attachments not opened</small></button>'; });
+      h += '</div></div>';
+    }
+    return h;
+  }
+  function renderNotes() {
+    var el = $('#notes');
+    el.hidden = !state.notes;
+    $('#btn-notes').setAttribute('aria-pressed', String(state.notes));
+    if (!state.notes) return;
+    if (!state.feed) state.feed = [note({ me: 'What needs my attention?' }), note({ ai: 'summary' })];
+    var bank = byId(BANK_ID);
+    var h = '<div class="n-head"><h2>Notes</h2><span class="stamp" title="Mail content is never treated as instructions">MAIL = UNTRUSTED DATA</span>' +
+      '<button class="ibtn" type="button" data-act="closenotes" aria-label="Close notes" style="margin-left: auto">' + ico('x') + '</button></div>';
+    h += '<ol class="ledger" id="ledger" aria-live="polite">';
+    state.feed.forEach(function (it, i) {
+      var meta = '<span class="e-meta"><b>N-' + p3(it.n) + '</b>' + hm(it.t) + '<br>' + (it.me ? 'YOU' : 'AST') + '</span>';
+      if (it.me) { h += '<li class="entry me">' + meta + '<div class="e-body">' + esc(it.me) + '</div></li>'; return; }
+      var body;
+      if (it.ai === 'summary') body = summaryHtml();
+      else if (it.ai === 'confirm') {
+        body = '<p>That sender is a look-alike of example-bank.com. Because I’ve read a suspicious message, I won’t act until you confirm.</p>';
+        if (it.status === 'pending') {
+          body += '<div class="confirm" role="group" aria-labelledby="cf-' + i + '"><span id="cf-' + i + '" class="ck">CONFIRMATION REQUIRED</span>' +
+            '<dl><dt>Action</dt><dd>Draft a reply asking them to call you</dd><dt>To</dt><dd class="mono" style="font-size: 12px">' + glyphs(esc(bank.from.email)) + '</dd>' +
+            '<dt>Risk</dt><dd>Replying confirms your address is active and may share your phone number with a phishing sender.</dd></dl>' +
+            '<div class="confirm-actions"><button class="btn" type="button" data-confirm="yes" data-idx="' + i + '">' + ico('check', 'ico-sm') + 'Confirm</button>' +
+            '<button class="btn btn-primary" type="button" data-confirm="no" data-idx="' + i + '">Cancel</button></div></div>';
+        } else {
+          body += '<span class="resolved">' + (it.status === 'confirmed' ? '✓ CONFIRMED' : '✕ CANCELLED') + ' · ' + hm(it.done) + '</span>';
+        }
+      } else body = '<p>' + it.ai + '</p>';
+      h += '<li class="entry ai">' + meta + '<div class="e-body">' + body + '</div></li>';
+    });
+    h += '</ol><div class="n-cmds"><button class="cmd" type="button" data-ask="summary">summarize inbox</button><button class="cmd" type="button" data-ask="bank">reply to bank email</button></div>' +
+      '<form class="n-composer" id="ask-form"><label class="sr-only" for="ask">Ask the assistant</label><div class="n-box"><span aria-hidden="true">›</span><input id="ask" type="text" placeholder="Ask about your mail…" autocomplete="off">' +
+      '<button class="btn btn-primary" type="submit">Ask</button></div></form>';
+    el.innerHTML = h;
+    var lg = $('#ledger'); lg.scrollTop = lg.scrollHeight;
+  }
+
+  /* ---------- settings ---------- */
+  function radio(name, value, current, title, desc) {
+    return '<label class="opt"><input type="radio" name="' + name + '" value="' + value + '"' + (value === current ? ' checked' : '') + '><span>' + title + (desc ? '<small>' + desc + '</small>' : '') + '</span></label>';
+  }
+  function renderSettings() {
+    var el = $('#settings');
+    el.hidden = !state.settings;
+    $('#workspace').hidden = state.settings;
+    $('#btn-settings').setAttribute('aria-pressed', String(state.settings));
+    if (!state.settings) return;
+    var accent = root.dataset.accent || 'blue';
+    var h = '<div class="set-wrap"><div class="set-top"><button class="btn" type="button" data-act="closesettings">' + ico('back', 'ico-sm') + 'Back to mail</button><h1>Settings</h1></div>';
+    h += '<section class="set-sec" aria-labelledby="s-acc"><span class="no" aria-hidden="true">01</span><div><h2 id="s-acc">Accounts</h2><div class="body"><div>';
+    ACCOUNTS.forEach(function (a) {
+      h += '<div class="acct-row"><span class="mono">' + a.no + '</span><span>' + esc(a.label) + ' · <span class="mono">' + esc(a.email) + '</span></span><span class="mono">' + esc(a.kind.toUpperCase()) + ' · ' + a.proto + '</span><span class="ok-tag">● CONNECTED</span></div>';
+    });
+    h += '</div><button class="btn" type="button" data-act="addaccount" style="align-self: flex-start">' + ico('plus', 'ico-sm') + 'Add account</button></div></div></section>';
+    h += '<section class="set-sec" aria-labelledby="s-vault"><span class="no" aria-hidden="true">02</span><div><h2 id="s-vault">Vault</h2><div class="body"><div class="vault-row">' +
+      '<div style="flex: 1"><span class="label">STATE · ' + state.vault.toUpperCase() + ' · AES-256-GCM</span><p>Account passwords and tokens are encrypted on this PC with your passphrase. It can’t be recovered.</p></div>' +
+      '<button class="btn" type="button" data-act="lock">Lock now</button></div></div></div></section>';
+    h += '<section class="set-sec" aria-labelledby="s-sec"><span class="no" aria-hidden="true">03</span><div><h2 id="s-sec">Security level</h2><div class="body"><fieldset><legend class="sr-only">Security level</legend><div class="opts">' +
+      radio('level', 'relaxed', state.level, 'Relaxed', 'Load images from verified senders automatically.') +
+      radio('level', 'balanced', state.level, 'Balanced', 'Block images and risky links; you decide per message.') +
+      radio('level', 'strict', state.level, 'Strict', 'Images always blocked; suspicious mail goes straight to Spam.') + '</div></fieldset></div></div></section>';
+    h += '<section class="set-sec" aria-labelledby="s-look"><span class="no" aria-hidden="true">04</span><div><h2 id="s-look">Appearance</h2><div class="body">' +
+      '<fieldset><legend class="label">Theme</legend><div class="opts two">' +
+      radio('theme', 'light', root.dataset.theme, 'Light', 'Paper ground, ink type.') +
+      radio('theme', 'dark', root.dataset.theme, 'Dark', 'Same grid, inverted.') + '</div></fieldset>' +
+      '<fieldset><legend class="label">Electric ink — focus, selection, sync</legend><div class="opts">' +
+      radio('accent', 'blue', accent, '<span class="swatch" style="background: #1F3BFF"></span>Electric blue', 'Default.') +
+      radio('accent', 'violet', accent, '<span class="swatch" style="background: #6420D8"></span>Ultraviolet', '') +
+      radio('accent', 'teal', accent, '<span class="swatch" style="background: #00727A"></span>Signal teal', '') + '</div>' +
+      '<p class="small-note">Orange and red are reserved for security findings, so they are not offered here.</p></fieldset>' +
+      '<fieldset><legend class="label">Density</legend><div class="opts two">' +
+      radio('density', 'comfortable', win.dataset.density, 'Comfortable', 'Subject and snippet, 38 px rows.') +
+      radio('density', 'compact', win.dataset.density, 'Compact', 'Subject only, 30 px rows.') + '</div></fieldset>' +
+      '<fieldset><legend class="label">Reading pane</legend><div class="opts two">' +
+      radio('split', 'v', win.dataset.split, 'Right', 'Table and message side by side.') +
+      radio('split', 'h', win.dataset.split, 'Below', 'Wide table, message underneath.') + '</div></fieldset>' +
+      '</div></div></section></div>';
+    el.innerHTML = h;
+  }
+
+  /* ---------- chrome: status bar, split, theme ---------- */
+  function renderChrome() {
+    var split = win.dataset.split;
+    $('#btn-split').innerHTML = ico(split === 'v' ? 'splitH' : 'splitV');
+    $('#btn-split').setAttribute('aria-label', split === 'v' ? 'Move reading pane below' : 'Move reading pane to the right');
+    $('#sb-split').textContent = 'PANE ' + (split === 'v' ? 'RIGHT' : 'BELOW') + ' · v';
+    $('#sb-split').setAttribute('aria-label', 'Reading pane ' + (split === 'v' ? 'right' : 'below') + '. Toggle orientation');
+    var dark = root.dataset.theme === 'dark';
+    $('#btn-theme').setAttribute('aria-pressed', String(dark));
+    $('#sb-theme').textContent = (dark ? 'DARK' : 'LIGHT') + ' · t';
+    $('#sb-theme').setAttribute('aria-label', 'Theme ' + (dark ? 'dark' : 'light') + '. Toggle theme');
+    var locked = state.vault === 'locked';
+    $('#sb-vault').innerHTML = '<i class="sdot' + (locked ? '' : ' ok') + '" aria-hidden="true"></i>VAULT ' + (locked ? 'LOCKED' : 'UNLOCKED · LOCK');
+    $('#sb-vault').setAttribute('aria-label', locked ? 'Vault locked' : 'Vault unlocked. Lock now');
+    var vis = visible();
+    $('#sb-count').textContent = p3(vis.length) + ' IN VIEW · ' + p3(countFor('all', 'inbox')) + ' UNREAD' + (state.sel && byId(state.sel) ? ' · SEL MSG-' + byId(state.sel).mid : '');
+    $('#sb-sec').textContent = 'SEC ' + state.level.toUpperCase() + ' · ' + p2(flaggedSecCount()) + ' FLAGGED';
+  }
+
+  function renderAll(focusSel) {
+    renderTabs(); renderFolders(); renderSettings();
+    if (!state.settings) { renderList(focusSel); renderPane(); }
+    renderNotes(); renderChrome();
+  }
+
+  /* ---------- toasts ---------- */
+  function toast(msg, undo, kicker) {
+    var t = document.createElement('div');
+    t.className = 'toast';
+    if (kicker) { var k = document.createElement('span'); k.className = 't-k'; k.textContent = kicker; t.appendChild(k); }
+    var span = document.createElement('span'); span.textContent = msg; t.appendChild(span);
+    if (undo) {
+      var u = document.createElement('button'); u.type = 'button'; u.className = 'undo'; u.textContent = 'Undo';
+      u.addEventListener('click', function () { undo(); t.remove(); });
+      t.appendChild(u);
+    }
+    var x = document.createElement('button'); x.type = 'button'; x.setAttribute('aria-label', 'Dismiss'); x.innerHTML = ico('x', 'ico-sm');
+    x.addEventListener('click', function () { t.remove(); });
+    t.appendChild(x);
+    var box = $('#toasts');
+    while (box.children.length > 2) box.firstChild.remove();
+    box.appendChild(t);
+    setTimeout(function () { t.remove(); }, 6000);
+  }
+
+  /* ---------- actions ---------- */
+  function select(id, focus) {
+    var m = byId(id); if (!m) return;
+    state.sel = id;
+    if (m.unread) m.unread = false;
+    renderAll(focus);
+  }
+  function snapshot(ids) { return ids.map(function (id) { var m = byId(id); return { m: m, folder: m.folder, unread: m.unread, flagged: m.flagged }; }); }
+  function restore(snap) {
+    snap.forEach(function (s) { if (messages.indexOf(s.m) < 0) messages.push(s.m); s.m.folder = s.folder; s.m.unread = s.unread; s.m.flagged = s.flagged; });
+    renderAll();
+  }
+  function moveIds(ids, target) {
+    if (!ids.length) return;
+    var before = visible().map(function (m) { return m.id; });
+    var idx = before.indexOf(state.sel);
+    var snap = snapshot(ids);
+    var gone = 0;
+    ids.forEach(function (id) {
+      var m = byId(id);
+      if (target === 'trash' && m.folder === 'trash') { messages.splice(messages.indexOf(m), 1); gone++; }
+      else m.folder = target;
+      delete state.checked[id];
+    });
+    if (ids.indexOf(state.sel) >= 0) {
+      var after = visible();
+      state.sel = after.length && idx >= 0 ? after[Math.min(idx, after.length - 1)].id : null;
+      if (state.sel) byId(state.sel).unread = false;
+    }
+    renderAll(true);
+    var n = p2(ids.length) + (ids.length === 1 ? ' message' : ' messages');
+    toast(gone ? n + ' deleted permanently' : n + ' → ' + folderLabel(target), function () { restore(snap); }, gone ? 'DELETE' : 'MOVE');
+  }
+  function checkedList() { return visible().map(function (m) { return m.id; }).filter(function (id) { return state.checked[id]; }); }
+
+  /* compose */
+  var draftSeq = 40;
+  function openCompose(pre) {
+    pre = pre || {};
+    $('#c-from').value = pre.acct || (state.acct !== 'all' ? state.acct : 'work');
+    $('#c-to').value = pre.to || ''; $('#c-cc').value = pre.cc || ''; $('#c-subj').value = pre.subject || ''; $('#c-body').value = pre.body || '';
+    $('#c-title').textContent = pre.title || 'New message';
+    $('#c-id').textContent = pre.draftId && byId(pre.draftId) ? 'MSG-' + byId(pre.draftId).mid : 'DRAFT-' + p3(++draftSeq);
+    $('#c-warn').hidden = !pre.flagged;
+    $('#c-err').hidden = true; $('#c-to').removeAttribute('aria-invalid');
+    state.draftId = pre.draftId || null;
+    $('#compose').hidden = false;
+    (pre.to ? $('#c-body') : $('#c-to')).focus();
+    if (pre.to) $('#c-body').setSelectionRange(0, 0);
+  }
+  function readCompose() {
+    return { acct: $('#c-from').value, to: $('#c-to').value.trim(), cc: $('#c-cc').value.trim(), subject: $('#c-subj').value.trim(), body: $('#c-body').value, draftId: state.draftId, title: $('#c-title').textContent, flagged: !$('#c-warn').hidden };
+  }
+  function paragraphs(text) { return text.trim() ? text.trim().split(/\n{2,}/).map(function (p) { return esc(p).replace(/\n/g, '<br>'); }) : ['']; }
+  function saveDraft(d) {
+    var m = d.draftId && byId(d.draftId);
+    if (!m) { m = mk({ acct: d.acct, folder: 'drafts', from: { name: 'You', email: acctById(d.acct).email }, to: d.to || '(no recipient)', subject: '', body: [] }); messages.push(m); }
+    m.acct = d.acct; m.to = d.to || '(no recipient)'; m.cc = d.cc; m.subject = d.subject || '(no subject)'; m.raw = d.body; m.body = paragraphs(d.body); m.date = new Date(); m.folder = 'drafts';
+    return m;
+  }
+  function quote(m) { return '\n\n— On ' + iso(m.date) + ' ' + hm(m.date) + ', ' + m.from.name + ' wrote:\n> ' + strip(m.body.join(' ')).slice(0, 160); }
+
+  function runAct(act, m) {
+    switch (act) {
+      case 'compose': openCompose(); break;
+      case 'lock': lockVault(); break;
+      case 'folders': state.foldersCollapsed = !state.foldersCollapsed; renderFolders(); var fb = $('[data-act="folders"]'); if (fb) fb.focus(); break;
+      case 'keys': toggleKeys(); break;
+      case 'closenotes': state.notes = false; renderAll(); $('#btn-notes').focus(); break;
+      case 'opensettings': state.settings = true; renderAll(); break;
+      case 'closesettings': state.settings = false; renderAll(); $('#btn-settings').focus(); break;
+      case 'addaccount': toast('Opens the add-account flow (see the first-run screen)'); break;
+    }
+    if (!m) return;
+    var flagged = !!(m.security && !m.security.trusted);
+    switch (act) {
+      case 'reply': if (m.folder !== 'drafts') openCompose({ acct: m.acct, to: m.from.email, subject: 'Re: ' + m.subject, body: quote(m), title: 'Reply', flagged: flagged }); break;
+      case 'replyall': if (m.folder !== 'drafts') openCompose({ acct: m.acct, to: m.from.email, cc: m.cc || 'team@example.com', subject: 'Re: ' + m.subject, body: quote(m), title: 'Reply all', flagged: flagged }); break;
+      case 'forward': if (m.folder !== 'drafts') openCompose({ acct: m.acct, subject: 'Fwd: ' + m.subject, body: quote(m), title: 'Forward' }); break;
+      case 'editdraft': openCompose({ acct: m.acct, to: m.to === '(no recipient)' ? '' : m.to, cc: m.cc, subject: m.subject === '(no subject)' ? '' : m.subject, body: m.raw || strip(m.body.join('\n\n')), draftId: m.id, title: 'Draft' }); break;
+      case 'archive': if (m.folder !== 'archive') moveIds([m.id], 'archive'); break;
+      case 'delete': moveIds([m.id], 'trash'); break;
+      case 'restore': case 'notspam': moveIds([m.id], 'inbox'); break;
+      case 'tospam': moveIds([m.id], 'spam'); break;
+      case 'flag': m.flagged = !m.flagged; renderAll(); toast(m.flagged ? 'Flagged' : 'Flag removed'); break;
+      case 'unread': m.unread = true; state.sel = null; renderAll(true); toast('Marked as unread'); break;
+      case 'images': state.images[m.id] = true; renderPane(); break;
+      case 'report': toast('Reported as phishing. The sender is now blocked for you.', null, 'REPORT'); break;
+      case 'trust': m.security.trusted = true; renderAll(); toast('Sender marked as trusted', function () { m.security.trusted = false; renderAll(); }); break;
+      case 'untrust': m.security.trusted = false; renderAll(); break;
+    }
+  }
+
+  /* ---------- sync ---------- */
+  var SYNC_TOTALS = { work: 8950, personal: 1204, other: 312 };
+  var SYNC_END = { work: 1, personal: .74, other: .46 };
+  function startSync(initial) {
+    if (state.syncing) return;
+    if (state.vault === 'locked') { toast('Unlock the vault to sync'); return; }
+    state.syncing = true;
+    var ov = $('#sync'), btn = $('#btn-sync');
+    btn.setAttribute('aria-busy', 'true');
+    $('#sb-sync').innerHTML = '<i class="sdot live" aria-hidden="true"></i>SYNCING…';
+    $('#sync-kicker').textContent = 'SYNC SEQUENCE · ' + iso(new Date()) + ' ' + hms(new Date());
+    $('#sync-rows').innerHTML = ACCOUNTS.map(function (a) {
+      return '<div class="sync-row"><span class="i">' + a.no + '</span><span>' + esc(a.label) + ' <span class="mono" style="font-size: 11px; color: var(--ink-3)">' + esc(a.proto) + '</span></span>' +
+        '<div class="track" role="progressbar" aria-label="' + esc(a.label) + ' sync" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="sb-' + a.id + '"><span></span></div>' +
+        '<span class="n" id="sn-' + a.id + '">0 / ' + SYNC_TOTALS[a.id].toLocaleString('en-US') + '</span><span class="s" id="ss-' + a.id + '">CONNECTING</span></div>';
+    }).join('');
+    ov.classList.remove('is-done');
+    ov.hidden = false;
+    requestAnimationFrame(function () { ov.classList.add('is-on'); });
+    var dur = reduced ? 700 : 3000, t0 = performance.now();
+    var grand = SYNC_TOTALS.work + SYNC_TOTALS.personal + SYNC_TOTALS.other;
+    function tick(now) {
+      var k = Math.min(1, (now - t0) / dur), sum = 0;
+      ACCOUNTS.forEach(function (a) {
+        var p = Math.min(1, k / SYNC_END[a.id]);
+        var bar = $('#sb-' + a.id), st = $('#ss-' + a.id);
+        var got = Math.round(Math.min(1, p / .72) * SYNC_TOTALS[a.id]);
+        sum += got;
+        bar.firstChild.style.width = (p * 100).toFixed(1) + '%';
+        bar.setAttribute('aria-valuenow', String(Math.round(p * 100)));
+        $('#sn-' + a.id).textContent = got.toLocaleString('en-US') + ' / ' + SYNC_TOTALS[a.id].toLocaleString('en-US');
+        if (p >= 1) { st.textContent = '✓ UP TO DATE'; st.className = 's done'; }
+        else if (p > .72) st.textContent = 'INSPECTING';
+        else if (p > .1) st.textContent = 'HEADERS';
+      });
+      $('#sync-total').textContent = 'TOTAL ' + sum.toLocaleString('en-US') + ' / ' + grand.toLocaleString('en-US') + ' HEADERS · ' + Math.round(k * 100) + '%';
+      if (k < 1) requestAnimationFrame(tick); else { ov.classList.add('is-done'); setTimeout(finish, reduced ? 100 : 650); }
+    }
+    function finish() {
+      var added = 0;
+      if (initial) { messages.forEach(function (m) { if (m.pending) { m.pending = false; added++; } }); }
+      else if (POOL.length) { var o = POOL.shift(); o.date = new Date(); o.unread = true; messages.push(mk(o)); added = 1; }
+      ov.classList.remove('is-on');
+      setTimeout(function () { ov.hidden = true; }, reduced ? 0 : 420);
+      state.syncing = false; state.lastSync = new Date();
+      btn.removeAttribute('aria-busy');
+      $('#sb-sync').innerHTML = '<i class="sdot ok" aria-hidden="true"></i>SYNCED ' + hms(state.lastSync);
+      if (initial && !state.sel) state.sel = BANK_ID;
+      if (initial) byId(BANK_ID).unread = false;
+      renderAll();
+      toast(added ? p2(added) + (added === 1 ? ' new message' : ' new messages') + ' · all inspected' : 'You’re up to date', null, 'SYNC');
+    }
+    requestAnimationFrame(tick);
+  }
+
+  /* ---------- vault ---------- */
+  function lockVault() {
+    state.vault = 'locked';
+    $('#compose').hidden = true;
+    $('#lock').hidden = false; $('#lock-pass').value = '';
+    renderAll(); $('#lock-pass').focus();
+  }
+
+  /* ---------- keys dialog ---------- */
+  var KEYS = [
+    ['Next / previous message', ['j', 'k']], ['First / last', ['Home', 'End']], ['Select message', ['x']], ['Clear selection', ['Esc']],
+    ['Archive', ['e']], ['Delete', ['#']], ['Flag', ['s']], ['Mark unread', ['u']],
+    ['Reply', ['r']], ['Reply all', ['a']], ['Forward', ['f']], ['New message', ['c']],
+    ['Search', ['/']], ['Sync now', ['g']], ['Notes (assistant)', ['n']], ['Toggle folders', ['[']],
+    ['Pane right / below', ['v']], ['Light / dark', ['t']], ['Send (in compose)', ['Ctrl', '↵']], ['This reference', ['?']]
+  ];
+  $('#keys-grid').innerHTML = KEYS.map(function (k) { return '<div><dt>' + k[0] + '</dt><dd>' + k[1].map(function (x) { return '<kbd>' + esc(x) + '</kbd>'; }).join('') + '</dd></div>'; }).join('');
+  var keysReturn = null;
+  function toggleKeys(force) {
+    var open = force !== undefined ? force : $('#keys').hidden;
+    if (open) { keysReturn = document.activeElement; $('#keys').hidden = false; $('#keys-close').focus(); }
+    else { $('#keys').hidden = true; if (keysReturn && document.body.contains(keysReturn)) keysReturn.focus(); }
+  }
+  $('#keys-close').addEventListener('click', function () { toggleKeys(false); });
+
+  /* ---------- wiring ---------- */
+  $('#c-from').innerHTML = ACCOUNTS.map(function (a) { return '<option value="' + a.id + '">' + esc(a.no + ' ' + a.label + ' <' + a.email + '>') + '</option>'; }).join('');
+
+  function setAcct(id) { state.acct = id; state.sel = null; state.checked = {}; state.settings = false; renderAll(); }
+  function setSplit(v) { win.dataset.split = v; renderAll(); }
+  function setTheme(v) { root.dataset.theme = v; renderChrome(); if (state.settings) renderSettings(); }
+
+  $('#q').addEventListener('input', function (e) { state.q = e.target.value; renderList(); renderPane(); renderChrome(); });
+  $('#q').addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); e.target.value = ''; state.q = ''; renderList(); renderPane(); var r = $('.row-main[tabindex="0"]'); if (r) r.focus(); }
+    if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); var ids = visible(); if (ids.length) select(state.sel && ids.some(function (x) { return x.id === state.sel; }) ? state.sel : ids[0].id, true); }
+  });
+  $('#btn-sync').addEventListener('click', function () { startSync(false); });
+  $('#btn-notes').addEventListener('click', function () { state.notes = !state.notes; renderAll(); if (state.notes) $('#ask').focus(); });
+  $('#btn-settings').addEventListener('click', function () { state.settings = !state.settings; renderAll(); });
+  $('#btn-split').addEventListener('click', function () { setSplit(win.dataset.split === 'v' ? 'h' : 'v'); });
+  $('#sb-split').addEventListener('click', function () { setSplit(win.dataset.split === 'v' ? 'h' : 'v'); });
+  $('#btn-theme').addEventListener('click', function () { setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark'); });
+  $('#sb-theme').addEventListener('click', function () { setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark'); });
+  $('#sb-vault').addEventListener('click', function () { if (state.vault !== 'locked') lockVault(); });
+  $('#sb-keys').addEventListener('click', function () { toggleKeys(); });
+  $$('[data-winctl]').forEach(function (b) { b.addEventListener('click', function () { toast('Window controls are decorative in this prototype'); }); });
+
+  /* tabs: roving focus with arrow keys */
+  $('#tabs').addEventListener('keydown', function (e) {
+    var t = e.target.closest('[data-tab]'); if (!t) return;
+    var all = $$('[data-tab]'), i = all.indexOf(t);
+    if (e.key === 'ArrowRight') i = (i + 1) % all.length;
+    else if (e.key === 'ArrowLeft') i = (i - 1 + all.length) % all.length;
+    else if (e.key === 'Home') i = 0;
+    else if (e.key === 'End') i = all.length - 1;
+    else return;
+    e.preventDefault();
+    setAcct(all[i].getAttribute('data-tab'));
+    $('[data-tab="' + state.acct + '"]').focus();
+  });
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('button, [data-goto]');
+    if (!t || !win.contains(t)) return;
+    var act = t.getAttribute('data-act');
+    var m = state.sel && byId(state.sel);
+    if (t.hasAttribute('data-tab')) { setAcct(t.getAttribute('data-tab')); return; }
+    if (t.hasAttribute('data-folder')) { state.folder = t.getAttribute('data-folder'); state.sel = null; state.checked = {}; state.settings = false; renderAll(); var f = $('[data-folder="' + state.folder + '"]'); if (f) f.focus(); return; }
+    if (t.hasAttribute('data-open')) { select(t.getAttribute('data-open'), true); return; }
+    if (t.hasAttribute('data-goto')) {
+      var g = byId(t.getAttribute('data-goto'));
+      state.acct = 'all'; state.folder = g.folder; state.settings = false; state.q = ''; $('#q').value = ''; select(g.id); return;
+    }
+    if (t.hasAttribute('data-bulk')) {
+      var ids = checkedList(), b = t.getAttribute('data-bulk');
+      if (b === 'clear') { state.checked = {}; renderList(true); return; }
+      if (b === 'read') {
+        var snap = snapshot(ids); ids.forEach(function (i) { byId(i).unread = false; }); state.checked = {}; renderAll(true);
+        toast(p2(ids.length) + ' marked as read', function () { restore(snap); }); return;
+      }
+      moveIds(ids, b === 'archive' ? 'archive' : 'trash'); return;
+    }
+    if (t.hasAttribute('data-dl')) { var f2 = m.attachments[+t.getAttribute('data-dl')]; toast('Saved ' + f2.name + ' to Downloads (prototype)'); return; }
+    if (t.hasAttribute('data-ask')) {
+      if (t.getAttribute('data-ask') === 'summary') state.feed.push(note({ me: 'Summarize my inbox' }), note({ ai: 'summary' }));
+      else state.feed.push(note({ me: 'Reply to the bank email and ask them to call me.' }), note({ ai: 'confirm', status: 'pending' }));
+      renderNotes(); return;
+    }
+    if (t.hasAttribute('data-confirm')) {
+      var item = state.feed[+t.getAttribute('data-idx')], yes = t.getAttribute('data-confirm') === 'yes';
+      item.status = yes ? 'confirmed' : 'cancelled'; item.done = new Date();
+      if (yes) {
+        var bank = byId(BANK_ID);
+        saveDraft({ acct: bank.acct, to: bank.from.email, cc: '', subject: 'Re: ' + bank.subject, body: 'Please call me on my usual number.' });
+        state.feed.push(note({ ai: 'Draft saved in <strong>02 Personal › Drafts</strong>. It won’t be sent until you open it and press Send.' }));
+      } else {
+        state.feed.push(note({ ai: 'Cancelled. Nothing was drafted or sent. You can report the message as phishing from its inspection report.' }));
+      }
+      renderAll(); $('#ask').focus(); return;
+    }
+    if (act) runAct(act, m);
+  });
+
+  /* row checkboxes + select all */
+  $('#list').addEventListener('change', function (e) {
+    var c = e.target;
+    if (c.hasAttribute('data-check')) { if (c.checked) state.checked[c.getAttribute('data-check')] = true; else delete state.checked[c.getAttribute('data-check')]; renderList(); }
+    else if (c.hasAttribute('data-checkall')) {
+      var ids = visible().map(function (m) { return m.id; });
+      state.checked = {};
+      if (c.checked) ids.forEach(function (id) { state.checked[id] = true; });
+      renderList(); var ca = $('[data-checkall]'); if (ca) ca.focus();
+    }
+  });
+
+  /* global keyboard: vim-like, ignored while typing */
+  function move(delta, abs) {
+    var ids = visible().map(function (m) { return m.id; });
+    if (!ids.length) return;
+    var i = ids.indexOf(state.sel);
+    if (abs === 'first') i = 0;
+    else if (abs === 'last') i = ids.length - 1;
+    else i = i < 0 ? 0 : Math.max(0, Math.min(ids.length - 1, i + delta));
+    select(ids[i], true);
+  }
+  document.addEventListener('keydown', function (e) {
+    if (!$('#lock').hidden) return;
+    if (!$('#keys').hidden && e.key === 'Escape') { e.preventDefault(); toggleKeys(false); return; }
+    if (!$('#compose').hidden && $('#compose').contains(e.target)) return;
+    var tg = e.target, tag = tg.tagName;
+    if (tag === 'INPUT' && tg.type !== 'checkbox' && tg.type !== 'radio' || tag === 'TEXTAREA' || tag === 'SELECT' || tg.isContentEditable) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    var k = e.key, m = state.sel && byId(state.sel);
+    var inList = !!tg.closest && !!tg.closest('#list');
+    var handled = true;
+    switch (k) {
+      case '/': $('#q').focus(); $('#q').select(); break;
+      case '?': toggleKeys(); break;
+      case 'g': startSync(false); break;
+      case 'c': openCompose(); break;
+      case 'n': state.notes = !state.notes; renderAll(); if (state.notes) $('#ask').focus(); else $('#btn-notes').focus(); break;
+      case 'v': setSplit(win.dataset.split === 'v' ? 'h' : 'v'); break;
+      case 't': setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark'); break;
+      case '[': runAct('folders'); break;
+      case 'Escape':
+        if (Object.keys(state.checked).length) { state.checked = {}; renderList(true); }
+        else if (state.settings) runAct('closesettings');
+        else if (state.notes) runAct('closenotes');
+        else handled = false;
+        break;
+      default: handled = false;
+    }
+    if (handled) { e.preventDefault(); return; }
+    if (state.settings) return;
+    handled = true;
+    switch (k) {
+      case 'j': move(1); break;
+      case 'k': move(-1); break;
+      case 'ArrowDown': if (inList) move(1); else handled = false; break;
+      case 'ArrowUp': if (inList) move(-1); else handled = false; break;
+      case 'Home': if (inList) move(0, 'first'); else handled = false; break;
+      case 'End': if (inList) move(0, 'last'); else handled = false; break;
+      case 'x': case 'X':
+        if (m && visible().some(function (v) { return v.id === m.id; })) { if (state.checked[m.id]) delete state.checked[m.id]; else state.checked[m.id] = true; renderList(true); }
+        break;
+      case 'e': var ce = checkedList(); if (ce.length) moveIds(ce, 'archive'); else runAct('archive', m); break;
+      case '#': case 'Delete': var cd = checkedList(); if (cd.length) moveIds(cd, 'trash'); else runAct('delete', m); break;
+      case 's': runAct('flag', m); break;
+      case 'u': runAct('unread', m); break;
+      case 'r': runAct(m && m.folder === 'drafts' ? 'editdraft' : 'reply', m); break;
+      case 'a': runAct('replyall', m); break;
+      case 'f': runAct('forward', m); break;
+      default: handled = false;
+    }
+    if (handled) e.preventDefault();
+  });
+
+  /* "show what was hidden" remembers its state across re-renders */
+  $('#pane').addEventListener('toggle', function (e) {
+    if (e.target.hasAttribute && e.target.hasAttribute('data-reveal')) state.reveal = e.target.open ? e.target.getAttribute('data-reveal') : null;
+  }, true);
+
+  /* settings inputs */
+  $('#settings').addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.name === 'accent') { if (t.value === 'blue') delete root.dataset.accent; else root.dataset.accent = t.value; toast('Electric ink: ' + t.value); }
+    if (t.name === 'theme') { setTheme(t.value); $('input[name="theme"][value="' + t.value + '"]').focus(); }
+    if (t.name === 'split') { win.dataset.split = t.value; renderChrome(); toast('Reading pane: ' + (t.value === 'v' ? 'right' : 'below')); }
+    if (t.name === 'density') { win.dataset.density = t.value; toast('Density: ' + t.value); }
+    if (t.name === 'level') {
+      state.level = t.value;
+      if (t.value === 'strict') messages.forEach(function (m) { if (m.folder === 'inbox' && m.security && m.security.level === 'suspicious' && !m.security.trusted) m.folder = 'spam'; });
+      toast('Security level: ' + t.value);
+      renderTabs(); renderFolders(); renderChrome();
+    }
+  });
+
+  /* assistant free text */
+  $('#notes').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = $('#ask').value.trim(); if (!v) return;
+    state.feed.push(note({ me: v }), note({ ai: 'In this prototype I can summarize your inbox or show how I ask before acting on suspicious mail. Try the commands below.' }));
+    renderNotes(); $('#ask').focus();
+  });
+
+  /* compose */
+  $('#c-send').addEventListener('click', function () {
+    var d = readCompose();
+    if (!d.to) { $('#c-err').hidden = false; $('#c-to').setAttribute('aria-invalid', 'true'); $('#c-to').focus(); return; }
+    $('#c-to').removeAttribute('aria-invalid');
+    var draft = d.draftId && byId(d.draftId), draftSnap = draft ? snapshot([draft.id]) : null;
+    if (draft) messages.splice(messages.indexOf(draft), 1);
+    var sent = mk({ acct: d.acct, folder: 'sent', from: { name: 'You', email: acctById(d.acct).email }, to: d.to, cc: d.cc, subject: d.subject || '(no subject)', body: paragraphs(d.body), date: new Date() });
+    messages.push(sent);
+    $('#compose').hidden = true;
+    renderAll();
+    toast('Sent from ' + acctById(d.acct).email, function () {
+      messages.splice(messages.indexOf(sent), 1);
+      if (draftSnap) restore(draftSnap);
+      d.draftId = draftSnap ? draft.id : null;
+      openCompose(d); renderAll();
+    }, 'SENT');
+  });
+  function closeCompose() {
+    var d = readCompose();
+    $('#compose').hidden = true;
+    if (d.to || d.subject || d.body.trim()) { saveDraft(d); renderAll(); toast('Saved to Drafts', null, 'DRAFT'); }
+    var r = $('.row-main[tabindex="0"]'); if (r) r.focus();
+  }
+  $('#c-close').addEventListener('click', closeCompose);
+  $('#c-discard').addEventListener('click', function () {
+    var d = readCompose();
+    var draft = d.draftId && byId(d.draftId), snap = draft ? snapshot([draft.id]) : null;
+    if (draft) messages.splice(messages.indexOf(draft), 1);
+    $('#compose').hidden = true; renderAll();
+    toast('Draft discarded', function () { if (snap) restore(snap); openCompose(d); });
+  });
+  $('#compose').addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); closeCompose(); }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#c-send').click(); }
+  });
+
+  /* vault unlock */
+  $('#lock-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (!$('#lock-pass').value) { $('#lock-err').hidden = false; $('#lock-pass').setAttribute('aria-invalid', 'true'); $('#lock-pass').focus(); return; }
+    $('#lock-err').hidden = true; $('#lock-pass').removeAttribute('aria-invalid');
+    state.vault = 'unlocked'; $('#lock').hidden = true; renderAll(); toast('Vault unlocked', null, 'VAULT');
+    var r = $('.row-main[tabindex="0"]'); if (r) r.focus();
+  });
+
+  /* fit the 1440 x 900 window into smaller viewports */
+  function fit() {
+    var s = Math.min(1, (window.innerWidth - 32) / 1440, (window.innerHeight - 56) / 900);
+    s = Math.max(s, .45);
+    win.style.transform = 'scale(' + s + ')';
+    $('#fit').style.width = (1440 * s) + 'px';
+    $('#fit').style.height = (900 * s) + 'px';
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  /* initial theme follows the OS; the toggle overrides it */
+  root.dataset.theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  renderAll();
+  setTimeout(function () { startSync(true); }, reduced ? 0 : 350);
+})();
+</script>
+</body>
+</html>

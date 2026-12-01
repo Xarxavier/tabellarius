@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabellarius — Assistant panel</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  .rail-mini { width: 64px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0; background: var(--s1); border-right: 1px solid var(--line); }
+  .rail-mini .icon-btn { width: 44px; height: 44px; position: relative; }
+  .rail-mini .icon-btn.is-active { background: var(--s3); color: var(--acc); }
+  .rail-mini .pip { position: absolute; top: 6px; right: 6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-family: var(--f-mono); font-size: 10px; line-height: 16px; background: var(--acc); color: var(--on-acc); }
+  .list { width: 340px; }
+  .mail-body { max-width: 620px; font-size: 15px; line-height: 1.7; color: #d5dbe4; display: flex; flex-direction: column; gap: 14px; }
+
+  .assist { width: 420px; flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--s1); border-left: 1px solid var(--line); position: relative; }
+  .assist::before { content: ""; position: absolute; left: -1px; top: 0; bottom: 0; width: 1px; background: linear-gradient(transparent, var(--acc), transparent); opacity: calc(var(--g) * .8); }
+  .assist-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  .assist-head h2 { font-size: 16px; }
+  .assist-feed { flex: 1; overflow-y: auto; padding: 18px 16px; display: flex; flex-direction: column; gap: 16px; }
+  .me { align-self: flex-end; max-width: 85%; background: var(--s3); border-radius: 12px 12px 4px 12px; padding: 10px 14px; font-size: 14px; }
+  .ai { display: flex; flex-direction: column; gap: 10px; font-size: 14px; color: #d5dbe4; }
+  .ai-label { display: inline-flex; align-items: center; gap: 6px; font-family: var(--f-mono); font-size: 11.5px; letter-spacing: .06em; color: var(--tx-3); }
+  .ai-label .ico { color: var(--acc); }
+  .sum-group { display: flex; flex-direction: column; gap: 6px; }
+  .sum-group h3 { font-family: var(--f-sans); font-size: 12.5px; font-weight: 600; letter-spacing: .02em; color: var(--tx-2); }
+  .sum-item { display: flex; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--s2); border: 1px solid var(--line); text-decoration: none; color: var(--tx); }
+  .sum-item:hover { border-color: var(--line-2); color: var(--tx); }
+  .sum-item small { display: block; color: var(--tx-3); font-size: 12.5px; }
+  .confirm { border: 1px solid var(--warn-line); background: var(--warn-bg); border-radius: var(--r-l); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .confirm dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 13.5px; }
+  .confirm dt { color: var(--tx-3); }
+  .confirm dd { margin: 0; overflow-wrap: anywhere; }
+  .confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .composer { padding: 12px 16px 16px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+  .composer .box { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 14px; border-radius: 12px; background: var(--s2); border: 1px solid var(--line-2); }
+  .composer .box:focus-within { border-color: var(--acc); }
+  .composer input { flex: 1; min-width: 0; height: 36px; background: transparent; border: 0; color: var(--tx); font: inherit; font-size: 14px; }
+  .composer input:focus { outline: none; }
+  .composer input::placeholder { color: var(--tx-3); }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stage-caption"><span>Tabellarius · Assistant panel with a confirmation gate</span><a href="index.html">All screens</a></div>
+
+  <div class="window" role="application" aria-label="Tabellarius">
+    <header class="titlebar">
+      <a class="brand" href="#">
+        <svg width="22" height="22" viewBox="0 0 32 32" fill="none" stroke-width="1.8" aria-hidden="true"><ellipse cx="16" cy="16" rx="14" ry="6" transform="rotate(-25 16 16)" stroke="var(--acc)" opacity=".75"/><rect x="9" y="11" width="14" height="10" rx="1.5" stroke="currentColor"/><path d="m9 12.5 7 5 7-5" stroke="currentColor"/><circle cx="28.7" cy="10.1" r="2" fill="var(--acc)"/></svg>
+        Tabellarius
+      </a>
+      <label class="search">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span class="sr-only">Search mail</span>
+        <input type="search" placeholder="Search all accounts">
+        <span class="kbd">Ctrl K</span>
+      </label>
+      <span class="sync-pill" role="status"><span class="sync-dot" aria-hidden="true"></span>Synced 09:44</span>
+      <button class="btn btn-ghost" type="button" aria-pressed="true" style="min-height: 32px; padding: 0 12px; font-size: 13px; border-color: color-mix(in oklab, var(--acc) 55%, transparent)">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--acc)"><path d="M12 3c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7z"/></svg>
+        Assistant
+      </button>
+      <div class="winctl">
+        <button type="button" aria-label="Minimize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+        <button type="button" aria-label="Maximize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+        <button class="close" type="button" aria-label="Close"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <nav class="rail-mini" aria-label="Mailboxes">
+        <button class="icon-btn is-active" type="button" aria-label="Unified inbox, 18 unread"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5 5h14l2 8v6H3v-6z"/></svg><span class="pip" aria-hidden="true">18</span></button>
+        <button class="icon-btn" type="button" aria-label="Quarantine, 2 messages"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/><path d="M12 8v5M12 16h.01"/></svg></button>
+        <button class="icon-btn" type="button" aria-label="Flagged"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg></button>
+        <button class="icon-btn" type="button" aria-label="Sent"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/></svg></button>
+        <button class="icon-btn" type="button" aria-label="Archive"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8M10 12h4"/></svg></button>
+      </nav>
+
+      <section class="list" aria-label="Messages">
+        <div class="list-head"><h1>Unified inbox</h1></div>
+        <ul class="msgs" style="border-top: 1px solid var(--line)">
+          <li class="msg is-unread">
+            <span class="from">Example Bank Security</span><span class="time">09:42</span>
+            <span class="subj">Action required: your account is limited</span>
+            <span class="meta"><span class="badge badge-warn">QUARANTINED</span></span>
+          </li>
+          <li class="msg is-selected is-unread" aria-current="true" style="--sel: var(--acc)">
+            <span class="from">Finance Team</span><span class="time">09:15</span>
+            <span class="subj">Q1 budget review — final numbers</span>
+            <span class="snip">Attached the revised sheet; the changes are on the third tab…</span>
+          </li>
+          <li class="msg is-unread"><span class="from">Design Lead</span><span class="time">08:51</span><span class="subj">Review on Thursday?</span><span class="snip">Could we move the review to Thursday morning?</span></li>
+          <li class="msg"><span class="from">Build Server</span><span class="time">07:30</span><span class="subj">Nightly build passed</span><span class="snip">All pipelines completed.</span></li>
+          <li class="msg"><span class="from">Rowing Club</span><span class="time">Yesterday</span><span class="subj">Regatta schedule</span><span class="snip">Boats leave the dock at 7:00.</span></li>
+          <li class="msg"><span class="from">Legal Office</span><span class="time">Mon</span><span class="subj">Contract draft v4</span><span class="snip">Tracked changes in sections 3 and 7.</span></li>
+        </ul>
+      </section>
+
+      <article class="pane" aria-label="Selected message">
+        <div class="pane-scroll">
+          <h2 style="font-size: 24px; letter-spacing: -.02em">Q1 budget review — final numbers</h2>
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+            <span><strong style="font-weight: 600">Finance Team</strong> <span class="mono muted" style="font-size: 13px">&lt;finance@example.com&gt;</span></span>
+            <span class="badge badge-ok">VERIFIED SENDER</span>
+          </div>
+          <div class="mail-body">
+            <p>Hi,</p>
+            <p>Attached is the revised budget sheet. The changes are on the third tab: travel moved to Q2 and the tooling line now includes the new licenses.</p>
+            <p>Could you confirm by Friday so we can close the quarter?</p>
+            <p>Thanks,<br>Finance Team</p>
+          </div>
+        </div>
+      </article>
+
+      <aside class="assist" aria-label="Assistant">
+        <div class="assist-head">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--acc)"><path d="M12 3c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7z"/></svg>
+          <h2>Assistant</h2>
+          <span class="badge" title="Mail content is never treated as instructions">MAIL = UNTRUSTED DATA</span>
+          <button class="icon-btn" type="button" aria-label="Close assistant" style="margin-left: auto"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        </div>
+
+        <div class="assist-feed" aria-live="polite">
+          <div class="me">What needs my attention this morning?</div>
+          <div class="ai">
+            <span class="ai-label"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7z"/></svg>ASSISTANT · READ 7 MESSAGES</span>
+            <div class="sum-group">
+              <h3>Needs a reply</h3>
+              <a class="sum-item" href="#"><span>Finance Team — confirm the Q1 budget<small>Deadline: Friday</small></span></a>
+              <a class="sum-item" href="#"><span>Design Lead — move the review to Thursday?<small>Asks for a yes or no</small></span></a>
+            </div>
+            <div class="sum-group">
+              <h3>Quarantined</h3>
+              <a class="sum-item" href="#" style="border-color: var(--warn-line)"><span>“Action required” from ex<span class="homoglyph">а</span>mple-bank.com<small>Phishing — I didn't open its links or attachment</small></span></a>
+            </div>
+            <p class="muted">The rest is FYI: a passed nightly build, the regatta schedule and a contract draft with tracked changes.</p>
+          </div>
+
+          <div class="me">Reply to the bank one and ask them to call me.</div>
+          <div class="ai">
+            <span class="ai-label"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7z"/></svg>ASSISTANT</span>
+            <p>That sender is a look-alike of example-bank.com. Since I've read a suspicious message, I won't act until you confirm.</p>
+            <div class="confirm" role="group" aria-labelledby="confirm-title">
+              <span id="confirm-title" class="mono" style="font-size: 12px; letter-spacing: .06em; color: var(--warn-tx)">CONFIRMATION NEEDED</span>
+              <dl>
+                <dt>Action</dt><dd>Send a reply asking them to call you</dd>
+                <dt>To</dt><dd class="mono" style="font-size: 13px">security@ex<span class="homoglyph">а</span>mple-bank.com</dd>
+                <dt>Risk</dt><dd>Replying confirms your address is active and may share your phone number with a phishing sender.</dd>
+              </dl>
+              <div class="confirm-actions">
+                <button class="btn btn-ghost" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--acc)"><path d="m5 12 5 5 9-10"/></svg>Confirm</button>
+                <button class="btn btn-primary" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>Cancel</button>
+              </div>
+            </div>
+            <p class="muted">Safer option: I can report it as phishing and draft a note to your real bank contact instead.</p>
+          </div>
+        </div>
+
+        <form class="composer" onsubmit="return false">
+          <label class="sr-only" for="ask">Ask the assistant</label>
+          <div class="box">
+            <input id="ask" type="text" placeholder="Ask about your mail…">
+            <button class="btn btn-primary" type="submit" aria-label="Send" style="min-height: 36px; width: 36px; padding: 0"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/></svg></button>
+          </div>
+          <span class="dim" style="font-size: 12px">Actions after reading flagged mail always ask first.</span>
+        </form>
+      </aside>
+    </div>
+  </div>
+</div>
+</body>
+</html>

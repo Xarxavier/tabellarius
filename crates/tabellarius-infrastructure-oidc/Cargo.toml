@@ -1,0 +1,20 @@
+[package]
+name = "tabellarius-infrastructure-oidc"
+description = "OpenID Connect identity provider adapter (confidential client, code flow + PKCE)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+openidconnect.workspace = true
+serde.workspace = true
+tabellarius-application.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

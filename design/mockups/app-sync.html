@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabellarius — Syncing</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  .sync-stage { flex: 1; min-width: 0; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .sync-stage .bg { position: absolute; inset: 0; }
+  .ghost-list { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 18px; padding: 28px 32px; opacity: .35; filter: blur(1.5px); }
+  .ghost-row { display: grid; grid-template-columns: 220px 1fr 60px; gap: 24px; }
+  .ghost-row span { height: 10px; border-radius: 4px; background: var(--s3); }
+  .veil { position: absolute; inset: 0; background: radial-gradient(ellipse 55% 60% at 50% 46%, rgba(7,9,13,.92) 30%, rgba(7,9,13,.55) 80%); }
+  .sync-card { position: relative; display: flex; flex-direction: column; align-items: center; gap: 28px; width: 560px; }
+  .sync-card h1 { font-size: 30px; letter-spacing: -.02em; }
+  .accounts { width: 100%; display: flex; flex-direction: column; gap: 18px; padding: 22px 24px; border-radius: var(--r-l); background: rgba(11,15,21,.8); border: 1px solid var(--line); backdrop-filter: blur(6px); }
+  .acct { display: flex; flex-direction: column; gap: 8px; }
+  .acct .top { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+  .acct .state { margin-left: auto; font-family: var(--f-mono); font-size: 12.5px; color: var(--tx-2); }
+  .acct .done { color: var(--acc); display: inline-flex; align-items: center; gap: 6px; }
+  .spin-sm { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid rgba(148,163,184,.25); border-top-color: var(--acc); animation: spin .9s linear infinite; flex: none; }
+  .tweaks { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .swatch { width: 28px; height: 28px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
+  .swatch[aria-pressed="true"] { border-color: var(--tx); }
+  .tweaks label { display: inline-flex; align-items: center; gap: 8px; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stage-caption">
+    <span>Tabellarius · First sync, neon “Orbit” loader centered</span>
+    <div class="tweaks">
+      <span role="group" aria-label="Accent color" style="display: inline-flex; gap: 6px">
+        <button class="swatch" type="button" data-accent="" aria-pressed="true" aria-label="Cyan" style="background: #46f0e1"></button>
+        <button class="swatch" type="button" data-accent="lime" aria-pressed="false" aria-label="Lime" style="background: #b4ff4f"></button>
+        <button class="swatch" type="button" data-accent="periwinkle" aria-pressed="false" aria-label="Periwinkle" style="background: #8fa8ff"></button>
+        <button class="swatch" type="button" data-accent="magenta" aria-pressed="false" aria-label="Magenta" style="background: #ff6ad5"></button>
+      </span>
+      <label>Glow <input id="glow" type="range" min="0" max="1" step="0.05" value="0.6"></label>
+      <a href="index.html">All screens</a>
+    </div>
+  </div>
+
+  <div class="window" role="application" aria-label="Tabellarius">
+    <header class="titlebar">
+      <a class="brand" href="#">
+        <svg width="22" height="22" viewBox="0 0 32 32" fill="none" stroke-width="1.8" aria-hidden="true"><ellipse cx="16" cy="16" rx="14" ry="6" transform="rotate(-25 16 16)" stroke="var(--acc)" opacity=".75"/><rect x="9" y="11" width="14" height="10" rx="1.5" stroke="currentColor"/><path d="m9 12.5 7 5 7-5" stroke="currentColor"/><circle cx="28.7" cy="10.1" r="2" fill="var(--acc)"/></svg>
+        Tabellarius
+      </a>
+      <label class="search">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span class="sr-only">Search mail</span>
+        <input type="search" placeholder="Search all accounts">
+        <span class="kbd">Ctrl K</span>
+      </label>
+      <span class="sync-pill" role="status"><span class="spin-sm" aria-hidden="true"></span>Syncing 2 of 3</span>
+      <button class="btn btn-ghost" type="button" style="min-height: 32px; padding: 0 12px; font-size: 13px">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--acc)"><path d="M12 3c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7z"/></svg>
+        Assistant
+      </button>
+      <div class="winctl">
+        <button type="button" aria-label="Minimize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+        <button type="button" aria-label="Maximize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+        <button class="close" type="button" aria-label="Close"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <nav class="rail" aria-label="Mailboxes">
+        <a class="rail-item is-active" href="#" aria-current="page">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5 5h14l2 8v6H3v-6z"/></svg>
+          Unified inbox <span class="count">—</span>
+        </a>
+        <div class="rail-label">Accounts</div>
+        <a class="rail-item" href="#"><span class="acct-dot" style="background: #8fa8ff" aria-hidden="true"></span>Work · Microsoft 365<span class="spin-sm" style="margin-left: auto" aria-label="Syncing"></span></a>
+        <a class="rail-item" href="#"><span class="acct-dot" style="background: #c79bff" aria-hidden="true"></span>Personal · Gmail<span class="spin-sm" style="margin-left: auto" aria-label="Syncing"></span></a>
+        <a class="rail-item" href="#"><span class="acct-dot" style="background: #7fd48a" aria-hidden="true"></span>Club · IMAP<span class="count">1</span></a>
+        <div style="margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line)">
+          <div class="rail-item" style="cursor: default"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--acc)"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0"/></svg>Vault unlocked</div>
+        </div>
+      </nav>
+
+      <main class="sync-stage">
+        <div class="ghost-list" aria-hidden="true">
+          <div class="ghost-row"><span></span><span style="width: 80%"></span><span></span></div>
+          <div class="ghost-row"><span style="width: 70%"></span><span style="width: 60%"></span><span></span></div>
+          <div class="ghost-row"><span></span><span style="width: 74%"></span><span></span></div>
+          <div class="ghost-row"><span style="width: 60%"></span><span style="width: 52%"></span><span></span></div>
+          <div class="ghost-row"><span></span><span style="width: 68%"></span><span></span></div>
+          <div class="ghost-row"><span style="width: 76%"></span><span style="width: 81%"></span><span></span></div>
+          <div class="ghost-row"><span></span><span style="width: 58%"></span><span></span></div>
+          <div class="ghost-row"><span style="width: 66%"></span><span style="width: 70%"></span><span></span></div>
+          <div class="ghost-row"><span></span><span style="width: 64%"></span><span></span></div>
+          <div class="ghost-row"><span style="width: 72%"></span><span style="width: 77%"></span><span></span></div>
+          <div class="ghost-row"><span></span><span style="width: 55%"></span><span></span></div>
+          <div class="ghost-row"><span style="width: 62%"></span><span style="width: 69%"></span><span></span></div>
+        </div>
+        <div class="veil" aria-hidden="true"></div>
+        <div class="bg grid-bg fade-center" aria-hidden="true"></div>
+
+        <div class="sync-card" role="status" aria-live="polite">
+          <div class="orbit" style="--size: 260px" aria-hidden="true">
+            <span class="orbit-pulse"></span><span class="orbit-pulse d2"></span>
+            <span class="orbit-track"></span>
+            <span class="orbit-arcwrap"><span class="orbit-arc"></span></span>
+            <span class="orbit-lane"><span class="orbit-letter"><svg viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="2"/><path d="m1.5 2 10.5 8 10.5-8"/></svg></span></span>
+            <span class="orbit-core"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
+          </div>
+          <div style="display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center">
+            <h1>Bringing in your mail</h1>
+            <p class="muted">First sync for 3 accounts. Every message is checked as it lands.</p>
+          </div>
+          <div class="accounts">
+            <div class="acct">
+              <div class="top"><span class="acct-dot" style="background: #8fa8ff" aria-hidden="true"></span>Work · Microsoft 365<span class="state">Fetching headers · 3,412 / 8,950</span></div>
+              <div class="bar is-live" role="progressbar" aria-label="Work account" aria-valuenow="38" aria-valuemin="0" aria-valuemax="100"><span style="width: 38%"></span></div>
+            </div>
+            <div class="acct">
+              <div class="top"><span class="acct-dot" style="background: #c79bff" aria-hidden="true"></span>Personal · Gmail<span class="state">Checking for threats · 412 / 1,204</span></div>
+              <div class="bar is-live" role="progressbar" aria-label="Personal account" aria-valuenow="34" aria-valuemin="0" aria-valuemax="100"><span style="width: 34%"></span></div>
+            </div>
+            <div class="acct">
+              <div class="top"><span class="acct-dot" style="background: #7fd48a" aria-hidden="true"></span>Club · IMAP<span class="state done"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>Up to date · 1 flagged</span></div>
+              <div class="bar" role="progressbar" aria-label="Club account" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100"><span style="width: 100%"></span></div>
+            </div>
+          </div>
+          <button class="btn btn-ghost" type="button">Keep syncing in the background</button>
+        </div>
+      </main>
+    </div>
+  </div>
+</div>
+<script>
+  // Mockup-only tweaks: accent swatches and glow intensity.
+  document.querySelectorAll('.swatch').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.documentElement.dataset.accent = b.dataset.accent;
+      document.querySelectorAll('.swatch').forEach(function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+    });
+  });
+  document.getElementById('glow').addEventListener('input', function (e) {
+    document.documentElement.style.setProperty('--g', e.target.value);
+  });
+</script>
+</body>
+</html>

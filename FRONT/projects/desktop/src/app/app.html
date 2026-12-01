@@ -1,0 +1,100 @@
+<div class="space" aria-hidden="true">
+  <div class="stars far"></div>
+  <div class="stars"></div>
+  <div class="floor"></div>
+  <div class="vignette"></div>
+</div>
+
+<header class="tbar" data-tauri-drag-region>
+  <span class="brand" data-tauri-drag-region>
+    <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke-width="1.7" aria-hidden="true">
+      <ellipse cx="16" cy="16" rx="14" ry="6" transform="rotate(-25 16 16)" stroke="var(--hud-accent-1)" opacity=".8" />
+      <rect x="9" y="11" width="14" height="10" rx="2" stroke="currentColor" />
+      <path d="m9 12.5 7 5 7-5" stroke="currentColor" />
+      <circle cx="28.7" cy="10.1" r="2.2" fill="var(--hud-accent-2)" />
+    </svg>
+    Tabellarius <small>SECURE MAIL</small>
+  </span>
+  <button
+    #cmd
+    class="cmdbar glass"
+    type="button"
+    aria-haspopup="dialog"
+    aria-keyshortcuts="Control+K"
+    [attr.aria-expanded]="shell.paletteOpen()"
+    (click)="openPalette()"
+  >
+    <tab-icon name="search" />
+    <span class="grow">Search mail, jump to a folder, or run a command</span>
+    <kbd>Ctrl</kbd><kbd>K</kbd>
+  </button>
+  <div class="tb-right">
+    <span class="sync-pill" role="status">
+      @if (sync.lastSyncedAt() && !sync.syncing()) {
+        <span class="live-dot" aria-hidden="true"></span>
+      }
+      {{ syncLabel() }}
+    </span>
+    <button
+      class="icon-btn"
+      type="button"
+      aria-label="Sync now"
+      [class.is-spinning]="sync.syncing()"
+      [attr.aria-busy]="sync.syncing() || null"
+      (click)="sync.start()"
+    >
+      <tab-icon name="sync" />
+    </button>
+    <div class="winctl">
+      <button type="button" aria-label="Minimize" (click)="windowControl('minimize')"><tab-icon name="minimize" size="ico-sm" /></button>
+      <button type="button" aria-label="Maximize" (click)="windowControl('maximize')"><tab-icon name="maximize" size="ico-sm" /></button>
+      <button class="close" type="button" aria-label="Close" (click)="windowControl('close')"><tab-icon name="x" size="ico-sm" /></button>
+    </div>
+  </div>
+</header>
+
+<div class="stage" [class.assist-on]="shell.assistantOpen()">
+  <tab-dock (toggleSettings)="toggleSettings()" (lock)="lockVault()" />
+  @if (shell.settingsOpen()) {
+    <tab-settings (back)="toggleSettings()" (lock)="lockVault()" />
+  } @else if (shell.module() === 'calendar') {
+    <tab-calendar-page />
+  } @else {
+    <tab-message-list />
+    <tab-reading-sheet />
+  }
+  @if (shell.assistantOpen()) {
+    <tab-assistant-panel (collapse)="setAssistant(false)" />
+  } @else {
+    <button #orb class="ai-orb" type="button" aria-expanded="false" aria-label="Open assistant" data-label="Assistant" (click)="setAssistant(true)">
+      <span class="halo" aria-hidden="true"></span>
+      <span class="core" aria-hidden="true"><tab-icon name="spark" /></span>
+    </button>
+  }
+</div>
+
+@if (sync.syncing()) {
+  <tab-sync-overlay />
+}
+
+@if (shell.compose(); as request) {
+  @for (r of [request]; track r) {
+    <tab-compose [request]="r" />
+  }
+}
+
+@if (calendar.editor(); as editorRequest) {
+  @for (r of [editorRequest]; track r) {
+    <tab-event-editor [request]="r" />
+  }
+}
+
+@if (vault.state() === 'locked') {
+  <tab-lock-screen (unlocked)="afterUnlock()" />
+}
+
+@if (shell.paletteOpen()) {
+  <tab-command-palette [items]="paletteItems()" [(query)]="paletteQuery" (run)="runPalette($event)" (dismiss)="closePalette(true)" />
+}
+
+<tab-toast-host />

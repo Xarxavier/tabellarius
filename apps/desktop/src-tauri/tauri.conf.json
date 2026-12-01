@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tabellarius",
+  "version": "0.1.0",
+  "identifier": "org.tabellarius.desktop",
+  "build": {
+    "beforeDevCommand": "npm --prefix ../../FRONT run start:desktop",
+    "devUrl": "http://localhost:4221",
+    "beforeBuildCommand": "npm --prefix ../../FRONT run build:desktop",
+    "frontendDist": "../../../FRONT/dist/desktop/browser"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Tabellarius",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1180,
+        "minHeight": 720,
+        "decorations": false,
+        "center": true,
+        "backgroundColor": "#050914"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "dangerousDisableAssetCspModification": [
+        "style-src"
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "Tabellarius contributors",
+    "license": "MIT",
+    "shortDescription": "Security-first mail client",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

@@ -1,0 +1,126 @@
+@if (message(); as m) {
+  <div class="sheet-head">
+    <span class="crumb">{{ crumb() }}</span>
+    <div class="tools" role="toolbar" aria-label="Message actions">
+      @if (m.folder === 'drafts') {
+        <button class="btn btn-primary" type="button" (click)="editDraft()"><tab-icon name="pen" />Continue editing</button>
+      } @else {
+        <button class="icon-btn" type="button" aria-label="Reply" title="Reply" (click)="reply(false)"><tab-icon name="reply" /></button>
+        <button class="icon-btn" type="button" aria-label="Reply all" title="Reply all" (click)="reply(true)"><tab-icon name="replyAll" /></button>
+        <button class="icon-btn" type="button" aria-label="Forward" title="Forward" (click)="forward()"><tab-icon name="forward" /></button>
+      }
+      <span class="sep" aria-hidden="true"></span>
+      @if (m.folder === 'trash' || m.folder === 'archive') {
+        <button class="icon-btn" type="button" aria-label="Move to Inbox" title="Move to Inbox" (click)="actions.move([m.id], 'inbox')">
+          <tab-icon name="restore" />
+        </button>
+      }
+      @if (m.folder === 'spam') {
+        <button class="btn btn-quiet" type="button" (click)="actions.move([m.id], 'inbox')"><tab-icon name="inbox" />Not spam</button>
+      }
+      @if (m.folder !== 'archive') {
+        <button class="icon-btn" type="button" aria-label="Archive" title="Archive" (click)="actions.archive([m.id])"><tab-icon name="archive" /></button>
+      }
+      <button
+        class="icon-btn"
+        type="button"
+        title="Delete"
+        [attr.aria-label]="m.folder === 'trash' ? 'Delete permanently' : 'Delete'"
+        (click)="actions.delete([m.id])"
+      >
+        <tab-icon name="trash" />
+      </button>
+      <button class="icon-btn" type="button" aria-label="Flag" title="Flag" [attr.aria-pressed]="m.flagged" (click)="actions.toggleFlag(m.id)">
+        <tab-icon name="flag" [size]="m.flagged ? 'flag-on' : ''" />
+      </button>
+      <button class="icon-btn" type="button" aria-label="Mark as unread" title="Mark as unread" (click)="actions.markUnread(m.id)">
+        <tab-icon name="mail" />
+      </button>
+    </div>
+  </div>
+
+  <div class="sheet-scroll">
+    <h2 class="p-subject">{{ m.subject }}</h2>
+    <div class="p-from">
+      <tab-avatar [name]="m.from.name" />
+      <div class="who">
+        <span>
+          <strong>{{ m.from.name }}</strong>
+          <span class="mono muted addr">&lt;<tab-confusable-text [text]="m.from.email" />&gt;</span>
+          @if (m.verified && !m.security) {
+            <tab-badge class="verified" tone="ok"><tab-icon name="shieldOk" size="ico-sm" />VERIFIED SENDER</tab-badge>
+          }
+        </span>
+        <span class="p-to">
+          To {{ m.to }}{{ m.cc ? ' · Cc ' + m.cc : '' }} · via {{ account()?.label }} · {{ account()?.kind }}
+        </span>
+      </div>
+    </div>
+
+    @if (flagged()) {
+      <tab-security-hud [message]="m" />
+    } @else if (m.security && m.trusted) {
+      <div class="trusted-note">
+        <tab-icon name="shieldOk" />
+        <span>You marked this sender as trusted. Security findings are hidden for this message.</span>
+        <button class="btn btn-quiet" type="button" (click)="actions.untrust(m.id)">Show findings</button>
+      </div>
+    }
+
+    @if (m.invite) {
+      <tab-invite-card [message]="m" />
+    }
+
+    @if (m.images.length) {
+      @if (!imagesAllowed()) {
+        <div class="imgbar">
+          <tab-icon name="image" />
+          <span>External images are blocked, so the sender can’t tell when you open this.</span>
+          @if (strict()) {
+            <span class="dim push">Strict mode keeps them blocked</span>
+          } @else {
+            <button class="btn btn-ghost push" type="button" (click)="view.allowImages(m.id)">Load images</button>
+          }
+        </div>
+      }
+      @for (image of m.images; track image.source) {
+        @if (imagesAllowed()) {
+          <div class="ext-img loaded" [class.v2]="image.variant === 2" role="img" [attr.aria-label]="'Image from ' + image.source">
+            {{ image.source }}
+          </div>
+        } @else {
+          <div class="ext-img"><tab-icon name="image" size="ico-sm" />Blocked · {{ image.source }}</div>
+        }
+      }
+    }
+
+    <tab-mail-body [body]="m.body" />
+
+    @if (m.attachments.length) {
+      <div class="atts" role="group" aria-label="Attachments">
+        @for (file of m.attachments; track file.name) {
+          <div class="att" [class.risky]="!!file.blockedReason">
+            <tab-icon [name]="file.blockedReason ? 'fileWarn' : 'file'" />
+            <span class="att-name">
+              <span>{{ file.name }}</span>
+              <span>{{ file.blockedReason ?? file.size }}</span>
+            </span>
+            <button
+              class="icon-btn"
+              type="button"
+              [disabled]="!!file.blockedReason"
+              [attr.aria-label]="'Download ' + file.name + (file.blockedReason ? ' (blocked)' : '')"
+              (click)="download(file.name)"
+            >
+              <tab-icon name="download" />
+            </button>
+          </div>
+        }
+      </div>
+    }
+  </div>
+} @else {
+  <tab-empty-state heading="Nothing selected">
+    Pick a message to read it. Arrow keys move through the list, <kbd>Ctrl</kbd>&ngsp;<kbd>K</kbd> jumps anywhere.
+  </tab-empty-state>
+}

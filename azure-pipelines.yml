@@ -1,0 +1,208 @@
+# Example CI for Azure Pipelines.
+#
+# Job "web" (always): privacy checks, FRONT tests and builds, cargo fmt/clippy/test, release
+# build of the website host, and the "web" artifact (binary + wwwroot) that a release unpacks on
+# the server and hands to deploy.sh (see infra/README.md).
+#
+# Job "desktop" (disabled by default): builds the Windows installer with the Tauri bundler.
+# Enable it with the pipeline variable BUILD_DESKTOP=true once a Windows agent exists. Code
+# signing is out of scope.
+#
+# The "web" job has no pool on purpose: the pipeline definition's default agent pool (Linux) is
+# used, so no organization-specific name lives in this public repository. The agent needs only
+# curl, tar, Docker and internet access: Node comes from NodeTool and every Rust step runs in the
+# pinned rust image (RUST_IMAGE). Optional pipeline variables: PUBLIC_REPOSITORY_URL (source
+# link on the landing page) and PRIVACY_DENYLIST
+# (secret, comma-separated private terms for the privacy check).
+
+trigger:
+  branches:
+    include: [main]
+pr: none
+
+# Every downloaded tool is pinned by version AND SHA-256 (no `curl | sh`). Bump both together.
+variables:
+  GITLEAKS_VERSION: 8.24.2
+  GITLEAKS_SHA256: fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e
+  RUSTUP_VERSION: 1.29.3
+  # rustup-init for x86_64-pc-windows-msvc (desktop job; the web job uses RUST_IMAGE).
+  RUSTUP_INIT_SHA256: 38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db
+  CARGO_AUDIT_VERSION: 0.23.0
+  # Default Rust path: the release binary is built in this image (Debian 12, glibc 2.36), so it
+  # runs on any server with glibc >= 2.36 regardless of the agent's distribution.
+  RUST_IMAGE: rust:1.100-bookworm@sha256:49b7b30d7c9511319995d1d5f6ad7a1859588064d6d8cb67dac487c548d71d86
+
+jobs:
+  - job: web
+    displayName: Website (FRONT + Rust)
+    steps:
+      - checkout: self
+        fetchDepth: 0
+
+      - bash: bash scripts/privacy-check.sh --all
+        displayName: Privacy check
+        env:
+          PRIVACY_DENYLIST: $(PRIVACY_DENYLIST)
+
+      - bash: |
+          set -euo pipefail
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          cd "$(Agent.TempDirectory)"
+          curl -fsSLO "$base/$tarball"
+          # Checked against the hash pinned here, not a checksum file from the same release.
+          echo "${GITLEAKS_SHA256}  $tarball" | sha256sum --check --strict
+          tar -xzf "$tarball" gitleaks
+          ./gitleaks git --redact --no-banner "$(Build.SourcesDirectory)"
+        displayName: Secret scan (gitleaks)
+
+      - task: NodeTool@0
+        displayName: Node 24
+        inputs:
+          versionSpec: 24.x
+
+      - script: npm ci && npm test && npm run build
+        displayName: FRONT test and build (web + desktop)
+        workingDirectory: FRONT
+        env:
+          PUBLIC_REPOSITORY_URL: $(PUBLIC_REPOSITORY_URL)
+
+      # Known vulnerabilities in shipped (non-dev) npm dependencies fail the build.
+      - script: npm audit --omit=dev --audit-level=low
+        displayName: npm audit (FRONT, production dependencies)
+        workingDirectory: FRONT
+
+      - script: npm audit --omit=dev --audit-level=low
+        displayName: npm audit (desktop, production dependencies)
+        workingDirectory: apps/desktop
+
+      # All Rust steps run inside a CI image derived from the pinned RUST_IMAGE (Docker is the only
+      # requirement on the agent): it adds the exact toolchain of rust-toolchain.toml with
+      # rustfmt/clippy (rustup verifies every download) and the pinned cargo-audit. Docker caches
+      # it between runs. Containers run as the agent user, so the workspace stays theirs.
+      - bash: |
+          set -euo pipefail
+          toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+          docker build -t tabellarius-ci-rust:local - <<EOF
+          FROM ${RUST_IMAGE}
+          RUN rustup toolchain install ${toolchain} --profile minimal -c rustfmt -c clippy \
+           && rustup default ${toolchain} \
+           && cargo install --locked cargo-audit --version ${CARGO_AUDIT_VERSION} \
+           && chmod -R a+rwX /usr/local/cargo /usr/local/rustup
+          EOF
+          cat > "$(Agent.TempDirectory)/rust.sh" <<'EOF'
+          #!/bin/sh
+          # Runs a shell command in the CI Rust image with the repository at /src.
+          exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$BUILD_SOURCESDIRECTORY:/src" -w /src \
+            -v "$AGENT_TEMPDIRECTORY/cargo-registry:/usr/local/cargo/registry" \
+            -e CARGO_TERM_COLOR=never \
+            tabellarius-ci-rust:local sh -euc "$*"
+          EOF
+          chmod +x "$(Agent.TempDirectory)/rust.sh"
+          mkdir -p "$(Agent.TempDirectory)/cargo-registry"
+          "$(Agent.TempDirectory)/rust.sh" 'rustc --version && cargo fmt --version && cargo clippy --version && ldd --version | head -1'
+        displayName: Rust CI image (pinned by digest)
+
+      - bash: '"$(Agent.TempDirectory)/rust.sh" "cargo fmt --all -- --check"'
+        displayName: cargo fmt
+
+      # Default workspace members: everything but the desktop app (needs WebView libraries).
+      - bash: '"$(Agent.TempDirectory)/rust.sh" "cargo clippy --all-targets --locked -- -D warnings"'
+        displayName: cargo clippy
+
+      - bash: '"$(Agent.TempDirectory)/rust.sh" "cargo test --locked"'
+        displayName: cargo test
+
+      # RUSTSEC-2023-0071 (rsa "Marvin" timing side channel): rsa is used only by the mock
+      # OpenID provider, a test-only crate that signs tokens locally and never ships. No fixed rsa
+      # release exists yet; drop the ignore once one does.
+      # RUSTSEC-2026-0459 (libsqlite3-sys): listed in Cargo.lock only through sqlx's weak optional
+      # features; never compiled (`cargo tree -i libsqlite3-sys` is empty). Postgres only.
+      # RUSTSEC-2026-0543 (chrono unmaintained): informational, no fixed release or drop-in
+      # replacement yet; revisit when one exists.
+      - bash: |
+          "$(Agent.TempDirectory)/rust.sh" "cargo audit --deny warnings --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2026-0543"
+        displayName: cargo audit
+
+      # Artifact "web" = what deploy.sh expects in a release folder:
+      #   tabellarius-web   (the server binary, Linux x86_64, glibc >= 2.36; no OpenSSL)
+      #   wwwroot/          (built FRONT web app: index.html + assets)
+      # Pipeline artifacts drop the executable bit; deploy.sh restores it.
+      - bash: |
+          set -euo pipefail
+          "$(Agent.TempDirectory)/rust.sh" "cargo build --release --locked -p tabellarius-web"
+          out="$(Build.ArtifactStagingDirectory)/web"
+          rm -rf "$out"
+          mkdir -p "$out"
+          cp target/release/tabellarius-web "$out/tabellarius-web"
+          cp -r FRONT/dist/web/browser "$out/wwwroot"
+          test -f "$out/wwwroot/index.html"
+          ldd "$out/tabellarius-web" || true
+        displayName: Release build and artifact layout
+
+      - publish: $(Build.ArtifactStagingDirectory)/web
+        artifact: web
+        displayName: Publish artifact "web"
+
+  - job: desktop
+    displayName: Windows installer (Tauri)
+    condition: eq(variables['BUILD_DESKTOP'], 'true')
+    pool:
+      vmImage: windows-latest
+    steps:
+      - checkout: self
+        fetchDepth: 1
+
+      - task: NodeTool@0
+        displayName: Node 24
+        inputs:
+          versionSpec: 24.x
+
+      - script: npm ci
+        displayName: FRONT dependencies
+        workingDirectory: FRONT
+
+      # rustup-init pinned by version and SHA-256 (installed only if the agent lacks rustup), then
+      # the toolchain pinned in rust-toolchain.toml.
+      - bash: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null; then
+            url="https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-pc-windows-msvc/rustup-init.exe"
+            curl --proto '=https' --tlsv1.2 -fsSL -o rustup-init.exe "$url"
+            echo "${RUSTUP_INIT_SHA256}  rustup-init.exe" | sha256sum --check --strict
+            ./rustup-init.exe -y --profile minimal --default-toolchain none
+            echo "##vso[task.prependpath]$USERPROFILE/.cargo/bin"
+          fi
+        displayName: Install rustup (pinned, if missing)
+        workingDirectory: $(Agent.TempDirectory)
+
+      - script: rustup toolchain install
+        displayName: Rust toolchain (rust-toolchain.toml)
+
+      - script: cargo clippy -p tabellarius-desktop --all-targets --locked -- -D warnings
+        displayName: cargo clippy (desktop)
+
+      - script: cargo test -p tabellarius-desktop --locked
+        displayName: cargo test (desktop)
+
+      # Runs the FRONT desktop build first (beforeBuildCommand), then bundles the NSIS installer.
+      # Unsigned: Windows SmartScreen will warn until code signing is added.
+      # TABELLARIUS_STATS_URL (pipeline variable, https URL of /api/telemetry/events) is compiled
+      # into the app; leave it unset to build without usage statistics.
+      - script: npm ci && npm run build
+        displayName: Tauri build (NSIS installer)
+        workingDirectory: apps/desktop
+        env:
+          TABELLARIUS_STATS_URL: $(TABELLARIUS_STATS_URL)
+
+      - task: CopyFiles@2
+        displayName: Collect installer
+        inputs:
+          SourceFolder: target/release/bundle/nsis
+          Contents: '*.exe'
+          TargetFolder: $(Build.ArtifactStagingDirectory)/desktop
+
+      - publish: $(Build.ArtifactStagingDirectory)/desktop
+        artifact: desktop
+        displayName: Publish artifact "desktop"

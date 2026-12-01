@@ -1,0 +1,108 @@
+// Pure queries over messages: filtering, counts, grouping and display helpers.
+
+import { FolderId, Message, previewText, Scope } from './models';
+
+export type DateGroup = 'Today' | 'Yesterday' | 'Earlier';
+
+function startOfDay(now: Date): Date {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+export function dateGroup(date: Date, now: Date): DateGroup {
+  const today = startOfDay(now);
+  if (date >= today) return 'Today';
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  return date >= yesterday ? 'Yesterday' : 'Earlier';
+}
+
+export function formatClock(date: Date): string {
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** Time for today/yesterday, short date for anything older. */
+export function formatListTime(date: Date, now: Date): string {
+  return dateGroup(date, now) === 'Earlier'
+    ? date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })
+    : formatClock(date);
+}
+
+export function inScope(message: Message, scope: Scope): boolean {
+  return scope === 'all' || message.accountId === scope;
+}
+
+/** Counted in folder badges: unread messages, or every draft in Drafts. */
+export function countsTowardBadge(message: Message): boolean {
+  return message.folder === 'drafts' || message.unread;
+}
+
+export function badgeCount(messages: readonly Message[], scope: Scope, folder: FolderId): number {
+  let n = 0;
+  for (const m of messages) {
+    if (m.folder === folder && inScope(m, scope) && countsTowardBadge(m)) n++;
+  }
+  return n;
+}
+
+export function matchesFilter(message: Message, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const haystack = [
+    message.subject,
+    message.from.name,
+    message.from.email,
+    message.to,
+    previewText(message.body),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return haystack.includes(q);
+}
+
+/** Messages shown in the list: scope + folder + filter, newest first. */
+export function visibleMessages(
+  messages: readonly Message[],
+  scope: Scope,
+  folder: FolderId,
+  query: string,
+): Message[] {
+  return messages
+    .filter((m) => m.folder === folder && inScope(m, scope) && matchesFilter(m, query))
+    .sort((a, b) => b.date.getTime() - a.date.getTime());
+}
+
+export type ListRow =
+  | { readonly kind: 'group'; readonly key: string; readonly label: DateGroup }
+  | { readonly kind: 'message'; readonly key: string; readonly message: Message };
+
+/** Interleaves date-group headers with messages (input must be sorted newest first). */
+export function listRows(messages: readonly Message[], now: Date): ListRow[] {
+  const rows: ListRow[] = [];
+  let last: DateGroup | null = null;
+  for (const message of messages) {
+    const group = dateGroup(message.date, now);
+    if (group !== last) {
+      rows.push({ kind: 'group', key: `group:${group}`, label: group });
+      last = group;
+    }
+    rows.push({ kind: 'message', key: message.id, message });
+  }
+  return rows;
+}
+
+export function initials(name: string): string {
+  const words = name
+    .replace(/[^A-Za-z0-9@. ]/g, '')
+    .split(/[\s@.]+/)
+    .filter(Boolean);
+  return ((words[0] ?? '?').charAt(0) + (words[1]?.charAt(0) ?? '')).toUpperCase();
+}
+
+/** Stable avatar hue for a name. */
+export function hue(name: string): number {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
+  return h;
+}

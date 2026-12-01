@@ -1,0 +1,252 @@
+:host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tg-head,
+.allday,
+.tg-body {
+  display: grid;
+}
+
+/* Reserve the body's scrollbar gutter so the day columns line up with the scrolling grid. */
+.tg-head,
+.allday {
+  overflow-y: hidden;
+  scrollbar-gutter: stable;
+}
+
+.gutter {
+  font-size: 10px;
+  color: var(--hud-text-3);
+  align-self: center;
+  text-align: right;
+  padding-right: 8px;
+}
+
+.day-h {
+  display: flex;
+  /* Wrapping lets align-content center the single baseline-aligned line in the row. */
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--hud-text-2);
+  cursor: pointer;
+  border-radius: 10px;
+}
+
+.day-h:hover {
+  background: var(--hud-tint);
+}
+
+.wd {
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.dn {
+  font-family: var(--hud-font-ui);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--hud-text);
+}
+
+.day-h.today .dn {
+  display: inline-grid;
+  place-items: center;
+  min-width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--hud-on-accent);
+  background: linear-gradient(135deg, var(--hud-accent-1), var(--hud-accent-2));
+  box-shadow: 0 0 calc(var(--hud-glow) * 16px) color-mix(in srgb, var(--hud-accent-1) 45%, transparent);
+}
+
+.allday {
+  border-bottom: 1px solid var(--hud-line);
+  min-height: 34px;
+}
+
+.allday-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 3px;
+  border-left: 1px solid var(--hud-line);
+  min-width: 0;
+}
+
+.tg-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  position: relative;
+}
+
+.tg-body {
+  position: relative;
+  background-image: repeating-linear-gradient(
+    180deg,
+    transparent 0 calc(var(--hour) - 1px),
+    var(--hud-line) calc(var(--hour) - 1px) var(--hour)
+  );
+}
+
+.hours {
+  position: relative;
+}
+
+.hour {
+  position: absolute;
+  right: 8px;
+  transform: translateY(-50%);
+  font-size: 10.5px;
+  color: var(--hud-text-3);
+}
+
+.col {
+  position: relative;
+  border-left: 1px solid var(--hud-line);
+  min-width: 0;
+}
+
+.col.today {
+  background: color-mix(in srgb, var(--hud-accent-1) 4%, transparent);
+}
+
+.ev {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  overflow: hidden;
+  padding: 4px 8px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--c) 55%, transparent);
+  border-left: 3px solid var(--c);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--c) 26%, rgba(10, 16, 32, 0.85)), color-mix(in srgb, var(--c) 12%, rgba(10, 16, 32, 0.85)));
+  color: var(--hud-text);
+  text-align: left;
+  cursor: grab;
+  touch-action: none;
+  font-size: 12.5px;
+  line-height: 1.3;
+  box-shadow: 0 0 calc(var(--hud-glow) * 12px) color-mix(in srgb, var(--c) 18%, transparent);
+}
+
+.ev:hover {
+  border-color: var(--c);
+}
+
+.ev.dragging {
+  z-index: 5;
+  cursor: grabbing;
+  opacity: 0.9;
+  box-shadow: 0 0 0 1px var(--c), 0 12px 30px rgba(0, 0, 0, 0.5);
+}
+
+.ev.tentative {
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c) 18%, rgba(10, 16, 32, 0.85)) 0 6px, rgba(10, 16, 32, 0.85) 6px 12px);
+}
+
+.ev.short {
+  flex-direction: row;
+  gap: 6px;
+  padding-top: 1px;
+}
+
+/* Lines keep their height; a short event clips at its bottom edge instead of squashing the title. */
+.ev > * {
+  flex-shrink: 0;
+}
+
+.ev-title {
+  font-family: var(--hud-font-ui);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.ev-time {
+  font-size: 10.5px;
+  color: var(--hud-text-2);
+  white-space: nowrap;
+}
+
+.ev-loc {
+  font-size: 11.5px;
+  color: var(--hud-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.resize {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 7px;
+  cursor: ns-resize;
+}
+
+.allday-ev {
+  position: static;
+  padding: 2px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-family: var(--hud-font-ui);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+  width: 100%;
+}
+
+/* Glass HUD now-line: glowing accent rule with a pulsing node. */
+.now {
+  position: absolute;
+  left: -1px;
+  right: 0;
+  height: 2px;
+  z-index: 4;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--hud-accent-1), var(--hud-accent-2) 70%, transparent);
+  box-shadow: 0 0 calc(var(--hud-glow) * 10px) var(--hud-accent-1);
+}
+
+.now-dot {
+  position: absolute;
+  left: -5px;
+  top: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--hud-accent-1);
+  box-shadow: 0 0 calc(var(--hud-glow) * 14px) var(--hud-accent-1);
+  animation: now-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes now-pulse {
+  50% {
+    box-shadow: 0 0 calc(var(--hud-glow) * 22px) var(--hud-accent-2);
+  }
+}
+
+.ev.tiny .ev-time {
+  display: none;
+}

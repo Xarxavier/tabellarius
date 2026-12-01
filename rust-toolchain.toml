@@ -1,0 +1,5 @@
+# Pinned toolchain for local builds and CI. Bump deliberately (and fix new clippy lints).
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

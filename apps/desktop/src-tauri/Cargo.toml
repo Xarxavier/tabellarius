@@ -1,0 +1,32 @@
+[package]
+name = "tabellarius-desktop"
+description = "Tabellarius desktop mail client (Tauri shell around the Angular desktop UI)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "tabellarius_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+async-trait.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+tabellarius-application.workspace = true
+tauri = { version = "2", features = [] }
+tokio = { workspace = true }
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

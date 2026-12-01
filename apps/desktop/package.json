@@ -1,0 +1,15 @@
+{
+  "name": "tabellarius-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Tauri CLI wrapper for the Tabellarius desktop app (UI lives in FRONT/projects/desktop).",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:exe": "tauri build --no-bundle"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

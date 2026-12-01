@@ -1,0 +1,118 @@
+<div class="set-wrap">
+  <div class="set-top">
+    <button class="btn btn-quiet" type="button" (click)="back.emit()"><tab-icon name="back" />Back to mail</button>
+    <h1>Settings</h1>
+  </div>
+
+  <section class="set-sec" aria-labelledby="s-acc">
+    <h2 id="s-acc">Accounts</h2>
+    @for (account of store.accounts(); track account.id) {
+      <div class="acct-row">
+        <span class="orb" [style.--c]="account.color" aria-hidden="true">{{ account.label.charAt(0) }}</span>
+        <span class="grow">{{ account.label }} · {{ account.email }} <span class="dim">· {{ account.kind }}</span></span>
+        <tab-badge tone="ok">CONNECTED</tab-badge>
+      </div>
+    }
+    <button class="btn btn-ghost start" type="button" (click)="addAccount()"><tab-icon name="plus" />Add account</button>
+  </section>
+
+  <section class="set-sec" aria-labelledby="s-vault">
+    <h2 id="s-vault">Vault</h2>
+    <div class="vault-row">
+      <tab-icon class="accent" [name]="vault.state() === 'locked' ? 'lock' : 'unlock'" size="ico-lg" />
+      <div class="grow">
+        <strong>{{ vault.state() === 'locked' ? 'Locked' : 'Unlocked' }}</strong>
+        <p class="muted">Account passwords and tokens are encrypted on this PC with your passphrase. We can’t recover it.</p>
+      </div>
+      <button class="btn btn-ghost" type="button" (click)="lock.emit()"><tab-icon name="lock" />Lock now</button>
+    </div>
+  </section>
+
+  <section class="set-sec" aria-labelledby="s-sec">
+    <h2 id="s-sec">Security level</h2>
+    <fieldset>
+      <legend class="sr-only">Security level</legend>
+      <div class="opts">
+        @for (level of levels; track level.id) {
+          <label class="opt">
+            <input type="radio" name="level" [value]="level.id" [checked]="shell.securityLevel() === level.id" (change)="setLevel(level.id)" />
+            <span>{{ level.title }}<small>{{ level.text }}</small></span>
+          </label>
+        }
+      </div>
+    </fieldset>
+  </section>
+
+  <section class="set-sec" aria-labelledby="s-privacy">
+    <h2 id="s-privacy">Privacy &amp; statistics</h2>
+    @if (stats(); as info) {
+      @if (info.available) {
+        <label class="set-line" [attr.title]="statsTooltip(info.fields)">
+          <input type="checkbox" [checked]="info.enabled" (change)="setStats($event)" aria-describedby="stats-what" />
+          Send anonymous usage statistics
+        </label>
+        <div id="stats-what" class="muted small">
+          <p>Helps us know how many people use Tabellarius and which versions are still running. Only this is sent:</p>
+          <ul class="fields">
+            @for (field of info.fields; track field) {
+              <li>{{ field }}</li>
+            }
+          </ul>
+          <p>Never your name, accounts, addresses, mail, IP-based location or computer name. Turning it off stops sending immediately.</p>
+        </div>
+      } @else {
+        <p class="muted small">This build does not include usage statistics: nothing is ever sent.</p>
+      }
+    } @else {
+      <p class="muted small">Usage statistics are only sent by the desktop app.</p>
+    }
+  </section>
+
+  <section class="set-sec" aria-labelledby="s-cal">
+    <h2 id="s-cal">Calendar</h2>
+    <label class="set-line">
+      Show times in
+      <select class="tz" (change)="setTimeZone($event)">
+        @for (zone of zones(); track zone) {
+          <option [value]="zone" [selected]="zone === calendar.displayTz()">{{ zone }}</option>
+        }
+      </select>
+    </label>
+    <p class="muted small">Events keep their own time zone; they are shown converted to this one. Weeks start on Monday.</p>
+  </section>
+
+  <section class="set-sec" aria-labelledby="s-look">
+    <h2 id="s-look">Appearance</h2>
+    <fieldset>
+      <legend>Edge light</legend>
+      <div class="swatches">
+        @for (accent of accents; track accent.id) {
+          <label class="sw">
+            <input class="sr-only" type="radio" name="accent" [value]="accent.id" [checked]="appearance.accent() === accent.id" (change)="setAccent(accent.id)" />
+            <span class="dotc" [style.background]="swatch(accent.colors)"></span>
+            {{ accent.label }}
+          </label>
+        }
+      </div>
+    </fieldset>
+    <label class="set-line">
+      Glow intensity
+      <input type="range" min="0" max="1" step="0.05" [value]="appearance.glow()" (input)="setGlow($event)" />
+    </label>
+    <label class="set-line">
+      <input type="checkbox" [checked]="appearance.starDrift()" (change)="setDrift($event)" />
+      Drifting star field in the background
+    </label>
+    <fieldset>
+      <legend>Density</legend>
+      <div class="opts two">
+        @for (density of densities; track density.id) {
+          <label class="opt">
+            <input type="radio" name="density" [value]="density.id" [checked]="appearance.density() === density.id" (change)="setDensity(density.id)" />
+            <span>{{ density.title }}<small>{{ density.text }}</small></span>
+          </label>
+        }
+      </div>
+    </fieldset>
+  </section>
+</div>

@@ -1,0 +1,128 @@
+<section class="container page" aria-labelledby="stats-title">
+  <div class="head">
+    <h1 id="stats-title">Usage statistics</h1>
+    <span class="muted small" aria-live="polite">
+      @if (updatedAt(); as at) {
+        Updated {{ at | date: 'HH:mm:ss' }} · refreshes every minute
+      }
+    </span>
+    <button class="btn" type="button" (click)="load()" [disabled]="refreshing()">Refresh</button>
+  </div>
+
+  @switch (state().kind) {
+    @case ('loading') {
+      <p aria-live="polite">Loading…</p>
+    }
+    @case ('forbidden') {
+      <p class="alert alert-error" role="alert">You don't have access to usage statistics.</p>
+    }
+    @case ('error') {
+      <p class="alert alert-error" role="alert">The statistics could not be loaded. Try again in a moment.</p>
+    }
+    @case ('ready') {
+      @if (stats(); as s) {
+        <ul class="tiles" aria-label="Key figures">
+          <li class="card tile"><span class="n">{{ s.totalInstalls }}</span><span class="l">Installs (total)</span></li>
+          <li class="card tile"><span class="n">{{ s.newInstalls7d }}</span><span class="l">New installs, last 7 days</span></li>
+          <li class="card tile"><span class="n">{{ s.activeNow }}</span><span class="l">Active now</span></li>
+          <li class="card tile"><span class="n">{{ s.activeSessions }}</span><span class="l">Open sessions</span></li>
+          <li class="card tile"><span class="n">{{ s.activeInstalls24h }}</span><span class="l">Installs seen, 24 h</span></li>
+          <li class="card tile"><span class="n">{{ s.activeInstalls7d }}</span><span class="l">Installs seen, 7 days</span></li>
+        </ul>
+
+        <section class="card block" aria-labelledby="opens-title">
+          <h2 id="opens-title">App opens per day <span class="muted small">last 30 days · {{ totalOpens() }} in total</span></h2>
+          <svg
+            class="chart"
+            [attr.viewBox]="'0 0 600 ' + chartHeight"
+            preserveAspectRatio="none"
+            role="img"
+            [attr.aria-label]="'Sessions opened per day over the last 30 days; busiest day ' + maxOpens() + ' opens.'"
+          >
+            @for (bar of bars(); track bar.date) {
+              <rect class="bar" [attr.x]="bar.x + 3" [attr.width]="14" [attr.y]="chartHeight - 16 - bar.height" [attr.height]="bar.height">
+                <title>{{ bar.label }}</title>
+              </rect>
+            }
+            <line class="axis" x1="0" x2="600" [attr.y1]="chartHeight - 16" [attr.y2]="chartHeight - 16" />
+            @if (bars().length) {
+              <text class="tick" x="0" [attr.y]="chartHeight - 2">{{ bars()[0].date }}</text>
+              <text class="tick" x="600" text-anchor="end" [attr.y]="chartHeight - 2">{{ bars()[bars().length - 1].date }}</text>
+            }
+          </svg>
+          <details>
+            <summary class="small">Show as a table</summary>
+            <table>
+              <thead><tr><th scope="col">Day</th><th scope="col">Opens</th></tr></thead>
+              <tbody>
+                @for (day of s.opensPerDay; track day.date) {
+                  <tr><td>{{ day.date }}</td><td>{{ day.sessions }}</td></tr>
+                }
+              </tbody>
+            </table>
+          </details>
+        </section>
+
+        <div class="cols">
+          <section class="card block" aria-labelledby="versions-title">
+            <h2 id="versions-title">Versions <span class="muted small">installs seen in 30 days</span></h2>
+            <table>
+              <thead><tr><th scope="col">Version</th><th scope="col">Installs</th></tr></thead>
+              <tbody>
+                @for (v of s.versions; track v.version) {
+                  <tr><td><code>{{ v.version }}</code></td><td>{{ v.installs }}</td></tr>
+                } @empty {
+                  <tr><td colspan="2" class="muted">No installs in the last 30 days.</td></tr>
+                }
+              </tbody>
+            </table>
+          </section>
+
+          <section class="card block wide" aria-labelledby="sessions-title">
+            <h2 id="sessions-title">Recent sessions <span class="muted small">latest 50</span></h2>
+            <div class="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Install</th>
+                    <th scope="col">Version</th>
+                    <th scope="col">OS</th>
+                    <th scope="col">Opened</th>
+                    <th scope="col">Last seen</th>
+                    <th scope="col">State</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (r of s.recentSessions; track $index) {
+                    <tr>
+                      <td><code>{{ r.installId }}</code></td>
+                      <td><code>{{ r.version }}</code></td>
+                      <td>{{ r.os }}</td>
+                      <td>{{ r.openedAt | date: 'd MMM HH:mm' }}</td>
+                      <td>{{ r.lastSeenAt | date: 'd MMM HH:mm' }}</td>
+                      <td [class]="'state ' + r.state">
+                        @switch (r.state) {
+                          @case ('open') {
+                            ● open
+                          }
+                          @case ('closed') {
+                            closed {{ r.closedAt | date: 'd MMM HH:mm' }}
+                          }
+                          @case ('lost') {
+                            lost (no close)
+                          }
+                        }
+                      </td>
+                    </tr>
+                  } @empty {
+                    <tr><td colspan="6" class="muted">No sessions yet.</td></tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      }
+    }
+  }
+</section>

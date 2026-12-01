@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Placeholder icon until the visual design is approved. -->
+  <rect width="1024" height="1024" rx="200" fill="#334155"/>
+  <path d="M232 312h560v400H232z" fill="none" stroke="#f8fafc" stroke-width="56" stroke-linejoin="round"/>
+  <path d="M232 312l280 220 280-220" fill="none" stroke="#f8fafc" stroke-width="56" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,70 @@
+.hero {
+  padding: var(--tab-space-6) 0 var(--tab-space-5);
+}
+
+.eyebrow {
+  color: var(--tab-color-text-muted);
+  font-weight: 600;
+  font-size: var(--tab-font-size-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+h1 {
+  font-size: var(--tab-font-size-hero);
+  max-width: 40rem;
+}
+
+.lead {
+  font-size: var(--tab-font-size-lg);
+  color: var(--tab-color-text-muted);
+  max-width: 44rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tab-space-3);
+  margin: var(--tab-space-4) 0 var(--tab-space-3);
+}
+
+.small {
+  font-size: var(--tab-font-size-sm);
+}
+
+.section {
+  padding: var(--tab-space-5) 0;
+}
+
+.section.alt {
+  background: var(--tab-color-surface);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  gap: var(--tab-space-3);
+  margin: var(--tab-space-4) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+h3 {
+  font-size: var(--tab-font-size-md);
+}
+
+.grid p {
+  margin: 0;
+}
+
+.oss {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tab-space-3);
+}
+
+.oss > div:first-child {
+  flex: 1 1 24rem;
+}

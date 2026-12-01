@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabellarius — Sync loader explorations</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  body { min-height: 100vh; }
+  .page { max-width: 1440px; margin: 0 auto; padding: 48px 32px 64px; display: flex; flex-direction: column; gap: 32px; }
+  .head { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; flex-wrap: wrap; }
+  .head h1 { font-size: 36px; letter-spacing: -.02em; }
+  .tweaks { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; color: var(--tx-2); font-size: 13px; }
+  .tweaks label { display: inline-flex; align-items: center; gap: 8px; }
+  .swatch { width: 28px; height: 28px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
+  .swatch[aria-pressed="true"] { border-color: var(--tx); }
+
+  .concepts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 20px; }
+  .concept { position: relative; background: var(--s1); border: 1px solid var(--line); border-radius: var(--r-l); overflow: hidden; display: flex; flex-direction: column; }
+  .concept .viz { position: relative; height: 380px; display: flex; align-items: center; justify-content: center; border-bottom: 1px solid var(--line); }
+  .concept .viz .grid-bg { position: absolute; inset: 0; }
+  .concept .txt { padding: 20px 22px 24px; display: flex; flex-direction: column; gap: 6px; }
+  .concept .letter { font-family: var(--f-mono); font-size: 12px; letter-spacing: .08em; color: var(--acc); }
+  .concept h2 { font-size: 22px; }
+  .concept p { font-size: 14px; color: var(--tx-2); }
+
+  /* B · Sweep (radar) */
+  .radar { position: relative; width: 230px; height: 230px; border-radius: 50%; border: 1px solid rgba(148,163,184,.2); overflow: hidden; }
+  .radar .ring { position: absolute; border-radius: 50%; border: 1px solid rgba(148,163,184,.12); }
+  .radar .r1 { inset: 22%; } .radar .r2 { inset: 40%; }
+  .radar .cross { position: absolute; inset: 0; background: linear-gradient(rgba(148,163,184,.12), rgba(148,163,184,.12)) center / 1px 100% no-repeat, linear-gradient(rgba(148,163,184,.12), rgba(148,163,184,.12)) center / 100% 1px no-repeat; }
+  .radar .sweep { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from 0deg, transparent 0 70%, color-mix(in oklab, var(--acc) 40%, transparent) 99.4%, var(--acc) 99.5% 100%); animation: spin 2.4s linear infinite; filter: drop-shadow(0 0 calc(var(--g) * 8px) var(--acc)); }
+  .radar .blip { position: absolute; left: var(--x); top: var(--y); width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--acc); box-shadow: 0 0 calc(var(--g) * 12px) var(--acc); opacity: 0; animation: blip 2.4s linear infinite; animation-delay: var(--d); }
+  .radar .blip.warn { background: var(--warn); box-shadow: 0 0 calc(var(--g) * 14px) var(--warn); }
+  .radar .hub { position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: var(--acc); }
+  @keyframes blip { 0% { opacity: 1; transform: scale(1.4); } 10% { opacity: 1; transform: scale(1); } 70% { opacity: 0; } 100% { opacity: 0; } }
+
+  /* C · Relay (routes into the vault) */
+  .relay { width: 260px; height: 220px; overflow: visible; }
+  .relay .route { fill: none; stroke: rgba(148,163,184,.18); stroke-width: 1.5; }
+  .relay .packet { fill: none; stroke: var(--acc); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 10 100; animation: travel 1.8s cubic-bezier(.5,0,.5,1) infinite; filter: drop-shadow(0 0 calc(var(--g) * 6px) var(--acc)); }
+  .relay .p2 { animation-delay: .45s; } .relay .p3 { animation-delay: .9s; }
+  .relay .node { fill: var(--bg); stroke: rgba(148,163,184,.45); stroke-width: 1.5; }
+  .relay .hub { fill: var(--s1); stroke: var(--acc); stroke-width: 1.5; filter: drop-shadow(0 0 calc(var(--g) * 10px) var(--acc)); }
+  .relay .hub-pulse { fill: none; stroke: var(--acc); stroke-width: 1; transform-origin: 200px 110px; animation: pulse 1.8s ease-out infinite; animation-delay: .9s; }
+  .relay .lock { fill: none; stroke: var(--acc); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  @keyframes travel { from { stroke-dashoffset: 110; } to { stroke-dashoffset: 0; } }
+
+  /* D · Seal (envelope traced, then scanned) */
+  .seal { position: relative; width: 220px; height: 160px; }
+  .seal svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .seal .base { fill: none; stroke: rgba(148,163,184,.16); stroke-width: 1.5; }
+  .seal .trace { fill: none; stroke: var(--acc); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 100 100; animation: trace 3.2s ease-in-out infinite; filter: drop-shadow(0 0 calc(var(--g) * 8px) var(--acc)); }
+  .seal .flap { animation-delay: .35s; }
+  .seal .scan { position: absolute; left: -12px; right: -12px; height: 2px; top: 0; background: linear-gradient(90deg, transparent, var(--acc), transparent); box-shadow: 0 0 calc(var(--g) * 16px) var(--acc); animation: scan 3.2s ease-in-out infinite; }
+  .seal .scan::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 2px; height: 36px; background: linear-gradient(0deg, color-mix(in oklab, var(--acc) 14%, transparent), transparent); }
+  @keyframes trace { 0% { stroke-dashoffset: 100; } 40%, 60% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: -100; } }
+  @keyframes scan { 0%, 35% { top: 0; opacity: 0; } 40% { opacity: 1; } 75% { top: 100%; opacity: 1; } 80%, 100% { top: 100%; opacity: 0; } }
+
+  .tag-pick { position: absolute; top: 14px; right: 14px; }
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="head">
+    <div style="display: flex; flex-direction: column; gap: 8px">
+      <p class="eyebrow">Sync moment · explorations</p>
+      <h1>Four neon loaders</h1>
+      <p class="muted">Each one is the centerpiece of the sync screen. Pick one; the accent and glow apply to all.</p>
+    </div>
+    <div class="tweaks">
+      <span role="group" aria-label="Accent color" style="display: inline-flex; gap: 6px">
+        <button class="swatch" type="button" data-accent="" aria-pressed="true" aria-label="Cyan" style="background: #46f0e1"></button>
+        <button class="swatch" type="button" data-accent="lime" aria-pressed="false" aria-label="Lime" style="background: #b4ff4f"></button>
+        <button class="swatch" type="button" data-accent="periwinkle" aria-pressed="false" aria-label="Periwinkle" style="background: #8fa8ff"></button>
+        <button class="swatch" type="button" data-accent="magenta" aria-pressed="false" aria-label="Magenta" style="background: #ff6ad5"></button>
+      </span>
+      <label>Glow <input id="glow" type="range" min="0" max="1" step="0.05" value="0.6"></label>
+      <a href="index.html">All screens</a>
+    </div>
+  </div>
+
+  <div class="concepts">
+    <article class="concept">
+      <span class="badge badge-ok tag-pick">IN SYNC SCREEN</span>
+      <div class="viz">
+        <div class="grid-bg fade-center" aria-hidden="true"></div>
+        <div class="orbit" style="--size: 230px" role="img" aria-label="Orbit loader: a letter circling an envelope">
+          <span class="orbit-pulse"></span><span class="orbit-pulse d2"></span>
+          <span class="orbit-track"></span>
+          <span class="orbit-arcwrap"><span class="orbit-arc"></span></span>
+          <span class="orbit-lane"><span class="orbit-letter"><svg viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="2"/><path d="m1.5 2 10.5 8 10.5-8"/></svg></span></span>
+          <span class="orbit-core"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
+        </div>
+      </div>
+      <div class="txt">
+        <span class="letter">A</span>
+        <h2>Orbit</h2>
+        <p>The courier on his round: a letter circles the inbox while a comet arc sweeps the ring and pulses ripple out.</p>
+      </div>
+    </article>
+
+    <article class="concept">
+      <div class="viz">
+        <div class="grid-bg fade-center" aria-hidden="true"></div>
+        <div class="radar" role="img" aria-label="Sweep loader: a radar scan with blips appearing">
+          <span class="ring r1"></span><span class="ring r2"></span><span class="cross"></span>
+          <span class="sweep"></span>
+          <span class="blip" style="--x: 76%; --y: 35%; --d: .4s"></span>
+          <span class="blip" style="--x: 61%; --y: 69%; --d: 1s"></span>
+          <span class="blip" style="--x: 18%; --y: 61.6%; --d: 1.67s"></span>
+          <span class="blip warn" style="--x: 36.2%; --y: 38.4%; --d: 2.07s"></span>
+          <span class="hub"></span>
+        </div>
+      </div>
+      <div class="txt">
+        <span class="letter">B</span>
+        <h2>Sweep</h2>
+        <p>A scope that finds messages as it turns. One blip lights amber: sync and threat-checking shown as one act.</p>
+      </div>
+    </article>
+
+    <article class="concept">
+      <div class="viz">
+        <div class="grid-bg fade-center" aria-hidden="true"></div>
+        <svg class="relay" viewBox="0 0 260 220" role="img" aria-label="Relay loader: packets travel from three accounts into the vault">
+          <path class="route" d="M40 40 C120 40 130 110 200 110" pathLength="100"/>
+          <path class="route" d="M40 110 L200 110" pathLength="100"/>
+          <path class="route" d="M40 180 C120 180 130 110 200 110" pathLength="100"/>
+          <path class="packet" d="M40 40 C120 40 130 110 200 110" pathLength="100"/>
+          <path class="packet p2" d="M40 110 L200 110" pathLength="100"/>
+          <path class="packet p3" d="M40 180 C120 180 130 110 200 110" pathLength="100"/>
+          <circle class="node" cx="40" cy="40" r="9"/>
+          <circle class="node" cx="40" cy="110" r="9"/>
+          <circle class="node" cx="40" cy="180" r="9"/>
+          <circle class="hub-pulse" cx="200" cy="110" r="28"/>
+          <circle class="hub" cx="200" cy="110" r="28"/>
+          <rect class="lock" x="190" y="108" width="20" height="14" rx="2.5"/>
+          <path class="lock" d="M194 108v-4a6 6 0 0 1 12 0v4"/>
+        </svg>
+      </div>
+      <div class="txt">
+        <span class="letter">C</span>
+        <h2>Relay</h2>
+        <p>Each account is a route; mail travels in pulses into the locked vault. Reads clearly as “many sources, one safe place”.</p>
+      </div>
+    </article>
+
+    <article class="concept">
+      <div class="viz">
+        <div class="grid-bg fade-center" aria-hidden="true"></div>
+        <div class="seal" role="img" aria-label="Seal loader: an envelope is traced in light, then scanned">
+          <svg viewBox="0 0 220 160">
+            <rect class="base" x="10" y="10" width="200" height="140" rx="8"/>
+            <path class="base" d="M14 16 110 90 206 16"/>
+            <rect class="trace" x="10" y="10" width="200" height="140" rx="8" pathLength="100"/>
+            <path class="trace flap" d="M14 16 110 90 206 16" pathLength="100"/>
+          </svg>
+          <span class="scan" aria-hidden="true"></span>
+        </div>
+      </div>
+      <div class="txt">
+        <span class="letter">D</span>
+        <h2>Seal</h2>
+        <p>An envelope drawn in a single line of light, then a scanline passes over it. Quietest of the four; strongest “inspected” message.</p>
+      </div>
+    </article>
+  </div>
+</main>
+<script>
+  // Mockup-only tweaks: accent swatches and glow intensity.
+  document.querySelectorAll('.swatch').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.documentElement.dataset.accent = b.dataset.accent;
+      document.querySelectorAll('.swatch').forEach(function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+    });
+  });
+  document.getElementById('glow').addEventListener('input', function (e) {
+    document.documentElement.style.setProperty('--g', e.target.value);
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+<div class="c-head">
+  <h2 id="c-title">{{ request().title }}</h2>
+  <button class="icon-btn" type="button" aria-label="Close and save draft" (click)="close()"><tab-icon name="x" /></button>
+</div>
+@if (request().flagged) {
+  <div class="c-warn">
+    <tab-icon name="warning" size="ico-sm" />
+    <span>You're replying to a sender flagged as suspicious.</span>
+  </div>
+}
+<div class="cf">
+  <label for="c-from">From</label>
+  <select id="c-from" [value]="accountId()" (change)="accountId.set(value($event))">
+    @for (account of store.accounts(); track account.id) {
+      <option [value]="account.id" [selected]="account.id === accountId()">{{ account.label }} &lt;{{ account.email }}&gt;</option>
+    }
+  </select>
+</div>
+<div class="cf">
+  <label for="c-to">To</label>
+  <input
+    #toInput
+    id="c-to"
+    type="text"
+    autocomplete="off"
+    aria-describedby="c-err"
+    [attr.aria-invalid]="error() ? 'true' : null"
+    [value]="to()"
+    (input)="to.set(value($event)); error.set(false)"
+  />
+</div>
+<div class="cf">
+  <label for="c-cc">Cc</label>
+  <input id="c-cc" type="text" autocomplete="off" [value]="cc()" (input)="cc.set(value($event))" />
+</div>
+<div class="cf">
+  <label for="c-subj">Subject</label>
+  <input id="c-subj" type="text" autocomplete="off" [value]="subject()" (input)="subject.set(value($event))" />
+</div>
+<label class="sr-only" for="c-body">Message</label>
+<textarea
+  #bodyInput
+  class="c-body"
+  id="c-body"
+  placeholder="Write your message…"
+  [value]="text()"
+  (input)="text.set(value($event))"
+></textarea>
+<div class="c-foot">
+  <button class="btn btn-primary" type="button" (click)="send()"><tab-icon name="sent" />Send</button>
+  <span class="dim shortcut"><kbd>Ctrl</kbd>&ngsp;<kbd>Enter</kbd></span>
+  <span class="c-err" id="c-err" [hidden]="!error()">Add at least one recipient.</span>
+  <button class="btn btn-quiet discard" type="button" (click)="discard()"><tab-icon name="trash" />Discard</button>
+</div>

@@ -1,0 +1,1122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabellarius — Interactive app prototype</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  [hidden] { display: none !important; }
+  body { overflow-x: auto; }
+  .proto-stage { min-height: 100vh; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; background: #040508; }
+  .proto-cap { width: 100%; max-width: 1440px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--tx-2); font-size: 13px; }
+  #fit { position: relative; flex: none; }
+  #win { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+
+  /* Title bar */
+  .tb-group { display: flex; align-items: center; gap: 6px; }
+  .acct-select { height: 32px; max-width: 220px; background: var(--s2); color: var(--tx); border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; font: inherit; font-size: 13px; cursor: pointer; }
+  .icon-btn[aria-pressed="true"] { color: var(--acc); background: var(--s3); }
+  .is-spinning .ico { animation: spin 1s linear infinite; }
+
+  /* Rail */
+  .rail { gap: 2px; }
+  .acct-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--tx); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+  .acct-head:hover { background: rgba(148,163,184,.08); }
+  .acct-head .ico { margin-left: auto; color: var(--tx-3); transition: transform .15s; }
+  .acct-head[aria-expanded="false"] .ico { transform: rotate(-90deg); }
+  .acct-head small { display: block; color: var(--tx-3); font-size: 12px; }
+  .rail-sub { display: flex; flex-direction: column; gap: 1px; padding-left: 14px; margin-bottom: 6px; }
+  .rail-sub .rail-item { min-height: 32px; font-size: 13.5px; }
+  .rail-foot { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+
+  /* Main area */
+  .main { flex: 1; min-width: 0; display: flex; position: relative; }
+  .window.assist-on .list { width: 340px; }
+  .lhead { display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .lhead h1 { font-size: 18px; line-height: 1.2; }
+  .lhead .sub { font-size: 12.5px; color: var(--tx-3); }
+  .lhead.bulk { background: var(--s3); box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--acc) 50%, transparent); }
+  .lhead .chk { width: 16px; height: 16px; accent-color: var(--acc); margin: 0 4px; }
+  .bulk-actions { display: flex; gap: 2px; margin-left: auto; }
+  .mlist { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+  .grp { position: sticky; top: 0; z-index: 1; background: var(--bg); font-family: var(--f-mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--tx-3); padding: 10px 16px 6px; border-bottom: 1px solid var(--line); }
+  .row { position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: start; border-bottom: 1px solid rgba(148,163,184,.07); }
+  .row:hover { background: rgba(148,163,184,.05); }
+  .row.is-checked { background: color-mix(in oklab, var(--acc) 7%, transparent); }
+  .row.is-sel { background: var(--s3); }
+  .row.is-sel::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--acc); }
+  .row.is-sel.is-flagged-sec::before { background: var(--warn); }
+  .row-check { margin: 14px 0 0 12px; width: 16px; height: 16px; accent-color: var(--acc); cursor: pointer; }
+  .row-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; width: 100%; min-width: 0; padding: 11px 16px 11px 4px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .r-from { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 14px; color: var(--tx-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .r-from span { overflow: hidden; text-overflow: ellipsis; }
+  .row.is-unread .r-from { color: var(--tx); font-weight: 600; }
+  .udot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--acc); box-shadow: 0 0 calc(var(--g) * 8px) var(--acc); }
+  .r-time { font-family: var(--f-mono); font-size: 12px; color: var(--tx-3); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+  .row.is-unread .r-time { color: var(--acc); }
+  .r-subj, .r-snip { grid-column: 1 / -1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .r-subj { font-size: 13.5px; color: var(--tx); }
+  .row.is-unread .r-subj { font-weight: 500; }
+  .r-snip { font-size: 13px; color: var(--tx-3); }
+  .r-meta { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+  .r-meta:empty { display: none; }
+  .r-meta .acct-dot { margin-left: auto; }
+  .flag-on { color: var(--warn); }
+  [data-density="compact"] .row-main { padding-top: 6px; padding-bottom: 6px; }
+  [data-density="compact"] .r-snip { display: none; }
+  [data-density="compact"] .row-check { margin-top: 9px; }
+  [data-density="compact"] .r-meta { margin-top: 2px; }
+
+  /* Empty states */
+  .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 40px 24px; text-align: center; }
+  .empty strong { font-family: var(--f-head); font-size: 18px; font-weight: 600; }
+  .empty p { color: var(--tx-2); font-size: 14px; max-width: 28em; }
+  .empty-art { width: 120px; height: 120px; overflow: visible; }
+  .empty-art .ring { fill: none; stroke: rgba(148,163,184,.16); stroke-width: 1; }
+  .empty-art .ring2 { fill: none; stroke: rgba(148,163,184,.1); stroke-width: 1; stroke-dasharray: 3 5; }
+  .empty-art .env { fill: none; stroke: var(--acc); stroke-width: 1.6; stroke-linejoin: round; filter: drop-shadow(0 0 calc(var(--g) * 6px) var(--acc)); }
+  .empty-art .orb { transform-box: view-box; transform-origin: 60px 60px; animation: spin 9s linear infinite; }
+  .empty-art .dot { fill: var(--acc); filter: drop-shadow(0 0 calc(var(--g) * 6px) var(--acc)); }
+
+  /* Reading pane */
+  .pane-tools { flex-wrap: wrap; }
+  .pane-tools .sep { width: 1px; height: 20px; background: var(--line-2); margin: 0 6px; }
+  .p-subject { font-size: 25px; line-height: 1.2; letter-spacing: -.02em; }
+  .p-from { display: flex; align-items: center; gap: 14px; }
+  .avatar { width: 40px; height: 40px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--s3); color: var(--tx-2); font-family: var(--f-head); font-weight: 600; }
+  .sec-banner { border: 1px solid var(--warn-line); background: var(--warn-bg); border-radius: var(--r-l); overflow: hidden; }
+  .sec-head { display: flex; align-items: flex-start; gap: 14px; padding: 18px 20px 14px; }
+  .sec-icon { width: 40px; height: 40px; flex: none; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: rgba(255,181,71,.14); color: var(--warn); }
+  .sec-head h2 { font-size: 17px; color: #ffd9a0; }
+  .findings { list-style: none; margin: 0; padding: 0 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 10px; }
+  .finding { display: flex; gap: 12px; padding: 14px; border-radius: var(--r-m); background: rgba(7,9,13,.55); border: 1px solid rgba(255,181,71,.16); }
+  .finding .ico { color: var(--warn); margin-top: 2px; }
+  .finding.risk .ico { color: var(--risk); }
+  .finding strong { display: block; font-weight: 600; font-size: 14px; }
+  .finding p { font-size: 13.5px; color: var(--tx-2); margin-top: 2px; }
+  .finding code, .xray { font-family: var(--f-mono); }
+  .finding code { font-size: 12.5px; color: var(--tx); overflow-wrap: anywhere; }
+  .sec-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px 20px; }
+  .reveal { border-top: 1px solid rgba(255,181,71,.18); }
+  .reveal summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 20px; font-weight: 500; }
+  .reveal summary::-webkit-details-marker { display: none; }
+  .reveal summary:hover { background: rgba(255,181,71,.05); }
+  .reveal[open] summary .chev { transform: rotate(180deg); }
+  .reveal-body { padding: 4px 20px 20px; display: flex; flex-direction: column; gap: 10px; }
+  .xray { font-size: 13px; line-height: 1.7; background: var(--bg); border: 1px solid var(--line-2); border-radius: var(--r-m); padding: 14px 16px; color: var(--tx-2); }
+  .xray .tag { color: var(--warn-tx); }
+  .trusted-note { display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--tx-2); padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--r-m); }
+  .imgbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: var(--r-m); background: var(--s2); border: 1px solid var(--line); font-size: 13.5px; color: var(--tx-2); }
+  .imgbar .btn { margin-left: auto; min-height: 36px; }
+  .ext-img { height: 150px; border-radius: var(--r-m); border: 1px dashed var(--line-2); display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--tx-3); font-size: 13px; font-family: var(--f-mono); }
+  .ext-img.loaded { border-style: solid; color: #e6ebf2; align-items: flex-end; justify-content: flex-start; padding: 12px 14px; text-shadow: 0 1px 2px rgba(0,0,0,.6);
+    background: radial-gradient(circle at 75% 30%, rgba(255,200,120,.55), transparent 40%), linear-gradient(160deg, #2c4a5e, #16242f 60%, #0d151c); }
+  .ext-img.loaded.v2 { background: radial-gradient(circle at 25% 70%, rgba(143,168,255,.5), transparent 45%), linear-gradient(200deg, #3a2c4f, #1a1726 60%, #0e0d15); }
+  .mail-body { max-width: 680px; font-size: 15px; line-height: 1.7; color: #d5dbe4; display: flex; flex-direction: column; gap: 14px; }
+  .blocked-link { color: var(--tx-2); text-decoration: line-through; text-decoration-color: var(--warn); }
+  .atts { display: flex; flex-wrap: wrap; gap: 10px; }
+  .att { display: inline-flex; align-items: center; gap: 12px; padding: 8px 8px 8px 14px; border-radius: var(--r-m); border: 1px solid var(--line-2); background: var(--s2); }
+  .att .ico { color: var(--tx-2); }
+  .att.risky { border-color: rgba(255,122,107,.45); background: rgba(255,122,107,.06); }
+  .att.risky .ico { color: var(--risk); }
+  .att-name { display: flex; flex-direction: column; line-height: 1.35; }
+  .att-name span:first-child { font-family: var(--f-mono); font-size: 13px; }
+  .att-name span:last-child { font-size: 12px; color: var(--tx-3); }
+  .att.risky .att-name span:last-child { color: var(--risk); }
+  .icon-btn:disabled { opacity: .4; cursor: not-allowed; }
+
+  /* Sync overlay */
+  .sync-ov { position: absolute; inset: 0; z-index: 15; display: flex; align-items: center; justify-content: center; opacity: 0; transition: opacity .45s ease;
+    background: radial-gradient(ellipse 60% 65% at 50% 46%, rgba(7,9,13,.96) 35%, rgba(7,9,13,.82)); backdrop-filter: blur(3px); }
+  .sync-ov.is-on { opacity: 1; }
+  .sync-ov .grid-bg { position: absolute; inset: 0; }
+  .sync-card { position: relative; display: flex; flex-direction: column; align-items: center; gap: 26px; width: 540px; max-width: calc(100% - 48px); }
+  .sync-card h2 { font-size: 26px; letter-spacing: -.02em; }
+  .sync-rows { width: 100%; display: flex; flex-direction: column; gap: 16px; padding: 20px 22px; border-radius: var(--r-l); background: rgba(11,15,21,.85); border: 1px solid var(--line); }
+  .sync-row { display: flex; flex-direction: column; gap: 8px; }
+  .sync-row .top { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+  .sync-row .state { margin-left: auto; font-family: var(--f-mono); font-size: 12.5px; color: var(--tx-2); }
+  .sync-row .bar > span { transition: width .12s linear; }
+
+  /* Assistant */
+  .assist { width: 380px; flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--s1); border-left: 1px solid var(--line); position: relative; }
+  .assist::before { content: ""; position: absolute; left: -1px; top: 0; bottom: 0; width: 1px; background: linear-gradient(transparent, var(--acc), transparent); opacity: calc(var(--g) * .8); }
+  .assist-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .assist-head h2 { font-size: 16px; }
+  .assist-feed { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  .me { align-self: flex-end; max-width: 85%; background: var(--s3); border-radius: 12px 12px 4px 12px; padding: 9px 13px; font-size: 14px; }
+  .ai { display: flex; flex-direction: column; gap: 10px; font-size: 14px; color: #d5dbe4; }
+  .ai-label { display: inline-flex; align-items: center; gap: 6px; font-family: var(--f-mono); font-size: 11.5px; letter-spacing: .06em; color: var(--tx-3); }
+  .ai-label .ico { color: var(--acc); }
+  .sum-group { display: flex; flex-direction: column; gap: 6px; }
+  .sum-group h3 { font-family: var(--f-sans); font-size: 12.5px; font-weight: 600; color: var(--tx-2); }
+  .sum-item { display: block; width: 100%; padding: 9px 12px; border-radius: 8px; background: var(--s2); border: 1px solid var(--line); color: var(--tx); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; }
+  .sum-item:hover { border-color: var(--line-2); }
+  .sum-item.warn { border-color: var(--warn-line); }
+  .sum-item small { display: block; color: var(--tx-3); font-size: 12px; }
+  .confirm { border: 1px solid var(--warn-line); background: var(--warn-bg); border-radius: var(--r-l); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .confirm dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 5px 12px; font-size: 13px; }
+  .confirm dt { color: var(--tx-3); }
+  .confirm dd { margin: 0; overflow-wrap: anywhere; }
+  .confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .chips-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 8px; }
+  .composer { padding: 10px 14px 14px; border-top: 1px solid var(--line); }
+  .composer .box { display: flex; align-items: center; gap: 8px; padding: 5px 5px 5px 12px; border-radius: 12px; background: var(--s2); border: 1px solid var(--line-2); }
+  .composer .box:focus-within { border-color: var(--acc); }
+  .composer input { flex: 1; min-width: 0; height: 36px; background: transparent; border: 0; color: var(--tx); font: inherit; font-size: 14px; }
+  .composer input:focus { outline: none; }
+  .composer input::placeholder { color: var(--tx-3); }
+
+  /* Settings */
+  .settings { flex: 1; overflow-y: auto; padding: 28px 40px 48px; }
+  .set-wrap { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+  .set-sec { background: var(--s1); border: 1px solid var(--line); border-radius: var(--r-l); padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; }
+  .set-sec h2 { font-size: 18px; }
+  .set-sec fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
+  .set-sec legend { padding: 0; margin-bottom: 8px; font-weight: 600; font-size: 14px; }
+  .acct-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: var(--r-m); background: var(--s2); border: 1px solid var(--line); font-size: 14px; }
+  .opts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .opt { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--r-m); border: 1px solid var(--line-2); cursor: pointer; font-size: 14px; }
+  .opt input { accent-color: var(--acc); margin: 3px 0 0; }
+  .opt small { display: block; color: var(--tx-3); font-size: 12.5px; }
+  .opt:has(input:checked) { border-color: color-mix(in oklab, var(--acc) 60%, transparent); background: var(--s3); }
+  .swatches { display: flex; gap: 12px; flex-wrap: wrap; }
+  .sw { display: inline-flex; flex-direction: column; align-items: center; gap: 6px; font-size: 12.5px; color: var(--tx-2); cursor: pointer; }
+  .sw .dotc { width: 34px; height: 34px; border-radius: 50%; border: 2px solid transparent; box-shadow: inset 0 0 0 3px var(--s1); }
+  .sw input:checked + .dotc { border-color: var(--tx); }
+  .sw input:focus-visible + .dotc { outline: 2px solid var(--acc); outline-offset: 3px; }
+  .vault-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+
+  /* Compose */
+  .compose { position: absolute; right: 24px; bottom: 16px; z-index: 20; width: 580px; height: 560px; display: flex; flex-direction: column; background: var(--s1); border: 1px solid var(--line-2); border-radius: 12px;
+    box-shadow: 0 30px 80px rgba(0,0,0,.65), 0 0 calc(var(--g) * 30px) color-mix(in oklab, var(--acc) 12%, transparent); }
+  .compose[hidden] { display: none; }
+  .c-head { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--line); }
+  .c-head h2 { font-size: 15px; margin-right: auto; }
+  .cf { display: flex; align-items: center; gap: 10px; padding: 0 16px; min-height: 44px; border-bottom: 1px solid var(--line); }
+  .cf label { width: 60px; flex: none; font-size: 13px; color: var(--tx-3); }
+  .cf input, .cf select { flex: 1; min-width: 0; height: 40px; background: transparent; border: 0; color: var(--tx); font: inherit; font-size: 14px; }
+  .cf select { cursor: pointer; }
+  .cf select option { background: var(--s1); }
+  .cf input:focus, .cf select:focus, .c-body:focus { outline: none; }
+  .cf:focus-within { box-shadow: inset 2px 0 0 var(--acc); }
+  .c-body { flex: 1; resize: none; padding: 14px 16px; background: transparent; border: 0; color: var(--tx); font: inherit; font-size: 14.5px; line-height: 1.6; }
+  .c-foot { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
+  .c-err { color: var(--risk); font-size: 13px; }
+  .c-warn { display: flex; gap: 8px; align-items: center; padding: 8px 16px; font-size: 13px; color: #e9dcc6; background: var(--warn-bg); border-bottom: 1px solid var(--warn-line); }
+  .c-warn .ico { color: var(--warn); }
+
+  /* Lock */
+  .lock { position: absolute; inset: 48px 0 0 0; z-index: 25; display: flex; align-items: center; justify-content: center; background: rgba(7,9,13,.97); }
+  .lock[hidden] { display: none; }
+  .lock form { width: 380px; display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center; }
+  .lock .input { display: flex; width: 100%; height: 48px; padding: 0 14px; border-radius: 10px; background: var(--s1); border: 1px solid var(--line-2); }
+  .lock .input:focus-within { border-color: var(--acc); }
+  .lock input { flex: 1; background: transparent; border: 0; color: var(--tx); font: inherit; }
+  .lock input:focus { outline: none; }
+
+  /* Toasts */
+  .toasts { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 30; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+  .toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 16px; border-radius: 10px; background: #1a212d; border: 1px solid var(--line-2); box-shadow: 0 16px 40px rgba(0,0,0,.5); font-size: 14px; animation: toast-in .2s ease-out; white-space: nowrap; }
+  .toast .btn { min-height: 34px; padding: 0 12px; }
+  .toast .undo { color: var(--acc); font-weight: 600; }
+  @keyframes toast-in { from { transform: translateY(8px); opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="proto-stage">
+  <div class="proto-cap"><span>Tabellarius · interactive prototype (in-memory data, nothing is sent)</span><a href="index.html">All screens</a></div>
+  <div id="fit">
+  <div class="window" id="win" data-density="comfortable" aria-label="Tabellarius">
+    <header class="titlebar">
+      <span class="brand">
+        <svg width="22" height="22" viewBox="0 0 32 32" fill="none" stroke-width="1.8" aria-hidden="true"><ellipse cx="16" cy="16" rx="14" ry="6" transform="rotate(-25 16 16)" stroke="var(--acc)" opacity=".75"/><rect x="9" y="11" width="14" height="10" rx="1.5" stroke="currentColor"/><path d="m9 12.5 7 5 7-5" stroke="currentColor"/><circle cx="28.7" cy="10.1" r="2" fill="var(--acc)"/></svg>
+        Tabellarius
+      </span>
+      <label class="search">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <span class="sr-only">Search mail</span>
+        <input id="q" type="search" placeholder="Search this folder" autocomplete="off">
+      </label>
+      <div class="tb-group">
+        <span class="sync-pill" id="sync-status" role="status">Not synced yet</span>
+        <button class="icon-btn" id="btn-sync" type="button" aria-label="Sync now"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12A8 8 0 0 1 18.3 7.1"/><path d="M18 3v4h-4M6 21v-4h4"/></svg></button>
+        <label class="sr-only" for="acct-switch">Account</label>
+        <select class="acct-select" id="acct-switch"></select>
+        <button class="icon-btn" id="btn-assist" type="button" aria-pressed="false" aria-label="Assistant"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7z"/></svg></button>
+        <button class="icon-btn" id="btn-settings" type="button" aria-pressed="false" aria-label="Settings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg></button>
+      </div>
+      <div class="winctl">
+        <button type="button" data-winctl aria-label="Minimize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg></button>
+        <button type="button" data-winctl aria-label="Maximize"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+        <button class="close" type="button" data-winctl aria-label="Close"><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+    </header>
+
+    <div class="app-body">
+      <nav class="rail" id="rail" aria-label="Mailboxes"></nav>
+      <div class="main" id="main">
+        <section class="list" id="list" aria-label="Messages"></section>
+        <article class="pane" id="pane" aria-label="Reading pane"></article>
+        <section class="settings" id="settings" aria-label="Settings" hidden></section>
+
+        <div class="sync-ov" id="sync" hidden>
+          <div class="grid-bg fade-center" aria-hidden="true"></div>
+          <div class="sync-card" role="status" aria-live="polite">
+            <div class="orbit" style="--size: 240px" aria-hidden="true">
+              <span class="orbit-pulse"></span><span class="orbit-pulse d2"></span>
+              <span class="orbit-track"></span>
+              <span class="orbit-arcwrap"><span class="orbit-arc"></span></span>
+              <span class="orbit-lane"><span class="orbit-letter"><svg viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="2"/><path d="m1.5 2 10.5 8 10.5-8"/></svg></span></span>
+              <span class="orbit-core"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
+            </div>
+            <div style="display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center">
+              <h2>Bringing in your mail</h2>
+              <p class="muted" style="font-size: 14px">Every message is checked as it lands.</p>
+            </div>
+            <div class="sync-rows" id="sync-rows"></div>
+          </div>
+        </div>
+      </div>
+      <aside class="assist" id="assist" aria-label="Assistant" hidden></aside>
+    </div>
+
+    <section class="compose" id="compose" role="dialog" aria-labelledby="c-title" hidden>
+      <div class="c-head">
+        <h2 id="c-title">New message</h2>
+        <button class="icon-btn" type="button" id="c-close" aria-label="Close and save draft"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="c-warn" id="c-warn" hidden><svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4M12 17h.01"/></svg><span>You're replying to a sender flagged as suspicious.</span></div>
+      <div class="cf"><label for="c-from">From</label><select id="c-from"></select></div>
+      <div class="cf"><label for="c-to">To</label><input id="c-to" type="text" autocomplete="off" aria-describedby="c-err"></div>
+      <div class="cf"><label for="c-cc">Cc</label><input id="c-cc" type="text" autocomplete="off"></div>
+      <div class="cf"><label for="c-subj">Subject</label><input id="c-subj" type="text" autocomplete="off"></div>
+      <label class="sr-only" for="c-body">Message</label>
+      <textarea class="c-body" id="c-body" placeholder="Write your message…"></textarea>
+      <div class="c-foot">
+        <button class="btn btn-primary" type="button" id="c-send"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/></svg>Send</button>
+        <span class="c-err" id="c-err" hidden>Add at least one recipient.</span>
+        <button class="btn btn-quiet" type="button" id="c-discard" style="margin-left: auto"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>Discard</button>
+      </div>
+    </section>
+
+    <div class="lock" id="lock" hidden>
+      <form id="lock-form">
+        <div class="orbit" style="--size: 150px" aria-hidden="true">
+          <span class="orbit-track"></span>
+          <span class="orbit-arcwrap"><span class="orbit-arc"></span></span>
+          <span class="orbit-core"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
+        </div>
+        <h2 style="font-size: 24px">Vault locked</h2>
+        <p class="muted" style="font-size: 14px">Enter your passphrase to read and sync mail. Any text works in this prototype.</p>
+        <label class="sr-only" for="lock-pass">Vault passphrase</label>
+        <div class="input"><input id="lock-pass" type="password" placeholder="Vault passphrase" autocomplete="current-password" aria-describedby="lock-err"></div>
+        <span class="c-err" id="lock-err" hidden>Enter your passphrase.</span>
+        <button class="btn btn-primary btn-lg" type="submit" style="width: 100%">Unlock</button>
+      </form>
+    </div>
+
+    <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- helpers ---------- */
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function strip(html) { return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(); }
+  function glyphs(html) {
+    return html.replace(/[Ѐ-ӿ]/g, function (c) {
+      var code = c.charCodeAt(0).toString(16).toUpperCase();
+      while (code.length < 4) code = '0' + code;
+      return '<span class="homoglyph" title="Cyrillic letter, U+' + code + '">' + c + '</span>';
+    });
+  }
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  var ICONS = {
+    inbox: '<path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5 5h14l2 8v6H3v-6z"/>',
+    sent: '<path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/>',
+    drafts: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+    archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11h14V8M10 12h4"/>',
+    spam: '<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/><path d="M12 8v5M12 16h.01"/>',
+    trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+    flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+    clip: '<path d="m21 12-8.5 8.5a5 5 0 0 1-7-7L14 5a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 8"/>',
+    reply: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v4"/>',
+    replyAll: '<path d="M7 14 2 9l5-5"/><path d="M12 14 7 9l5-5"/><path d="M7 9h7a6 6 0 0 1 6 6v4"/>',
+    forward: '<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0-6 6v4"/>',
+    mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+    check: '<path d="m5 12 5 5 9-10"/>',
+    x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    spark: '<path d="M12 3c.6 4.6 2.4 6.4 7 7-4.6.6-6.4 2.4-7 7-.6-4.6-2.4-6.4-7-7 4.6-.6 6.4-2.4 7-7z"/>',
+    pen: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+    lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    unlock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0"/>',
+    chev: '<path d="m6 9 6 6 6-6"/>',
+    eye: '<circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/>',
+    eyeOff: '<path d="M3 3l18 18M10.6 6.1A9.8 9.8 0 0 1 12 6c5 0 9 6 9 6a17 17 0 0 1-2.6 3.2M6.6 6.6C4.3 8.1 3 12 3 12s4 6 9 6c1.6 0 3-.4 4.3-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+    at: '<circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/>',
+    link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+    file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+    fileWarn: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v4M12 18h.01"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+    download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    back: '<path d="M15 6l-6 6 6 6"/>',
+    restore: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    shieldOk: '<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3z"/><path d="m9 12 2 2 4-4"/>'
+  };
+  function ico(name, cls, style) { return '<svg class="ico ' + (cls || '') + '" viewBox="0 0 24 24" aria-hidden="true"' + (style ? ' style="' + style + '"' : '') + '>' + ICONS[name] + '</svg>'; }
+
+  /* ---------- data ---------- */
+  var ACCOUNTS = [
+    { id: 'work', label: 'Work', email: 'you@example.com', kind: 'Microsoft 365', color: '#8fa8ff' },
+    { id: 'personal', label: 'Personal', email: 'you@example.org', kind: 'Gmail', color: '#c79bff' },
+    { id: 'other', label: 'Club', email: 'you@example.net', kind: 'IMAP', color: '#7fd48a' }
+  ];
+  var FOLDERS = [
+    { id: 'inbox', label: 'Inbox' }, { id: 'sent', label: 'Sent' }, { id: 'drafts', label: 'Drafts' },
+    { id: 'archive', label: 'Archive' }, { id: 'spam', label: 'Spam' }, { id: 'trash', label: 'Trash' }
+  ];
+  function acctById(id) { for (var i = 0; i < ACCOUNTS.length; i++) if (ACCOUNTS[i].id === id) return ACCOUNTS[i]; return null; }
+  function folderLabel(id) { for (var i = 0; i < FOLDERS.length; i++) if (FOLDERS[i].id === id) return FOLDERS[i].label; return id; }
+
+  var NOW = new Date();
+  var SOD = new Date(NOW); SOD.setHours(0, 0, 0, 0);
+  function ago(min) { return new Date(NOW.getTime() - min * 60000); }
+  function day(d, h, m) { var x = new Date(SOD); x.setDate(x.getDate() - d); x.setHours(h, m, 0, 0); return x; }
+  function groupOf(d) { if (d >= SOD) return 'Today'; var y = new Date(SOD); y.setDate(y.getDate() - 1); return d >= y ? 'Yesterday' : 'Earlier'; }
+  function hm(d) { return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+  function fmtTime(d) { return groupOf(d) === 'Earlier' ? d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) : hm(d); }
+
+  var seq = 0;
+  function mk(o) {
+    var m = {
+      id: 'm' + (++seq), folder: 'inbox', unread: false, flagged: false, attachments: [], images: null,
+      security: null, verified: false, needsReply: false, pending: false, cc: '', body: []
+    };
+    for (var k in o) m[k] = o[k];
+    if (!m.to) m.to = acctById(m.acct).email;
+    return m;
+  }
+
+  var SUSPICIOUS = {
+    level: 'suspicious', title: 'This message looks like phishing',
+    sub: 'Nothing has been opened. Links and the attachment stay blocked until you decide.',
+    findings: [
+      { icon: 'at', title: 'Look-alike domain', text: '<code>exаmple-bank.com</code> uses a Cyrillic “а” (U+0430) in place of a Latin “a”. It is not example-bank.com.' },
+      { icon: 'link', title: 'Link goes somewhere else', text: 'Shows <code>example-bank.com/account</code> — really opens <code style="color: var(--warn-tx)">example-bank.com.verify-login.example</code>' },
+      { icon: 'eyeOff', title: 'Hidden text', text: '212 words set to a 0 px font, plus 3 zero-width characters — typically used to slip past spam filters.' },
+      { icon: 'fileWarn', title: 'Risky attachment', risk: true, text: '<code>invoice.pdf<span style="color: var(--risk)">.exe</span></code> is a Windows program disguised as a PDF. Download is disabled.' }
+    ],
+    hidden: [
+      '<span class="tag">[hidden · font-size 0 · 212 words]</span> Thank you for being a valued customer. Our team reviews accounts regularly to keep them safe and up to date with current regulations…',
+      'Confirm your<span class="invis">ZWSP</span>account at<span class="invis">ZWSP</span>once to<span class="invis">ZWNJ</span>restore access.'
+    ]
+  };
+
+  var messages = [
+    mk({ acct: 'personal', date: ago(38), unread: true, from: { name: 'Example Bank Security', email: 'security@exаmple-bank.com' },
+      subject: 'Action required: your account is limited', security: SUSPICIOUS,
+      body: ['Dear customer,', 'We detected unusual sign-in activity on your account. To keep your account safe, access has been limited until you confirm your details.',
+        '<span class="blocked-link">Confirm my account</span> <span class="badge badge-warn">LINK BLOCKED</span>', 'Please review the attached invoice for the pending charge.'],
+      attachments: [{ name: 'invoice.pdf.exe', size: '412 KB', risky: 'Blocked · Windows program disguised as a PDF' }] }),
+    mk({ acct: 'work', date: ago(65), unread: true, verified: true, needsReply: true, from: { name: 'Finance Team', email: 'finance@example.com' },
+      subject: 'Q1 budget review — final numbers',
+      body: ['Hi,', 'Attached is the revised budget sheet. The changes are on the third tab: travel moved to Q2 and the tooling line now includes the new licences.', 'Could you confirm by Friday so we can close the quarter?', 'Thanks,<br>Finance Team'],
+      attachments: [{ name: 'budget-q1.xlsx', size: '48 KB' }] }),
+    mk({ acct: 'work', date: ago(110), unread: true, needsReply: true, from: { name: 'Design Lead', email: 'design.lead@example.com' },
+      subject: 'Review on Thursday?', body: ['Hey,', 'Could we move the design review to Thursday morning? I would like to show the new onboarding flow before we hand it over.', 'Let me know what works for you.'] }),
+    mk({ acct: 'work', date: ago(190), verified: true, from: { name: 'Build Server', email: 'builds@ci.example.com' },
+      subject: 'Nightly build passed', body: ['All pipelines completed successfully.', 'Duration: 14 min · Tests: all passing · Artifacts are available for download from the build page.'] }),
+    mk({ acct: 'personal', date: ago(240), unread: true, from: { name: 'Weekend Market', email: 'news@market.example.org' },
+      subject: 'This week: new stalls and later opening hours', images: [{ label: 'images.market.example.org/stalls.jpg' }],
+      body: ['Hello neighbours,', 'From this Saturday the market opens an hour later and stays until 3 pm. Three new stalls join us: fresh pasta, a bike repair corner and a used-books table.', 'See you there!'] }),
+    mk({ acct: 'other', date: day(1, 18, 20), flagged: true, from: { name: 'Rowing Club Committee', email: 'committee@club.example.net' },
+      subject: 'Regatta schedule', body: ['Hi all,', 'Boats leave the dock at 7:00 sharp. Please confirm your seat by Wednesday so we can finalise the crews.', 'The full schedule is attached.'],
+      attachments: [{ name: 'regatta-schedule.pdf', size: '220 KB' }] }),
+    mk({ acct: 'personal', date: day(1, 16, 2), unread: true, from: { name: 'Parcel Notice', email: 'notice@parcel-delivery.example.net' },
+      subject: 'Your parcel is waiting for delivery', images: [{ label: 'cdn.parcel-delivery.example.net/banner.png', v2: true }],
+      security: { level: 'caution', title: 'Check this link before you click', sub: 'One finding. The link is blocked until you decide.',
+        findings: [{ icon: 'link', title: 'Link goes somewhere else', text: 'Shows <code>example-post.org/track</code> — really opens <code style="color: var(--warn-tx)">track-parcel.example.net/r?id=8812</code>' }], hidden: [] },
+      body: ['Your parcel could not be delivered because nobody was home.', '<span class="blocked-link">Schedule a new delivery</span> <span class="badge badge-warn">LINK BLOCKED</span>'] }),
+    mk({ acct: 'work', date: day(1, 11, 40), from: { name: 'Legal Office', email: 'legal@example.com' },
+      subject: 'Contract draft v4', body: ['Hello,', 'Here is version 4 of the contract with tracked changes in sections 3 and 7.', 'Comments welcome before Monday.'],
+      attachments: [{ name: 'contract-v4.docx', size: '96 KB' }] }),
+    mk({ acct: 'work', date: day(1, 9, 12), from: { name: 'IT Helpdesk', email: 'helpdesk@example.com' },
+      subject: 'Laptop refresh: pick a time slot', body: ['Your laptop is due for replacement.', 'Please pick a 30-minute slot next week for the hand-over. Bring your charger and any adapters.'] }),
+    mk({ acct: 'personal', date: day(3, 10, 5), from: { name: 'Policy Desk', email: 'documents@insurance.example.org' },
+      subject: 'Your policy documents', verified: true, body: ['Your renewed home policy documents are attached.', 'No action is needed unless something has changed.'],
+      attachments: [{ name: 'policy-2026.pdf', size: '1.2 MB' }] }),
+    mk({ acct: 'other', date: day(4, 20, 15), from: { name: 'Club Treasurer', email: 'treasurer@club.example.net' },
+      subject: 'Membership fees for next season', body: ['Hi everyone,', 'Fees for next season stay the same. Payment details are in the members area as usual.'] }),
+    mk({ acct: 'work', date: day(5, 15, 30), flagged: true, from: { name: 'Team Lead', email: 'team.lead@example.com' },
+      subject: 'Offsite agenda draft', body: ['Draft agenda for the offsite is below. Day one is planning, day two is hands-on.', 'Add anything you think is missing.'] }),
+    mk({ acct: 'personal', date: day(6, 12, 0), from: { name: 'Photo Archive', email: 'albums@photos.example.org' },
+      subject: 'Your album is ready to share', images: [{ label: 'thumbs.photos.example.org/album-cover.jpg', v2: true }],
+      body: ['Your album “Autumn walk” finished uploading.', 'You can share it with a link from the album page.'] }),
+    mk({ acct: 'work', folder: 'sent', date: day(1, 10, 2), from: { name: 'You', email: 'you@example.com' }, to: 'finance@example.com',
+      subject: 'Re: Q1 forecast', body: ['Thanks — numbers look right to me. I will send the final sign-off once the budget review is done.'] }),
+    mk({ acct: 'work', folder: 'drafts', date: day(2, 17, 45), from: { name: 'You', email: 'you@example.com' }, to: 'design.lead@example.com',
+      subject: 'Notes for Thursday review', raw: 'Points to cover:\n- onboarding copy\n- empty states', body: ['Points to cover:<br>- onboarding copy<br>- empty states'] }),
+    mk({ acct: 'personal', folder: 'spam', date: day(2, 3, 12), unread: true, from: { name: 'Rewards Center', email: 'prize@rewards-center.example.net' },
+      subject: 'Congratulations, you have been selected', security: { level: 'suspicious', title: 'This message looks like a scam', sub: 'Moved to Spam automatically.',
+        findings: [{ icon: 'link', title: 'Link goes somewhere else', text: 'Shows <code>rewards.example.org</code> — really opens <code style="color: var(--warn-tx)">claim-now.example.net</code>' },
+          { icon: 'eyeOff', title: 'Hidden text', text: '86 words of white-on-white text.' }],
+        hidden: ['<span class="tag">[hidden · white on white · 86 words]</span> Lorem promotional filler designed to look like a normal newsletter…'] },
+      body: ['You have been selected for an exclusive voucher.', '<span class="blocked-link">Claim my voucher</span> <span class="badge badge-warn">LINK BLOCKED</span>'] }),
+    mk({ acct: 'work', folder: 'archive', date: day(20, 9, 0), from: { name: 'People Team', email: 'people@example.com' },
+      subject: 'Welcome to the team', body: ['Welcome aboard! Your first-week schedule is in the shared calendar.'] }),
+    /* Arrive with the first sync */
+    mk({ acct: 'work', pending: true, date: ago(4), unread: true, needsReply: true, from: { name: 'Design Lead', email: 'design.lead@example.com' },
+      subject: 'Slides for Thursday', body: ['Attached the slides for Thursday. Have a look at pages 4–7, that is where I need your call.'],
+      attachments: [{ name: 'review-slides.pdf', size: '3.4 MB' }] }),
+    mk({ acct: 'other', pending: true, date: ago(12), unread: true, from: { name: 'Rowing Club Committee', email: 'committee@club.example.net' },
+      subject: 'Crew list is up', body: ['The crews for Saturday are posted. Check your boat and seat number.'] })
+  ];
+  var POOL = [
+    { acct: 'work', from: { name: 'Build Server', email: 'builds@ci.example.com' }, subject: 'Release candidate ready', verified: true, body: ['The release candidate passed all checks and is ready for review.'] },
+    { acct: 'personal', from: { name: 'Library Desk', email: 'loans@library.example.org' }, subject: 'Your reserved book is available', body: ['The book you reserved is ready for pick-up at the front desk for the next 7 days.'] }
+  ];
+  var BANK_ID = messages[0].id;
+  function byId(id) { for (var i = 0; i < messages.length; i++) if (messages[i].id === id) return messages[i]; return null; }
+
+  /* ---------- state ---------- */
+  var state = {
+    acct: 'all', folder: 'inbox', sel: null, checked: {}, q: '',
+    assistant: false, settings: false, syncing: false, vault: 'unlocked', level: 'balanced',
+    images: {}, reveal: null, expanded: { work: true, personal: true, other: false },
+    draftId: null, replyFlagged: false, feed: null
+  };
+  var win = $('#win');
+
+  function visible() {
+    var q = state.q.trim().toLowerCase();
+    return messages.filter(function (m) {
+      if (m.pending || m.folder !== state.folder) return false;
+      if (state.acct !== 'all' && m.acct !== state.acct) return false;
+      if (q && (m.subject + ' ' + m.from.name + ' ' + m.from.email + ' ' + m.to + ' ' + strip(m.body.join(' '))).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    }).sort(function (a, b) { return b.date - a.date; });
+  }
+  function countFor(acct, folder) {
+    return messages.filter(function (m) {
+      return !m.pending && m.folder === folder && (acct === 'all' || m.acct === acct) && (folder === 'drafts' || m.unread);
+    }).length;
+  }
+
+  /* ---------- rail ---------- */
+  function navItem(acct, folder, label, icon, extra) {
+    var active = state.acct === acct && state.folder === folder && !state.settings;
+    var n = countFor(acct, folder);
+    return '<button class="rail-item' + (active ? ' is-active' : '') + '" type="button" data-nav-acct="' + acct + '" data-nav-folder="' + folder + '"' + (active ? ' aria-current="page"' : '') + '>' +
+      ico(icon) + '<span>' + esc(label) + '</span>' + (n ? '<span class="count"' + (folder === 'spam' ? ' style="color: var(--warn-tx)"' : '') + '>' + n + '<span class="sr-only">' + (folder === 'drafts' ? ' drafts' : ' unread') + '</span></span>' : '') + (extra || '') + '</button>';
+  }
+  function renderRail() {
+    var h = '<button class="btn btn-primary" type="button" data-act="compose" style="justify-content: flex-start; margin: 2px 0 10px">' + ico('pen') + 'New message</button>';
+    h += navItem('all', 'inbox', 'Unified inbox', 'inbox');
+    h += '<div class="rail-label">Accounts</div>';
+    ACCOUNTS.forEach(function (a) {
+      var open = state.expanded[a.id];
+      h += '<button class="acct-head" type="button" data-toggle-acct="' + a.id + '" aria-expanded="' + open + '" aria-controls="sub-' + a.id + '">' +
+        '<span class="acct-dot" style="background: ' + a.color + '" aria-hidden="true"></span><span>' + esc(a.label) + '<small>' + esc(a.email) + '</small></span>' + ico('chev', 'ico-sm') + '</button>';
+      h += '<div class="rail-sub" id="sub-' + a.id + '"' + (open ? '' : ' hidden') + '>';
+      FOLDERS.forEach(function (f) { h += navItem(a.id, f.id, f.label, f.id); });
+      h += '</div>';
+    });
+    h += '<div class="rail-foot">' +
+      '<button class="rail-item" type="button" data-act="lock">' + ico(state.vault === 'locked' ? 'lock' : 'unlock', '', 'color: var(--acc)') + (state.vault === 'locked' ? 'Vault locked' : 'Vault unlocked · Lock') + '</button>' +
+      '</div>';
+    $('#rail').innerHTML = h;
+  }
+
+  /* ---------- list ---------- */
+  var EMPTY_ART = '<svg class="empty-art" viewBox="0 0 120 120" aria-hidden="true"><circle class="ring" cx="60" cy="60" r="40"/><circle class="ring2" cx="60" cy="60" r="54"/>' +
+    '<rect class="env" x="42" y="48" width="36" height="25" rx="3"/><path class="env" d="m43 50 17 12 17-12"/><g class="orb"><circle class="dot" cx="114" cy="60" r="3.5"/></g></svg>';
+  function emptyFor() {
+    if (state.q.trim()) return ['No matches', 'Nothing in this folder matches “' + esc(state.q.trim()) + '”.'];
+    return {
+      trash: ['Trash is empty', 'Deleted mail waits here before it is gone for good.'],
+      spam: ['No spam', 'Mail the security checks catch will wait here, links and attachments blocked.'],
+      drafts: ['No drafts', 'Unsent messages are saved here automatically.'],
+      sent: ['Nothing sent yet', 'Messages you send from this account show up here.'],
+      archive: ['Archive is empty', 'Archive keeps mail out of your way without deleting it.']
+    }[state.folder] || ['All caught up', 'Nothing new here. The courier will knock when something arrives.'];
+  }
+  function listTitle() {
+    if (state.acct === 'all') return state.folder === 'inbox' ? 'Unified inbox' : 'All accounts · ' + folderLabel(state.folder);
+    return folderLabel(state.folder) + ' · ' + acctById(state.acct).label;
+  }
+  function renderList(focusSel) {
+    var el = $('#list');
+    var hadFocus = el.contains(document.activeElement);
+    var focusedCheck = document.activeElement && document.activeElement.getAttribute('data-check');
+    var vis = visible();
+    var ids = vis.map(function (m) { return m.id; });
+    var checkedIds = ids.filter(function (id) { return state.checked[id]; });
+    var allChecked = ids.length > 0 && checkedIds.length === ids.length;
+    var h = '';
+    if (checkedIds.length) {
+      h += '<div class="lhead bulk"><input class="chk" type="checkbox" data-checkall aria-label="Select all"' + (allChecked ? ' checked' : '') + '>' +
+        '<strong style="font-size: 14px">' + checkedIds.length + ' selected</strong><div class="bulk-actions" role="toolbar" aria-label="Bulk actions">' +
+        '<button class="icon-btn" type="button" data-bulk="read" aria-label="Mark as read">' + ico('check') + '</button>' +
+        '<button class="icon-btn" type="button" data-bulk="archive" aria-label="Archive">' + ico('archive') + '</button>' +
+        '<button class="icon-btn" type="button" data-bulk="delete" aria-label="Delete">' + ico('trash') + '</button>' +
+        '<button class="icon-btn" type="button" data-bulk="clear" aria-label="Clear selection">' + ico('x') + '</button></div></div>';
+    } else {
+      var unread = vis.filter(function (m) { return m.unread; }).length;
+      h += '<div class="lhead"><input class="chk" type="checkbox" data-checkall aria-label="Select all"' + (ids.length ? '' : ' disabled') + '>' +
+        '<div style="display: flex; flex-direction: column; min-width: 0"><h1>' + esc(listTitle()) + '</h1><span class="sub">' + vis.length + ' messages' + (unread ? ' · ' + unread + ' unread' : '') + '</span></div></div>';
+    }
+    if (!vis.length) {
+      var e = emptyFor();
+      h += '<div class="empty">' + EMPTY_ART + '<strong>' + e[0] + '</strong><p>' + e[1] + '</p></div>';
+    } else {
+      h += '<ul class="mlist" id="mlist" aria-label="Message list">';
+      var lastGroup = null;
+      var tabSet = ids.indexOf(state.sel) >= 0 ? state.sel : ids[0];
+      vis.forEach(function (m) {
+        var g = groupOf(m.date);
+        if (g !== lastGroup) { h += '<li class="grp" role="presentation">' + g + '</li>'; lastGroup = g; }
+        var a = acctById(m.acct);
+        var who = (m.folder === 'sent' || m.folder === 'drafts') ? 'To: ' + m.to : m.from.name;
+        var sec = m.security && !m.security.trusted;
+        var meta = '';
+        if (sec) meta += '<span class="badge badge-warn">' + (m.security.level === 'suspicious' ? 'SUSPICIOUS · ' + m.security.findings.length : 'CAUTION') + '</span>';
+        if (m.verified && !sec) meta += '<span class="badge badge-ok">VERIFIED</span>';
+        if (m.folder === 'drafts') meta += '<span class="badge">DRAFT</span>';
+        if (state.acct === 'all') meta += '<span class="acct-dot" style="background: ' + a.color + '" title="' + esc(a.label) + '"></span>';
+        h += '<li class="row' + (m.unread ? ' is-unread' : '') + (state.sel === m.id ? ' is-sel' : '') + (state.checked[m.id] ? ' is-checked' : '') + (sec ? ' is-flagged-sec' : '') + '">' +
+          '<input class="row-check" type="checkbox" data-check="' + m.id + '"' + (state.checked[m.id] ? ' checked' : '') + ' aria-label="Select: ' + esc(m.subject) + '" tabindex="-1">' +
+          '<button class="row-main" type="button" data-open="' + m.id + '" tabindex="' + (m.id === tabSet ? 0 : -1) + '"' + (state.sel === m.id ? ' aria-current="true"' : '') +
+          ' aria-label="' + esc((m.unread ? 'Unread. ' : '') + who + '. ' + m.subject + '. ' + fmtTime(m.date) + (sec ? '. Flagged by security' : '')) + '">' +
+          '<span class="r-from">' + (m.unread ? '<i class="udot" aria-hidden="true"></i>' : '') + '<span>' + esc(who) + '</span></span>' +
+          '<span class="r-time">' + (m.attachments.length ? ico('clip', 'ico-sm') : '') + (m.flagged ? ico('flag', 'ico-sm flag-on') : '') + fmtTime(m.date) + '</span>' +
+          '<span class="r-subj">' + esc(m.subject) + '</span>' +
+          '<span class="r-snip">' + esc(strip(m.body.join(' ')).slice(0, 140)) + '</span>' +
+          '<span class="r-meta">' + meta + '</span></button></li>';
+      });
+      h += '</ul>';
+    }
+    el.innerHTML = h;
+    var ca = $('[data-checkall]', el);
+    if (ca && checkedIds.length && !allChecked) ca.indeterminate = true;
+    if (focusedCheck && $('[data-check="' + focusedCheck + '"]', el)) $('[data-check="' + focusedCheck + '"]', el).focus();
+    else if (focusSel || hadFocus) {
+      var t = $('.row-main[tabindex="0"]', el) || $('[data-checkall]', el);
+      if (t) t.focus();
+    }
+  }
+
+  /* ---------- reading pane ---------- */
+  function imagesAllowed(m) { return !!state.images[m.id] || (state.level === 'relaxed' && m.verified && !m.security); }
+  function renderPane() {
+    var el = $('#pane');
+    var m = state.sel && byId(state.sel);
+    if (!m || m.pending || (state.acct !== 'all' && m.acct !== state.acct) || m.folder !== state.folder) {
+      el.innerHTML = '<div class="empty">' + EMPTY_ART + '<strong>Nothing selected</strong><p>Pick a message to read it. Use the arrow keys to move through the list.</p></div>';
+      return;
+    }
+    var a = acctById(m.acct);
+    var sec = m.security;
+    var t = '<div class="pane-tools" role="toolbar" aria-label="Message actions">';
+    if (m.folder === 'drafts') {
+      t += '<button class="btn btn-primary" type="button" data-act="editdraft" style="min-height: 36px">' + ico('pen') + 'Continue editing</button>';
+    } else {
+      t += '<button class="icon-btn" type="button" data-act="reply" aria-label="Reply">' + ico('reply') + '</button>' +
+        '<button class="icon-btn" type="button" data-act="replyall" aria-label="Reply all">' + ico('replyAll') + '</button>' +
+        '<button class="icon-btn" type="button" data-act="forward" aria-label="Forward">' + ico('forward') + '</button>';
+    }
+    t += '<span class="sep" aria-hidden="true"></span>';
+    if (m.folder === 'trash' || m.folder === 'archive') t += '<button class="icon-btn" type="button" data-act="restore" aria-label="Move to Inbox">' + ico('restore') + '</button>';
+    if (m.folder === 'spam') t += '<button class="btn btn-quiet" type="button" data-act="notspam" style="min-height: 36px">' + ico('inbox') + 'Not spam</button>';
+    if (m.folder !== 'archive') t += '<button class="icon-btn" type="button" data-act="archive" aria-label="Archive">' + ico('archive') + '</button>';
+    t += '<button class="icon-btn" type="button" data-act="delete" aria-label="' + (m.folder === 'trash' ? 'Delete permanently' : 'Delete') + '">' + ico('trash') + '</button>' +
+      '<button class="icon-btn" type="button" data-act="flag" aria-pressed="' + m.flagged + '" aria-label="Flag">' + ico('flag', m.flagged ? 'flag-on' : '') + '</button>' +
+      '<button class="icon-btn" type="button" data-act="unread" aria-label="Mark as unread">' + ico('mail') + '</button></div>';
+
+    var b = '<div class="pane-scroll">';
+    b += '<h2 class="p-subject">' + esc(m.subject) + '</h2>';
+    b += '<div class="p-from"><span class="avatar" aria-hidden="true">' + esc(m.from.name.charAt(0)) + '</span><div style="display: flex; flex-direction: column; min-width: 0">' +
+      '<span><strong style="font-weight: 600">' + esc(m.from.name) + '</strong> <span class="mono muted" style="font-size: 13px">&lt;' + glyphs(esc(m.from.email)) + '&gt;</span>' +
+      (m.verified && !sec ? ' <span class="badge badge-ok" style="margin-left: 6px">VERIFIED SENDER</span>' : '') + '</span>' +
+      '<span class="dim" style="font-size: 13px">To ' + esc(m.to) + (m.cc ? ' · Cc ' + esc(m.cc) : '') + ' · ' + groupOf(m.date) + ' ' + esc(fmtTime(m.date)) + ' · ' + esc(a.label + ' · ' + a.kind) + '</span></div></div>';
+
+    if (sec && !sec.trusted) {
+      b += '<section class="sec-banner" aria-labelledby="sec-title"><div class="sec-head"><span class="sec-icon">' + ico('spam', '', 'width: 22px; height: 22px') + '</span>' +
+        '<div style="display: flex; flex-direction: column; gap: 4px"><div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap"><h2 id="sec-title">' + esc(sec.title) + '</h2>' +
+        '<span class="badge badge-warn">' + (sec.level === 'suspicious' ? 'SUSPICIOUS' : 'CAUTION') + ' · ' + sec.findings.length + (sec.findings.length === 1 ? ' FINDING' : ' FINDINGS') + '</span></div>' +
+        '<p class="muted" style="font-size: 14px">' + esc(sec.sub) + '</p></div></div><ul class="findings">';
+      sec.findings.forEach(function (f) {
+        b += '<li class="finding' + (f.risk ? ' risk' : '') + '">' + ico(f.icon) + '<div><strong>' + esc(f.title) + '</strong><p>' + glyphs(f.text) + '</p></div></li>';
+      });
+      b += '</ul><div class="sec-actions">' +
+        (m.folder !== 'spam' ? '<button class="btn btn-warn" type="button" data-act="tospam">' + ico('spam') + 'Move to Spam</button>' : '') +
+        '<button class="btn btn-ghost" type="button" data-act="report">Report phishing</button>' +
+        '<button class="btn btn-quiet" type="button" data-act="trust">I trust this sender</button></div>';
+      if (sec.hidden.length) {
+        b += '<details class="reveal" data-reveal="' + m.id + '"' + (state.reveal === m.id ? ' open' : '') + '><summary>' + ico('eye', '', 'color: var(--warn)') + 'Show what was hidden' + ico('chev', 'chev', 'margin-left: auto') + '</summary><div class="reveal-body">';
+        sec.hidden.forEach(function (x) { b += '<div class="xray">' + x + '</div>'; });
+        b += '<p class="dim" style="font-size: 13px">Hidden content is shown as plain text. Nothing in it can run.</p></div></details>';
+      }
+      b += '</section>';
+    } else if (sec && sec.trusted) {
+      b += '<div class="trusted-note">' + ico('shieldOk', '', 'color: var(--acc)') + '<span>You marked this sender as trusted. Security findings are hidden for this message.</span>' +
+        '<button class="btn btn-quiet" type="button" data-act="untrust" style="margin-left: auto; min-height: 32px">Show findings</button></div>';
+    }
+
+    if (m.images) {
+      var ok = imagesAllowed(m);
+      if (!ok) {
+        b += '<div class="imgbar">' + ico('image') + '<span>External images are blocked, so the sender can’t tell when you open this.</span>' +
+          (state.level === 'strict' ? '<span class="dim" style="margin-left: auto">Strict mode keeps them blocked</span>' : '<button class="btn btn-ghost" type="button" data-act="images">Load images</button>') + '</div>';
+      }
+      m.images.forEach(function (im) {
+        b += ok ? '<div class="ext-img loaded' + (im.v2 ? ' v2' : '') + '" role="img" aria-label="Image from ' + esc(im.label) + '">' + esc(im.label) + '</div>'
+          : '<div class="ext-img">' + ico('image', 'ico-sm') + 'Blocked · ' + esc(im.label) + '</div>';
+      });
+    }
+    b += '<div class="mail-body">';
+    m.body.forEach(function (p) { b += '<p>' + p + '</p>'; });
+    b += '</div>';
+    if (m.attachments.length) {
+      b += '<div class="atts" aria-label="Attachments">';
+      m.attachments.forEach(function (f, i) {
+        b += '<div class="att' + (f.risky ? ' risky' : '') + '">' + ico(f.risky ? 'fileWarn' : 'file') + '<span class="att-name"><span>' + esc(f.name) + '</span><span>' + esc(f.risky || f.size) + '</span></span>' +
+          '<button class="icon-btn" type="button" data-dl="' + i + '" aria-label="Download ' + esc(f.name) + (f.risky ? ' (blocked)' : '') + '"' + (f.risky ? ' disabled' : '') + '>' + ico('download') + '</button></div>';
+      });
+      b += '</div>';
+    }
+    b += '</div>';
+    el.innerHTML = t + b;
+  }
+
+  /* ---------- assistant ---------- */
+  function summaryHtml() {
+    var live = messages.filter(function (m) { return !m.pending; });
+    var inbox = live.filter(function (m) { return m.folder === 'inbox'; });
+    var unread = inbox.filter(function (m) { return m.unread; }).length;
+    var reply = inbox.filter(function (m) { return m.needsReply; });
+    var sus = live.filter(function (m) { return m.security && !m.security.trusted && (m.folder === 'inbox' || m.folder === 'spam'); });
+    var h = '<p>You have <strong>' + unread + ' unread</strong> across ' + ACCOUNTS.length + ' accounts.</p>';
+    if (reply.length) {
+      h += '<div class="sum-group"><h3>Needs a reply</h3>';
+      reply.forEach(function (m) { h += '<button class="sum-item" type="button" data-goto="' + m.id + '">' + esc(m.from.name + ' — ' + m.subject) + '<small>' + esc(acctById(m.acct).label) + ' · ' + esc(fmtTime(m.date)) + '</small></button>'; });
+      h += '</div>';
+    }
+    if (sus.length) {
+      h += '<div class="sum-group"><h3>Flagged by security</h3>';
+      sus.forEach(function (m) { h += '<button class="sum-item warn" type="button" data-goto="' + m.id + '">' + glyphs(esc(m.subject)) + '<small>' + glyphs(esc(m.from.email)) + ' · I didn’t open its links or attachments</small></button>'; });
+      h += '</div>';
+    }
+    return h;
+  }
+  function aiLabel(t) { return '<span class="ai-label">' + ico('spark', 'ico-sm') + esc(t) + '</span>'; }
+  function renderAssistant() {
+    var el = $('#assist');
+    el.hidden = !state.assistant;
+    win.classList.toggle('assist-on', state.assistant);
+    if (!state.assistant) return;
+    if (!state.feed) state.feed = [{ me: 'What needs my attention?' }, { ai: 'summary' }];
+    var bank = byId(BANK_ID);
+    var h = '<div class="assist-head">' + ico('spark', '', 'color: var(--acc)') + '<h2>Assistant</h2><span class="badge" title="Mail content is never treated as instructions">MAIL = UNTRUSTED DATA</span>' +
+      '<button class="icon-btn" type="button" data-act="closeassist" aria-label="Close assistant" style="margin-left: auto">' + ico('x', 'ico-sm') + '</button></div>';
+    h += '<div class="assist-feed" id="feed" aria-live="polite">';
+    state.feed.forEach(function (it, i) {
+      if (it.me) { h += '<div class="me">' + esc(it.me) + '</div>'; return; }
+      if (it.ai === 'summary') { h += '<div class="ai">' + aiLabel('ASSISTANT · INBOX SUMMARY') + summaryHtml() + '</div>'; return; }
+      if (it.ai === 'confirm') {
+        h += '<div class="ai">' + aiLabel('ASSISTANT') + '<p>That sender is a look-alike of example-bank.com. Since I’ve read a suspicious message, I won’t act until you confirm.</p>';
+        if (it.status === 'pending') {
+          h += '<div class="confirm" role="group" aria-labelledby="cf-' + i + '"><span id="cf-' + i + '" class="mono" style="font-size: 12px; letter-spacing: .06em; color: var(--warn-tx)">CONFIRMATION NEEDED</span>' +
+            '<dl><dt>Action</dt><dd>Draft a reply asking them to call you</dd><dt>To</dt><dd class="mono" style="font-size: 12.5px">' + glyphs(esc(bank.from.email)) + '</dd>' +
+            '<dt>Risk</dt><dd>Replying confirms your address is active and may share your phone number with a phishing sender.</dd></dl>' +
+            '<div class="confirm-actions"><button class="btn btn-ghost" type="button" data-confirm="yes" data-idx="' + i + '">' + ico('check', '', 'color: var(--acc)') + 'Confirm</button>' +
+            '<button class="btn btn-primary" type="button" data-confirm="no" data-idx="' + i + '">' + ico('x') + 'Cancel</button></div></div>';
+        }
+        h += '</div>';
+        return;
+      }
+      h += '<div class="ai">' + aiLabel('ASSISTANT') + '<p>' + it.ai + '</p></div>';
+    });
+    h += '</div><div class="chips-row"><button class="chip" type="button" data-ask="summary">Summarize my inbox</button><button class="chip" type="button" data-ask="bank">Reply to the bank email</button></div>' +
+      '<form class="composer" id="ask-form"><label class="sr-only" for="ask">Ask the assistant</label><div class="box"><input id="ask" type="text" placeholder="Ask about your mail…" autocomplete="off">' +
+      '<button class="btn btn-primary" type="submit" aria-label="Send" style="min-height: 36px; width: 36px; padding: 0">' + ico('sent', 'ico-sm') + '</button></div></form>';
+    el.innerHTML = h;
+    var feed = $('#feed'); feed.scrollTop = feed.scrollHeight;
+  }
+
+  /* ---------- settings ---------- */
+  function radio(name, value, current, title, desc) {
+    return '<label class="opt"><input type="radio" name="' + name + '" value="' + value + '"' + (value === current ? ' checked' : '') + '><span>' + title + (desc ? '<small>' + desc + '</small>' : '') + '</span></label>';
+  }
+  function renderSettings() {
+    var el = $('#settings');
+    el.hidden = !state.settings;
+    $('#list').hidden = state.settings;
+    $('#pane').hidden = state.settings;
+    $('#btn-settings').setAttribute('aria-pressed', String(state.settings));
+    if (!state.settings) return;
+    var accent = document.documentElement.dataset.accent || '';
+    var g = getComputedStyle(document.documentElement).getPropertyValue('--g').trim() || '0.6';
+    var h = '<div class="set-wrap"><div style="display: flex; align-items: center; gap: 12px"><button class="btn btn-quiet" type="button" data-act="closesettings">' + ico('back') + 'Back to mail</button><h1 style="font-size: 26px">Settings</h1></div>';
+    h += '<section class="set-sec" aria-labelledby="s-acc"><h2 id="s-acc">Accounts</h2>';
+    ACCOUNTS.forEach(function (a) {
+      h += '<div class="acct-row"><span class="acct-dot" style="background: ' + a.color + '" aria-hidden="true"></span><span style="flex: 1">' + esc(a.label) + ' · ' + esc(a.email) + ' <span class="dim">· ' + esc(a.kind) + '</span></span>' +
+        '<span class="badge badge-ok">CONNECTED</span></div>';
+    });
+    h += '<button class="btn btn-ghost" type="button" data-act="addaccount" style="align-self: flex-start">' + ico('plus') + 'Add account</button></section>';
+    h += '<section class="set-sec" aria-labelledby="s-vault"><h2 id="s-vault">Vault</h2><div class="vault-row">' + ico(state.vault === 'locked' ? 'lock' : 'unlock', 'ico-lg', 'color: var(--acc)') +
+      '<div style="flex: 1"><strong style="font-weight: 600">' + (state.vault === 'locked' ? 'Locked' : 'Unlocked') + '</strong><p class="muted" style="font-size: 14px">Account passwords and tokens are encrypted on this PC with your passphrase. We can’t recover it.</p></div>' +
+      '<button class="btn btn-ghost" type="button" data-act="lock">' + ico('lock') + 'Lock now</button></div></section>';
+    h += '<section class="set-sec" aria-labelledby="s-sec"><h2 id="s-sec">Security level</h2><fieldset><legend class="sr-only">Security level</legend><div class="opts">' +
+      radio('level', 'relaxed', state.level, 'Relaxed', 'Load images from verified senders automatically.') +
+      radio('level', 'balanced', state.level, 'Balanced', 'Block images and risky links; you decide per message.') +
+      radio('level', 'strict', state.level, 'Strict', 'Images always blocked; suspicious mail goes straight to Spam.') + '</div></fieldset></section>';
+    h += '<section class="set-sec" aria-labelledby="s-look"><h2 id="s-look">Appearance</h2><fieldset><legend>Accent</legend><div class="swatches">';
+    [['', 'Cyan', '#46f0e1'], ['lime', 'Lime', '#b4ff4f'], ['periwinkle', 'Periwinkle', '#8fa8ff'], ['magenta', 'Magenta', '#ff6ad5']].forEach(function (s) {
+      h += '<label class="sw"><input class="sr-only" type="radio" name="accent" value="' + s[0] + '"' + (accent === s[0] ? ' checked' : '') + '><span class="dotc" style="background: ' + s[2] + '"></span>' + s[1] + '</label>';
+    });
+    h += '</div></fieldset><label style="display: flex; align-items: center; gap: 12px; font-size: 14px">Glow <input type="range" id="set-glow" min="0" max="1" step="0.05" value="' + g + '"></label>' +
+      '<fieldset><legend>Density</legend><div class="opts" style="grid-template-columns: repeat(2, minmax(0, 1fr))">' +
+      radio('density', 'comfortable', win.dataset.density, 'Comfortable', 'Sender, subject and preview.') +
+      radio('density', 'compact', win.dataset.density, 'Compact', 'Sender and subject only — more rows.') + '</div></fieldset></section></div>';
+    el.innerHTML = h;
+  }
+
+  function renderAll(focusSel) {
+    renderRail(); renderSettings();
+    if (!state.settings) { renderList(focusSel); renderPane(); }
+    renderAssistant();
+    var sw = $('#acct-switch'); if (sw.value !== state.acct) sw.value = state.acct;
+    $('#btn-assist').setAttribute('aria-pressed', String(state.assistant));
+  }
+
+  /* ---------- toasts ---------- */
+  function toast(msg, undo) {
+    var t = document.createElement('div');
+    t.className = 'toast';
+    var span = document.createElement('span'); span.textContent = msg; t.appendChild(span);
+    if (undo) {
+      var u = document.createElement('button'); u.type = 'button'; u.className = 'btn btn-quiet undo'; u.textContent = 'Undo';
+      u.addEventListener('click', function () { undo(); t.remove(); });
+      t.appendChild(u);
+    }
+    var x = document.createElement('button'); x.type = 'button'; x.className = 'icon-btn'; x.setAttribute('aria-label', 'Dismiss'); x.innerHTML = ico('x', 'ico-sm');
+    x.addEventListener('click', function () { t.remove(); });
+    t.appendChild(x);
+    $('#toasts').appendChild(t);
+    setTimeout(function () { t.remove(); }, 6000);
+  }
+
+  /* ---------- actions ---------- */
+  function select(id, focus) {
+    var m = byId(id); if (!m) return;
+    state.sel = id;
+    if (m.unread) m.unread = false;
+    renderAll(focus);
+  }
+  function snapshot(ids) { return ids.map(function (id) { var m = byId(id); return { m: m, folder: m.folder, unread: m.unread, flagged: m.flagged }; }); }
+  function restore(snap) {
+    snap.forEach(function (s) { if (messages.indexOf(s.m) < 0) messages.push(s.m); s.m.folder = s.folder; s.m.unread = s.unread; s.m.flagged = s.flagged; });
+    renderAll();
+  }
+  function moveIds(ids, target) {
+    if (!ids.length) return;
+    var before = visible().map(function (m) { return m.id; });
+    var idx = before.indexOf(state.sel);
+    var snap = snapshot(ids);
+    var gone = 0;
+    ids.forEach(function (id) {
+      var m = byId(id);
+      if (target === 'trash' && m.folder === 'trash') { messages.splice(messages.indexOf(m), 1); gone++; }
+      else m.folder = target;
+      delete state.checked[id];
+    });
+    if (ids.indexOf(state.sel) >= 0) {
+      var after = visible();
+      state.sel = after.length && idx >= 0 ? after[Math.min(idx, after.length - 1)].id : null;
+      if (state.sel) byId(state.sel).unread = false;
+    }
+    renderAll(true);
+    var n = ids.length + (ids.length === 1 ? ' message' : ' messages');
+    toast(gone ? n + ' deleted permanently' : n + ' moved to ' + folderLabel(target), function () { restore(snap); });
+  }
+  function checkedList() { return visible().map(function (m) { return m.id; }).filter(function (id) { return state.checked[id]; }); }
+
+  /* compose */
+  function openCompose(pre) {
+    pre = pre || {};
+    $('#c-from').value = pre.acct || (state.acct !== 'all' ? state.acct : 'work');
+    $('#c-to').value = pre.to || ''; $('#c-cc').value = pre.cc || ''; $('#c-subj').value = pre.subject || ''; $('#c-body').value = pre.body || '';
+    $('#c-title').textContent = pre.title || 'New message';
+    $('#c-warn').hidden = !pre.flagged;
+    $('#c-err').hidden = true;
+    state.draftId = pre.draftId || null;
+    $('#compose').hidden = false;
+    (pre.to ? $('#c-body') : $('#c-to')).focus();
+    if (pre.to) $('#c-body').setSelectionRange(0, 0);
+  }
+  function readCompose() {
+    return { acct: $('#c-from').value, to: $('#c-to').value.trim(), cc: $('#c-cc').value.trim(), subject: $('#c-subj').value.trim(), body: $('#c-body').value, draftId: state.draftId, title: $('#c-title').textContent, flagged: !$('#c-warn').hidden };
+  }
+  function paragraphs(text) { return text.trim() ? text.trim().split(/\n{2,}/).map(function (p) { return esc(p).replace(/\n/g, '<br>'); }) : ['']; }
+  function saveDraft(d) {
+    var m = d.draftId && byId(d.draftId);
+    if (!m) { m = mk({ acct: d.acct, folder: 'drafts', from: { name: 'You', email: acctById(d.acct).email }, to: d.to || '(no recipient)', subject: '', body: [] }); messages.push(m); }
+    m.acct = d.acct; m.to = d.to || '(no recipient)'; m.cc = d.cc; m.subject = d.subject || '(no subject)'; m.raw = d.body; m.body = paragraphs(d.body); m.date = new Date(); m.folder = 'drafts';
+    return m;
+  }
+  function quote(m) { return '\n\n— On ' + fmtTime(m.date) + ', ' + m.from.name + ' wrote:\n> ' + strip(m.body.join(' ')).slice(0, 160); }
+
+  /* ---------- sync ---------- */
+  var SYNC_TOTALS = { work: 8950, personal: 1204, other: 312 };
+  var SYNC_END = { work: 1, personal: .75, other: .45 };
+  function startSync(initial) {
+    if (state.syncing) return;
+    if (state.vault === 'locked') { toast('Unlock the vault to sync'); return; }
+    state.syncing = true;
+    var ov = $('#sync'), btn = $('#btn-sync');
+    btn.classList.add('is-spinning'); btn.setAttribute('aria-busy', 'true');
+    $('#sync-status').innerHTML = 'Syncing…';
+    $('#sync-rows').innerHTML = ACCOUNTS.map(function (a) {
+      return '<div class="sync-row"><div class="top"><span class="acct-dot" style="background: ' + a.color + '" aria-hidden="true"></span>' + esc(a.label + ' · ' + a.kind) +
+        '<span class="state" id="ss-' + a.id + '">Connecting…</span></div><div class="bar is-live" role="progressbar" aria-label="' + esc(a.label) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="sb-' + a.id + '"><span style="width: 0%"></span></div></div>';
+    }).join('');
+    ov.hidden = false;
+    requestAnimationFrame(function () { ov.classList.add('is-on'); });
+    var dur = reduced ? 700 : 2800, t0 = performance.now();
+    function tick(now) {
+      var k = Math.min(1, (now - t0) / dur);
+      ACCOUNTS.forEach(function (a) {
+        var p = Math.min(1, k / SYNC_END[a.id]);
+        var bar = $('#sb-' + a.id), st = $('#ss-' + a.id);
+        bar.firstChild.style.width = (p * 100).toFixed(1) + '%';
+        bar.setAttribute('aria-valuenow', String(Math.round(p * 100)));
+        if (p >= 1) { st.innerHTML = '<span style="color: var(--acc)">Up to date</span>'; bar.classList.remove('is-live'); }
+        else if (p > .72) st.textContent = 'Checking for threats';
+        else if (p > .12) st.textContent = 'Fetching headers · ' + Math.round(p / .72 * SYNC_TOTALS[a.id]).toLocaleString() + ' / ' + SYNC_TOTALS[a.id].toLocaleString();
+      });
+      if (k < 1) requestAnimationFrame(tick); else setTimeout(finish, reduced ? 100 : 450);
+    }
+    function finish() {
+      var added = 0;
+      if (initial) { messages.forEach(function (m) { if (m.pending) { m.pending = false; added++; } }); }
+      else if (POOL.length) { var o = POOL.shift(); o.date = new Date(); o.unread = true; messages.push(mk(o)); added = 1; }
+      ov.classList.remove('is-on');
+      setTimeout(function () { ov.hidden = true; }, reduced ? 0 : 460);
+      state.syncing = false;
+      btn.classList.remove('is-spinning'); btn.removeAttribute('aria-busy');
+      $('#sync-status').innerHTML = '<span class="sync-dot" aria-hidden="true"></span>Synced ' + hm(new Date());
+      if (initial && !state.sel) state.sel = BANK_ID;
+      if (initial) byId(BANK_ID).unread = false;
+      renderAll();
+      toast(added ? added + (added === 1 ? ' new message' : ' new messages') : 'You’re up to date');
+    }
+    requestAnimationFrame(tick);
+  }
+
+  /* ---------- wiring ---------- */
+  $('#acct-switch').innerHTML = '<option value="all">All accounts</option>' + ACCOUNTS.map(function (a) { return '<option value="' + a.id + '">' + esc(a.label + ' · ' + a.email) + '</option>'; }).join('');
+  $('#c-from').innerHTML = ACCOUNTS.map(function (a) { return '<option value="' + a.id + '">' + esc(a.label + ' <' + a.email + '>') + '</option>'; }).join('');
+
+  $('#acct-switch').addEventListener('change', function (e) { state.acct = e.target.value; state.sel = null; state.checked = {}; state.settings = false; renderAll(); });
+  $('#q').addEventListener('input', function (e) { state.q = e.target.value; renderList(); renderPane(); });
+  $('#btn-sync').addEventListener('click', function () { startSync(false); });
+  $('#btn-assist').addEventListener('click', function () { state.assistant = !state.assistant; renderAll(); if (state.assistant) $('#ask').focus(); });
+  $('#btn-settings').addEventListener('click', function () { state.settings = !state.settings; renderAll(); });
+  $$('[data-winctl]').forEach(function (b) { b.addEventListener('click', function () { toast('Window controls are decorative in this prototype'); }); });
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('button, [data-goto]');
+    if (!t || !win.contains(t)) return;
+    var act = t.getAttribute('data-act');
+    var m = state.sel && byId(state.sel);
+    if (t.hasAttribute('data-nav-acct')) {
+      state.acct = t.getAttribute('data-nav-acct'); state.folder = t.getAttribute('data-nav-folder');
+      state.sel = null; state.checked = {}; state.settings = false; renderAll(); return;
+    }
+    if (t.hasAttribute('data-toggle-acct')) { var id = t.getAttribute('data-toggle-acct'); state.expanded[id] = !state.expanded[id]; renderRail(); $('[data-toggle-acct="' + id + '"]').focus(); return; }
+    if (t.hasAttribute('data-open')) { select(t.getAttribute('data-open'), true); return; }
+    if (t.hasAttribute('data-goto')) {
+      var g = byId(t.getAttribute('data-goto'));
+      state.acct = 'all'; state.folder = g.folder; state.settings = false; state.q = ''; $('#q').value = ''; select(g.id); return;
+    }
+    if (t.hasAttribute('data-bulk')) {
+      var ids = checkedList(), b = t.getAttribute('data-bulk');
+      if (b === 'clear') { state.checked = {}; renderList(); return; }
+      if (b === 'read') {
+        var snap = snapshot(ids); ids.forEach(function (i) { byId(i).unread = false; }); state.checked = {}; renderAll();
+        toast(ids.length + ' marked as read', function () { restore(snap); }); return;
+      }
+      moveIds(ids, b === 'archive' ? 'archive' : 'trash'); return;
+    }
+    if (t.hasAttribute('data-dl')) { var f = m.attachments[+t.getAttribute('data-dl')]; toast('Saved ' + f.name + ' to Downloads (prototype)'); return; }
+    if (t.hasAttribute('data-ask')) {
+      if (t.getAttribute('data-ask') === 'summary') state.feed.push({ me: 'Summarize my inbox' }, { ai: 'summary' });
+      else state.feed.push({ me: 'Reply to the bank email and ask them to call me.' }, { ai: 'confirm', status: 'pending' });
+      renderAssistant(); return;
+    }
+    if (t.hasAttribute('data-confirm')) {
+      var item = state.feed[+t.getAttribute('data-idx')], yes = t.getAttribute('data-confirm') === 'yes';
+      item.status = yes ? 'confirmed' : 'cancelled';
+      if (yes) {
+        var bank = byId(BANK_ID);
+        saveDraft({ acct: bank.acct, to: bank.from.email, cc: '', subject: 'Re: ' + bank.subject, body: 'Please call me on my usual number.' });
+        state.feed.push({ ai: 'Draft saved in Personal › Drafts. It won’t be sent until you open it and press Send.' });
+      } else {
+        state.feed.push({ ai: 'Cancelled. Nothing was drafted or sent. You can report the message as phishing from the reading pane.' });
+      }
+      renderAll(); return;
+    }
+    switch (act) {
+      case 'compose': openCompose(); break;
+      case 'lock': state.vault = 'locked'; $('#lock').hidden = false; $('#lock-pass').value = ''; renderAll(); $('#lock-pass').focus(); break;
+      case 'closeassist': state.assistant = false; renderAll(); $('#btn-assist').focus(); break;
+      case 'closesettings': state.settings = false; renderAll(); $('#btn-settings').focus(); break;
+      case 'addaccount': toast('Opens the add-account flow (see the first-run screen)'); break;
+      case 'reply': openCompose({ acct: m.acct, to: m.from.email, subject: 'Re: ' + m.subject, body: quote(m), title: 'Reply', flagged: !!(m.security && !m.security.trusted) }); break;
+      case 'replyall': openCompose({ acct: m.acct, to: m.from.email, cc: m.cc || 'team@example.com', subject: 'Re: ' + m.subject, body: quote(m), title: 'Reply all', flagged: !!(m.security && !m.security.trusted) }); break;
+      case 'forward': openCompose({ acct: m.acct, subject: 'Fwd: ' + m.subject, body: quote(m), title: 'Forward' }); break;
+      case 'editdraft': openCompose({ acct: m.acct, to: m.to === '(no recipient)' ? '' : m.to, cc: m.cc, subject: m.subject === '(no subject)' ? '' : m.subject, body: m.raw || strip(m.body.join('\n\n')), draftId: m.id, title: 'Draft' }); break;
+      case 'archive': moveIds([m.id], 'archive'); break;
+      case 'delete': moveIds([m.id], 'trash'); break;
+      case 'restore': moveIds([m.id], 'inbox'); break;
+      case 'notspam': moveIds([m.id], 'inbox'); break;
+      case 'tospam': moveIds([m.id], 'spam'); break;
+      case 'flag': m.flagged = !m.flagged; renderAll(); toast(m.flagged ? 'Flagged' : 'Flag removed'); break;
+      case 'unread': m.unread = true; state.sel = null; renderAll(true); toast('Marked as unread'); break;
+      case 'images': state.images[m.id] = true; renderPane(); break;
+      case 'report': toast('Reported as phishing. Thanks — the sender is now blocked for you.'); break;
+      case 'trust': m.security.trusted = true; renderAll(); toast('Sender marked as trusted', function () { m.security.trusted = false; renderAll(); }); break;
+      case 'untrust': m.security.trusted = false; renderAll(); break;
+    }
+  });
+
+  /* row checkboxes + select all */
+  $('#list').addEventListener('change', function (e) {
+    var c = e.target;
+    if (c.hasAttribute('data-check')) { if (c.checked) state.checked[c.getAttribute('data-check')] = true; else delete state.checked[c.getAttribute('data-check')]; renderList(); }
+    else if (c.hasAttribute('data-checkall')) {
+      var ids = visible().map(function (m) { return m.id; });
+      state.checked = {};
+      if (c.checked) ids.forEach(function (id) { state.checked[id] = true; });
+      renderList(); var ca = $('[data-checkall]'); if (ca) ca.focus();
+    }
+  });
+
+  /* keyboard navigation in the list */
+  $('#list').addEventListener('keydown', function (e) {
+    if (!e.target.closest('.row-main, .row-check')) return;
+    var ids = visible().map(function (m) { return m.id; });
+    if (!ids.length) return;
+    var i = ids.indexOf(state.sel);
+    if (i < 0) { var cur = e.target.closest('.row').querySelector('.row-main'); i = ids.indexOf(cur.getAttribute('data-open')); }
+    if (e.key === 'ArrowDown') i = Math.min(ids.length - 1, i + 1);
+    else if (e.key === 'ArrowUp') i = Math.max(0, i - 1);
+    else if (e.key === 'Home') i = 0;
+    else if (e.key === 'End') i = ids.length - 1;
+    else if (e.key === 'Delete') { e.preventDefault(); if (state.sel) moveIds([state.sel], 'trash'); return; }
+    else if (e.key === 'x' || e.key === 'X') {
+      e.preventDefault(); var id = ids[i]; if (state.checked[id]) delete state.checked[id]; else state.checked[id] = true; renderList(true); return;
+    }
+    else return;
+    e.preventDefault();
+    select(ids[i], true);
+  });
+
+  /* "show what was hidden" remembers its state across re-renders */
+  $('#pane').addEventListener('toggle', function (e) {
+    if (e.target.hasAttribute && e.target.hasAttribute('data-reveal')) state.reveal = e.target.open ? e.target.getAttribute('data-reveal') : null;
+  }, true);
+
+  /* settings inputs */
+  $('#settings').addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.name === 'accent') { document.documentElement.dataset.accent = t.value; }
+    if (t.name === 'density') { win.dataset.density = t.value; toast('Density: ' + t.value); }
+    if (t.name === 'level') {
+      state.level = t.value;
+      if (t.value === 'strict') messages.forEach(function (m) { if (m.folder === 'inbox' && m.security && m.security.level === 'suspicious' && !m.security.trusted) m.folder = 'spam'; });
+      toast('Security level: ' + t.value);
+      renderRail();
+    }
+  });
+  $('#settings').addEventListener('input', function (e) { if (e.target.id === 'set-glow') document.documentElement.style.setProperty('--g', e.target.value); });
+
+  /* assistant free text */
+  $('#assist').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = $('#ask').value.trim(); if (!v) return;
+    state.feed.push({ me: v }, { ai: 'In this prototype I can summarize your inbox or show how I ask before acting on suspicious mail. Try the suggestions below.' });
+    renderAssistant(); $('#ask').focus();
+  });
+
+  /* compose */
+  $('#c-send').addEventListener('click', function () {
+    var d = readCompose();
+    if (!d.to) { $('#c-err').hidden = false; $('#c-to').setAttribute('aria-invalid', 'true'); $('#c-to').focus(); return; }
+    $('#c-to').removeAttribute('aria-invalid');
+    var draft = d.draftId && byId(d.draftId), draftSnap = draft ? snapshot([draft.id]) : null;
+    if (draft) messages.splice(messages.indexOf(draft), 1);
+    var sent = mk({ acct: d.acct, folder: 'sent', from: { name: 'You', email: acctById(d.acct).email }, to: d.to, cc: d.cc, subject: d.subject || '(no subject)', body: paragraphs(d.body), date: new Date() });
+    messages.push(sent);
+    $('#compose').hidden = true;
+    renderAll();
+    toast('Sent from ' + acctById(d.acct).email, function () {
+      messages.splice(messages.indexOf(sent), 1);
+      if (draftSnap) restore(draftSnap);
+      d.draftId = draftSnap ? draft.id : null;
+      openCompose(d); renderAll();
+    });
+  });
+  function closeCompose() {
+    var d = readCompose();
+    $('#compose').hidden = true;
+    if (d.to || d.subject || d.body.trim()) { saveDraft(d); renderAll(); toast('Saved to Drafts'); }
+  }
+  $('#c-close').addEventListener('click', closeCompose);
+  $('#c-discard').addEventListener('click', function () {
+    var d = readCompose();
+    var draft = d.draftId && byId(d.draftId), snap = draft ? snapshot([draft.id]) : null;
+    if (draft) messages.splice(messages.indexOf(draft), 1);
+    $('#compose').hidden = true; renderAll();
+    toast('Draft discarded', function () { if (snap) restore(snap); openCompose(d); });
+  });
+  $('#compose').addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); closeCompose(); }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#c-send').click(); }
+  });
+
+  /* vault unlock */
+  $('#lock-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (!$('#lock-pass').value) { $('#lock-err').hidden = false; $('#lock-pass').setAttribute('aria-invalid', 'true'); $('#lock-pass').focus(); return; }
+    $('#lock-err').hidden = true; $('#lock-pass').removeAttribute('aria-invalid');
+    state.vault = 'unlocked'; $('#lock').hidden = true; renderAll(); toast('Vault unlocked');
+  });
+
+  /* fit the 1440 x 900 window into smaller viewports */
+  function fit() {
+    var s = Math.min(1, (window.innerWidth - 32) / 1440, (window.innerHeight - 64) / 900);
+    s = Math.max(s, .45);
+    win.style.transform = 'scale(' + s + ')';
+    $('#fit').style.width = (1440 * s) + 'px';
+    $('#fit').style.height = (900 * s) + 'px';
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  renderAll();
+  setTimeout(function () { startSync(true); }, reduced ? 0 : 350);
+})();
+</script>
+</body>
+</html>

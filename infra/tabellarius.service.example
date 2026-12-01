@@ -1,0 +1,31 @@
+# /etc/systemd/system/tabellarius.service
+[Unit]
+Description=Tabellarius website (landing, sign-in and API)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=exec
+User=tabellarius
+Group=tabellarius
+WorkingDirectory=/opt/tabellarius/app
+EnvironmentFile=/etc/tabellarius/env
+ExecStart=/opt/tabellarius/app/tabellarius-web
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

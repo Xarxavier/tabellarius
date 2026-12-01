@@ -1,0 +1,82 @@
+/*
+ * "Glass HUD" design tokens (approved desktop design, design/mockups/app-prototype-b.html).
+ *
+ * Loaded only by the desktop app. The website keeps its own tokens (tokens.css): the names are
+ * prefixed with --hud- so both sets can coexist. Components must use these properties instead
+ * of raw values. Accent pairs are switched with :root[data-accent], glow with --hud-glow.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Space and ink */
+  --hud-bg: #050914;
+  --hud-ink: #0a1022;
+  --hud-backdrop: #02040a;
+
+  /* Accent pair (holographic edge light) */
+  --hud-accent-1: #4fe3d0;
+  --hud-accent-2: #a78bfa;
+  --hud-on-accent: #04131a;
+
+  /* Text */
+  --hud-text: #e9eef8;
+  --hud-text-2: #b3bdd1;
+  --hud-text-3: #8d99b2;
+  --hud-text-body: #d9e0ec;
+
+  /* Lines and glass */
+  --hud-line: rgba(150, 180, 255, 0.12);
+  --hud-line-2: rgba(150, 180, 255, 0.22);
+  --hud-tint: rgba(150, 180, 255, 0.06);
+  --hud-tint-hover: rgba(150, 180, 255, 0.1);
+  --hud-glass: rgba(17, 25, 46, 0.66);
+  --hud-glass-hi: rgba(28, 39, 68, 0.62);
+  --hud-solid: rgba(11, 17, 33, 0.95);
+  --hud-well: rgba(4, 8, 18, 0.55);
+  --hud-popover: #121a30;
+
+  /* Status */
+  --hud-warn: #ffbf5e;
+  --hud-warn-text: #ffd590;
+  --hud-warn-title: #ffe3b8;
+  --hud-warn-bg: rgba(255, 191, 94, 0.08);
+  --hud-warn-line: rgba(255, 191, 94, 0.38);
+  --hud-risk: #ff8f80;
+  --hud-ok: #6fe0b8;
+  --hud-danger-solid: #c4384a;
+
+  /* Effects */
+  --hud-glow: 0.7;
+  --hud-blur: 20px;
+  --hud-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 24px 60px rgba(0, 0, 0, 0.45);
+  --hud-shadow-pop: 0 40px 100px rgba(0, 0, 0, 0.7);
+
+  /* Shape */
+  --hud-radius-xl: 24px;
+  --hud-radius-l: 18px;
+  --hud-radius-m: 12px;
+  --hud-radius-pill: 999px;
+
+  /* Typography (self-hosted via @fontsource, see angular.json) */
+  --hud-font-ui: 'Sora', system-ui, sans-serif;
+  --hud-font-body: 'Inter', system-ui, sans-serif;
+  --hud-font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+
+  /* Motion */
+  --hud-ease-out: cubic-bezier(0.2, 0.9, 0.3, 1.1);
+}
+
+:root[data-accent='ice'] {
+  --hud-accent-1: #67d4ff;
+  --hud-accent-2: #9198ff;
+}
+
+:root[data-accent='mint'] {
+  --hud-accent-1: #7ef0b0;
+  --hud-accent-2: #6cb8ff;
+}
+
+:root[data-accent='rose'] {
+  --hud-accent-1: #ff9fcf;
+  --hud-accent-2: #b18cff;
+}

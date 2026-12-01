@@ -1,0 +1,481 @@
+/*
+ * Global primitives of the "Glass HUD" design: glass surfaces, holographic edge, buttons,
+ * badges, chips, kbd, icons, progress bar, backdrop. Desktop app only.
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--hud-backdrop);
+  color: var(--hud-text);
+  font-family: var(--hud-font-body);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--hud-font-ui);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--hud-accent-1);
+}
+
+:focus-visible {
+  outline: 2px solid var(--hud-accent-1);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+}
+
+.mono {
+  font-family: var(--hud-font-mono);
+}
+
+.muted {
+  color: var(--hud-text-2);
+}
+
+.dim {
+  color: var(--hud-text-3);
+}
+
+/* ---------- Glass primitives ---------- */
+.glass {
+  position: relative;
+  background: linear-gradient(180deg, var(--hud-glass-hi), var(--hud-glass));
+  border: 1px solid var(--hud-line);
+  -webkit-backdrop-filter: blur(var(--hud-blur)) saturate(140%);
+  backdrop-filter: blur(var(--hud-blur)) saturate(140%);
+  box-shadow: var(--hud-shadow);
+}
+
+/* Holographic 1px edge, drawn as a masked gradient ring. */
+.edge::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--hud-accent-1) 80%, transparent),
+    transparent 35%,
+    transparent 65%,
+    color-mix(in srgb, var(--hud-accent-2) 80%, transparent)
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: calc(var(--hud-glow) * 0.9);
+}
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 16px;
+  border-radius: var(--hud-radius-m);
+  border: 1px solid transparent;
+  font-family: var(--hud-font-ui);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  background: transparent;
+  color: var(--hud-text);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  color: var(--hud-on-accent);
+  font-weight: 600;
+  background: linear-gradient(
+    135deg,
+    var(--hud-accent-1),
+    color-mix(in srgb, var(--hud-accent-1) 62%, var(--hud-accent-2))
+  );
+  box-shadow:
+    0 0 calc(var(--hud-glow) * 22px) color-mix(in srgb, var(--hud-accent-1) 28%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-ghost {
+  background: var(--hud-tint);
+  border-color: var(--hud-line-2);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: rgba(150, 180, 255, 0.12);
+}
+
+.btn-quiet {
+  color: var(--hud-text-2);
+}
+
+.btn-quiet:hover:not(:disabled) {
+  color: var(--hud-text);
+  background: rgba(150, 180, 255, 0.08);
+}
+
+.btn-warn {
+  background: var(--hud-warn);
+  color: #1d1203;
+  font-weight: 600;
+}
+
+.btn-warn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.btn-lg {
+  min-height: 50px;
+  font-size: 15px;
+  border-radius: 14px;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  border: 0;
+  background: transparent;
+  color: var(--hud-text-2);
+  cursor: pointer;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--hud-tint-hover);
+  color: var(--hud-text);
+}
+
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.icon-btn[aria-pressed='true'] {
+  color: var(--hud-accent-1);
+}
+
+.chip {
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: var(--hud-radius-pill);
+  border: 1px solid var(--hud-line-2);
+  background: rgba(150, 180, 255, 0.05);
+  color: var(--hud-text-2);
+  font-family: var(--hud-font-ui);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.chip:hover {
+  color: var(--hud-text);
+  border-color: color-mix(in srgb, var(--hud-accent-1) 45%, transparent);
+}
+
+kbd {
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--hud-line-2);
+  background: var(--hud-tint);
+  color: var(--hud-text-2);
+}
+
+/* ---------- Icons ---------- */
+.ico {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ico-sm {
+  width: 16px;
+  height: 16px;
+}
+
+.ico-lg {
+  width: 28px;
+  height: 28px;
+}
+
+/* ---------- Progress bar ---------- */
+.bar {
+  height: 6px;
+  border-radius: 99px;
+  background: var(--hud-tint-hover);
+  overflow: hidden;
+}
+
+.bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--hud-accent-1), var(--hud-accent-2));
+  box-shadow: 0 0 calc(var(--hud-glow) * 10px)
+    color-mix(in srgb, var(--hud-accent-1) 50%, transparent);
+  transition: width 0.12s linear;
+  position: relative;
+  overflow: hidden;
+}
+
+.bar.is-live > span::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  animation: hud-shimmer 1.2s linear infinite;
+}
+
+/* ---------- Text effects used by sanitized mail rendering ---------- */
+.homoglyph {
+  color: var(--hud-warn-text);
+  background: rgba(255, 191, 94, 0.2);
+  outline: 1px solid var(--hud-warn);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.invis {
+  display: inline-block;
+  font-family: var(--hud-font-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--hud-on-accent);
+  background: var(--hud-accent-1);
+  border-radius: 4px;
+  padding: 0 4px;
+  margin: 0 2px;
+  vertical-align: 1px;
+}
+
+/* ---------- Space backdrop (CSS only) ---------- */
+.space {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      ellipse 45% 38% at 10% 0%,
+      color-mix(in srgb, var(--hud-accent-1) 7%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 45% 42% at 96% 100%,
+      color-mix(in srgb, var(--hud-accent-2) 8%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(ellipse 120% 90% at 50% 38%, #0b1330 0%, #060a18 55%, #03050c 100%);
+}
+
+.space .stars {
+  position: absolute;
+  inset: -340px;
+  opacity: 0.55;
+  will-change: transform;
+  background-image:
+    radial-gradient(1px 1px at 23px 41px, rgba(220, 235, 255, 0.8) 50%, transparent 52%),
+    radial-gradient(1px 1px at 141px 97px, rgba(220, 235, 255, 0.6) 50%, transparent 52%),
+    radial-gradient(1.5px 1.5px at 77px 163px, rgba(200, 225, 255, 0.7) 50%, transparent 52%),
+    radial-gradient(1px 1px at 189px 13px, rgba(220, 235, 255, 0.5) 50%, transparent 52%),
+    radial-gradient(1px 1px at 5px 120px, rgba(220, 235, 255, 0.45) 50%, transparent 52%),
+    radial-gradient(1px 1px at 112px 188px, rgba(220, 235, 255, 0.55) 50%, transparent 52%);
+  background-size: 210px 210px;
+  animation: hud-drift 200s linear infinite;
+}
+
+.space .stars.far {
+  opacity: 0.3;
+  background-size: 330px 330px;
+  animation: hud-drift-far 320s linear infinite;
+}
+
+.space .floor {
+  position: absolute;
+  left: -25%;
+  right: -25%;
+  bottom: -6%;
+  height: 52%;
+  opacity: 0.45;
+  background-image:
+    linear-gradient(rgba(120, 160, 255, 0.11) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(120, 160, 255, 0.11) 1px, transparent 1px);
+  background-size: 64px 64px;
+  transform: perspective(700px) rotateX(64deg);
+  transform-origin: bottom;
+  -webkit-mask-image: linear-gradient(to top, #000 0%, transparent 70%);
+  mask-image: linear-gradient(to top, #000 0%, transparent 70%);
+}
+
+.space .vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 80% 75% at 50% 45%, transparent 55%, rgba(0, 0, 0, 0.6) 100%);
+}
+
+/* Star drift off (setting) */
+:root[data-still] .space .stars {
+  animation: none;
+}
+
+/* Window hidden or minimized: pause every animation, nothing to paint. */
+:root[data-window-hidden] *,
+:root[data-window-hidden] *::before,
+:root[data-window-hidden] *::after {
+  animation-play-state: paused !important;
+}
+
+@keyframes hud-drift {
+  to {
+    transform: translate3d(-210px, -105px, 0);
+  }
+}
+
+@keyframes hud-drift-far {
+  to {
+    transform: translate3d(-330px, -165px, 0);
+  }
+}
+
+@keyframes hud-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes hud-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes hud-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+/* ---------- Motion preferences ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0s !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* ---------- Tooltips (dock) ---------- */
+[data-tip] {
+  position: relative;
+}
+
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: calc(100% + 14px);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 50;
+  pointer-events: none;
+  opacity: 0;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--hud-popover);
+  border: 1px solid var(--hud-line-2);
+  color: var(--hud-text);
+  font-family: var(--hud-font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: opacity 0.12s;
+}
+
+[data-tip]:hover::after,
+[data-tip]:focus-visible::after {
+  opacity: 1;
+}
+
+/* ---------- Scrollbars ---------- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(150, 180, 255, 0.22) transparent;
+}

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabellarius — Mockups</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  .page { max-width: 1280px; margin: 0 auto; padding: 56px 24px 80px; display: flex; flex-direction: column; gap: 48px; }
+  .group { display: flex; flex-direction: column; gap: 20px; }
+  .group h2 { font-size: 28px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 20px; }
+  .tile { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-l); overflow: hidden; background: var(--s1); text-decoration: none; color: var(--tx); transition: border-color .15s; }
+  .tile:hover { border-color: color-mix(in oklab, var(--acc) 55%, transparent); color: var(--tx); }
+  .thumb { position: relative; aspect-ratio: 16 / 10; overflow: hidden; background: var(--bg); border-bottom: 1px solid var(--line); }
+  /* Live, scaled-down preview of each screen (1440 x 900 viewport). */
+  .thumb iframe { position: absolute; top: 0; left: 0; width: 1520px; height: 980px; border: 0; transform-origin: 0 0; transform: scale(var(--s, .26)); pointer-events: none; }
+  .meta { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 4px; }
+  .meta strong { font-family: var(--f-head); font-weight: 600; font-size: 18px; }
+  .meta span { font-size: 14px; color: var(--tx-2); }
+</style>
+</head>
+<body>
+<main class="page">
+  <header style="display: flex; flex-direction: column; gap: 10px">
+    <p class="eyebrow">Design mockups</p>
+    <h1 style="font-size: clamp(34px, 4vw, 52px); letter-spacing: -.025em">Tabellarius</h1>
+    <p class="muted" style="max-width: 46em">Static HTML mockups for the website and the Windows desktop app. All screens share <span class="mono">tokens.css</span>.</p>
+  </header>
+
+  <section class="group" aria-labelledby="g-web">
+    <h2 id="g-web">Website</h2>
+    <div class="tiles">
+      <a class="tile" href="landing.html">
+        <div class="thumb" aria-hidden="true"><iframe src="landing.html" title="" tabindex="-1" loading="lazy" style="width: 1440px; height: 900px"></iframe></div>
+        <div class="meta"><strong>Landing page</strong><span>Product promise, detections, accounts, assistant, privacy, open source, download.</span></div>
+      </a>
+    </div>
+  </section>
+
+  <section class="group" aria-labelledby="g-app">
+    <h2 id="g-app">Desktop app</h2>
+    <div class="tiles">
+      <a class="tile" href="app-prototype.html">
+        <div class="thumb" aria-hidden="true"><iframe src="app-prototype.html" title="" tabindex="-1" loading="lazy" style="width: 1472px; height: 980px"></iframe></div>
+        <div class="meta"><strong>Design A · Night courier</strong><span>The working app: folders, search, compose, sync, assistant, settings. Start here.</span></div>
+      </a>
+      <a class="tile" href="app-prototype-b.html">
+        <div class="thumb" aria-hidden="true"><iframe src="app-prototype-b.html" title="" tabindex="-1" loading="lazy" style="width: 1472px; height: 980px"></iframe></div>
+        <div class="meta"><strong>Design B · Glass HUD</strong><span>Floating glass cards, icon dock with account orbs, Ctrl+K palette, gyroscope sync loader.</span></div>
+      </a>
+      <a class="tile" href="app-prototype-c.html">
+        <div class="thumb" aria-hidden="true"><iframe src="app-prototype-c.html" title="" tabindex="-1" loading="lazy" style="width: 1472px; height: 980px"></iframe></div>
+        <div class="meta"><strong>Design C · Daylight precision</strong><span>Light, gridded, keyboard-first table, inspection report, electric-blue seal loader, dark toggle.</span></div>
+      </a>
+      <a class="tile" href="app-inbox.html">
+        <div class="thumb" aria-hidden="true"><iframe src="app-inbox.html" title="" tabindex="-1" loading="lazy"></iframe></div>
+        <div class="meta"><strong>Inbox · suspicious message</strong><span>Rail, list, reading pane and the security banner with “show what was hidden”.</span></div>
+      </a>
+      <a class="tile" href="app-sync.html">
+        <div class="thumb" aria-hidden="true"><iframe src="app-sync.html" title="" tabindex="-1" loading="lazy"></iframe></div>
+        <div class="meta"><strong>Sync · neon loader</strong><span>The centered Orbit loader with per-account progress.</span></div>
+      </a>
+      <a class="tile" href="loader-explorations.html">
+        <div class="thumb" aria-hidden="true"><iframe src="loader-explorations.html" title="" tabindex="-1" loading="lazy" style="width: 1440px; height: 900px"></iframe></div>
+        <div class="meta"><strong>Loader explorations</strong><span>Orbit, Sweep, Relay and Seal — pick one.</span></div>
+      </a>
+      <a class="tile" href="app-signin.html">
+        <div class="thumb" aria-hidden="true"><iframe src="app-signin.html" title="" tabindex="-1" loading="lazy"></iframe></div>
+        <div class="meta"><strong>First run · sign in</strong><span>Platform account, mail accounts, vault passphrase.</span></div>
+      </a>
+      <a class="tile" href="app-assistant.html">
+        <div class="thumb" aria-hidden="true"><iframe src="app-assistant.html" title="" tabindex="-1" loading="lazy"></iframe></div>
+        <div class="meta"><strong>Assistant panel</strong><span>Inbox summary and the confirm-before-acting rule.</span></div>
+      </a>
+    </div>
+  </section>
+</main>
+<script>
+  // Fit each scaled preview to its tile width.
+  function fit() {
+    document.querySelectorAll('.thumb').forEach(function (t) {
+      var f = t.querySelector('iframe');
+      t.style.setProperty('--s', String(t.clientWidth / parseFloat(getComputedStyle(f).width)));
+    });
+  }
+  window.addEventListener('resize', fit);
+  fit();
+</script>
+</body>
+</html>

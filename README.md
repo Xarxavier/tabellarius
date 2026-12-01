@@ -1,0 +1,125 @@
+# Tabellarius
+
+Free, open-source desktop mail client for Windows that reads your mailboxes **safely**: read-only access to IMAP and Microsoft accounts, phishing and hidden-content detection, an encrypted credential vault, and sanitized mail for Maiordomus, the open-source personal assistant.
+
+> Status: early development. This repository currently holds the foundation: the website (landing page, download page, sign-in) and the desktop app scaffold.
+
+The name: in a Roman household the *tabellarius* was the slave who carried the letters — a sibling of the *maiordomus* who ran the house.
+
+## How it is built
+
+- **Website** (`apps/web`) — a Rust (axum + tokio) host serving the Angular site (`FRONT/projects/web`) from the same origin, sign-in through the platform's OpenID Connect provider (no passwords stored here), `/api/**` and health endpoints. PostgreSQL in production, in-memory for local development.
+- **Desktop app** (`apps/desktop`) — a Tauri 2 app with an Angular UI (`FRONT/projects/desktop`), distributed as a Windows installer. Scaffold only for now.
+- **Shared core** (`crates/`) — hexagonal: `tabellarius-application` holds entities, ports and use cases; adapters live in `tabellarius-infrastructure-*` crates; the apps are composition roots.
+
+Contracts: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Self-hosting: [infra/README.md](infra/README.md).
+
+## Development
+
+Requirements: Rust via rustup (the toolchain is pinned in `rust-toolchain.toml`; `rustup toolchain install` fetches it), a C compiler (MSVC build tools on Windows, `build-essential` on Linux), Node.js 24.15+ or 26+ (Angular 22), PostgreSQL (optional for local runs). For the desktop app on Windows: the Microsoft C++ build tools and WebView2 (preinstalled on Windows 10/11).
+
+```sh
+# Rust: format, lint, test (server side; the desktop app is built separately)
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+
+# Frontend: test and build both apps
+cd FRONT && npm ci && npm test && npm run build
+```
+
+### Run the website locally (no real provider needed)
+
+```sh
+# 1. A local mock OpenID Connect issuer (development only, signs you in as a fake user)
+cargo run -p tabellarius-mock-oidc            # http://127.0.0.1:5201
+
+# 2. The website host, in memory, pointed at the mock issuer and the built frontend
+APP_ENVIRONMENT=Development DB_PROVIDER=InMemory WEB_ROOT=FRONT/dist/web/browser \
+OIDC_ISSUER=http://127.0.0.1:5201 OIDC_CLIENT_ID=tabellarius-dev OIDC_CLIENT_SECRET=dev-secret \
+cargo run -p tabellarius-web                  # http://localhost:5200
+
+# 3. Optional: Angular dev server with live reload, proxying /api, /auth, /health, /downloads
+cd FRONT && npm start                         # http://localhost:4220
+```
+
+To sign in through the dev server on port 4220, start the mock issuer and the host with the redirect URI `http://localhost:4220/auth/callback` (`MOCK_OIDC_REDIRECT_URI` and `OIDC_REDIRECT_URI`); the default `http://localhost:5200/auth/callback` lands on the host's own copy of the built site.
+
+Against PostgreSQL, drop `DB_PROVIDER=InMemory` and set `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`; the schema is migrated at startup. Real-database adapter tests run when `TABELLARIUS_TEST_DATABASE_URL` points at a disposable database.
+
+### Run the desktop app
+
+```sh
+cd apps/desktop && npm ci
+npm run dev        # Angular dev server (port 4221) + Tauri window
+npm run build      # Windows NSIS installer in target/release/bundle/nsis (unsigned)
+```
+
+## Configuration (website)
+
+All configuration comes from environment variables, read in one place (`apps/web/src/config.rs`). Every setting has a safe production default except the database and sign-in values; a test boots the Production configuration with only the core variables.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `APP_ENVIRONMENT` | `Production` | `Development` or `Production`. |
+| `APP_LISTEN_ADDR` | `127.0.0.1:5200` | Address the host listens on. |
+| `WEB_ROOT` | `wwwroot` | Folder with the built web frontend. |
+| `DB_PROVIDER` | `Postgres` | `Postgres`, or `InMemory` (Development only). |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | port `5432` | PostgreSQL connection (required with `Postgres`). |
+| `OIDC_ISSUER` | — | Issuer URL of the OpenID Connect provider (`https` in Production, as are all endpoints it advertises). Without the three `OIDC_ISSUER`/`OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET`, sign-in is unavailable. |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | — | Confidential client registration. |
+| `OIDC_REDIRECT_URI` | `http://localhost:5200/auth/callback` in Development | Must be `https` in Production. |
+| `OIDC_POST_LOGOUT_REDIRECT_URI` | — | Where the provider returns after sign-out (`https` in Production). |
+| `RUST_LOG` | `info` | Log filter. |
+| `ADMIN_EMAILS` | — | Comma-separated emails allowed to open the usage statistics page (`/admin/stats`). The email must be verified by the sign-in provider. Empty = nobody. |
+| `TELEMETRY_RATE_PER_MINUTE` | `120` | Usage-statistics events accepted per client IP and minute. |
+| `ADMIN_SUBS` | — | Comma-separated provider subject ids (`sub`) also allowed to open `/admin/stats` (for providers without verified emails). Admin rights are re-checked on every request. |
+| `TELEMETRY_MAX_NEW_INSTALLS_PER_HOUR` | `1000` | Global ceiling of new installs recorded per hour; extra ones are dropped (still answered `204`). |
+| `AUTH_RATE_PER_MINUTE` | `30` | Requests to `/auth/login` and `/auth/callback` per client IP and minute. |
+| `MAX_PENDING_SIGN_INS` | `10000` | Unfinished sign-ins kept at once; beyond it sign-in answers `tabSignInBusy`. |
+| `DB_SSLMODE` | `disable` on localhost, else `prefer` | Postgres TLS mode: `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`. |
+| `PUBLIC_REPOSITORY_URL` | placeholder | **Build time** (`npm run build`): "View source" link on the site. |
+
+## Privacy & statistics
+
+The desktop app sends **anonymous usage statistics** so we can see how many installs exist, how often the app is opened and which versions are still in use. It is **on by default** and turned off with one switch: *Settings › Privacy & statistics › Send anonymous usage statistics* (it stops sending immediately).
+
+Exactly five fields are sent, as JSON over HTTPS to `POST /api/telemetry/events`:
+
+| Field | Example | What it is |
+|---|---|---|
+| `installId` | `0f8fad5b-d9cb-469f-a165-70867728950e` | Random UUID created on the first run with statistics on, stored in its own file `install_id` next to the settings file (never inside the settings). |
+| `sessionId` | `7c9e6679-7425-40de-944b-e07fc1f90ae7` | Random UUID for each launch. |
+| `event` | `open` | `open` at start, `heartbeat` every 30 minutes, `close` at exit (given at most 2 seconds). |
+| `version` | `0.1.0` | App version. |
+| `os` | `windows` | Operating system family (`std::env::consts::OS`). |
+
+No timestamps, names, emails, accounts, mail content, host names or settings are sent. The server stores only these fields plus its own receive times; it never stores IP addresses or User-Agents (the IP is used only for rate limiting, in memory). Sessions are deleted after 90 days and installs not seen for 13 months. Your reverse proxy may still log client IPs in its access log: the nginx example in `infra/` logs only a truncated address.
+
+The statistics endpoint is public and unauthenticated, so the numbers are **best effort**: anyone can send events. Only `open` creates installs and sessions, a global hourly ceiling limits new installs, and requests are rate-limited per IP, but treat the dashboard as an indication, not an audit. Requests have a 20-second timeout, are never retried or queued, and redirects are not followed.
+
+**Compiled out:** the endpoint is a build-time setting. Builds made without `TABELLARIUS_STATS_URL` (an `https://` URL, set by CI) contain no endpoint and never send anything; the Settings page says so.
+
+## Self-hosting
+
+Templates for systemd, nginx, the environment file and a deploy script are in [infra/](infra/README.md). `azure-pipelines.yml` is an example CI (any CI works).
+
+## Contributing
+
+This repository is public. Before your first commit, enable the privacy hooks:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+They block commits whose diff or message contains absolute user paths, emails, phone numbers, IP addresses or private keys, and commits whose author email is not a no-reply address (set `git config user.email <id>+<login>@users.noreply.github.com`). Add any extra private terms (your project names, domains, usernames) to a `.privacy-denylist` file at the repository root, one per line — it is gitignored. Install [gitleaks](https://github.com/gitleaks/gitleaks) locally to add secret scanning to the hook; CI always runs both checks.
+
+Audit the whole tree at any time:
+
+```sh
+bash scripts/privacy-check.sh --all
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE). Tabellarius is and will remain free and open source.

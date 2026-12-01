@@ -1,0 +1,35 @@
+.page {
+  padding-top: var(--tab-space-5);
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--tab-space-2) var(--tab-space-3);
+  margin: 0 0 var(--tab-space-4);
+}
+
+dt {
+  font-weight: 600;
+}
+
+dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  margin-left: var(--tab-space-2);
+  padding: 0 var(--tab-space-2);
+  border: var(--tab-border-width) solid currentColor;
+  border-radius: var(--tab-radius);
+  color: var(--tab-color-success);
+  font-size: var(--tab-font-size-sm);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tab-space-3);
+}

@@ -1,0 +1,23 @@
+[package]
+name = "tabellarius-mock-oidc"
+description = "A tiny OpenID Connect issuer for tests and local development. Never deploy it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+rand.workspace = true
+rsa.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

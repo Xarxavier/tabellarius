@@ -1,0 +1,206 @@
+:host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  gap: 14px;
+}
+
+.rail {
+  width: 270px;
+  flex: none;
+  border-radius: var(--hud-radius-xl);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  overflow-y: auto;
+}
+
+.new {
+  width: 100%;
+}
+
+.cals {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* A rendered legend is not a flex item: its own padding spaces it from the first calendar. */
+  padding: 0 0 8px;
+  font-family: var(--hud-font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--hud-text-3);
+}
+
+.dot-orb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--hud-font-ui);
+  font-size: 10px;
+  color: #fff;
+  letter-spacing: 0;
+  font-weight: 600;
+  border: 1.5px solid color-mix(in srgb, var(--c) 70%, transparent);
+  background: radial-gradient(circle at 34% 28%, color-mix(in srgb, var(--c) 42%, #0a1022), color-mix(in srgb, var(--c) 14%, #060a16) 78%);
+  box-shadow:
+    0 0 calc(var(--hud-glow) * 16px) color-mix(in srgb, var(--c) 35%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.cal {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  color: var(--hud-text-2);
+  cursor: pointer;
+}
+
+.cal:hover {
+  background: var(--hud-tint);
+}
+
+.cal input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 2px solid var(--c);
+}
+
+.cal input:checked + .swatch {
+  background: var(--c);
+  box-shadow: 0 0 calc(var(--hud-glow) * 8px) var(--c);
+}
+
+.cal input:checked ~ * {
+  color: var(--hud-text);
+}
+
+.cal:has(input:focus-visible) {
+  outline: 2px solid var(--hud-accent-1);
+}
+
+.main {
+  flex: 1;
+  min-width: 0;
+  border-radius: var(--hud-radius-xl);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-top: 8px;
+}
+
+.cal-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px 12px;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  /* Never shrinks: the time zone label gives way first, then the switcher wraps (see below). */
+  flex: 1 0 auto;
+  min-width: 0;
+}
+
+h1 {
+  margin-left: 8px;
+  font-size: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tz {
+  /* Gives way first when the header is tight, so the title keeps its full width. */
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  color: var(--hud-text-3);
+  white-space: nowrap;
+}
+
+.ftabs {
+  display: flex;
+  gap: 3px;
+  padding: 4px;
+  border-radius: var(--hud-radius-pill);
+  background: var(--hud-well);
+  border: 1px solid var(--hud-line);
+}
+
+.ftab {
+  height: 32px;
+  border: 0;
+  border-radius: var(--hud-radius-pill);
+  background: transparent;
+  color: var(--hud-text-3);
+  cursor: pointer;
+  padding: 0 12px;
+  font-family: var(--hud-font-ui);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.ftab:hover {
+  color: var(--hud-text);
+}
+
+.ftab[aria-current='page'] {
+  color: var(--hud-text);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--hud-accent-1) 20%, transparent),
+    color-mix(in srgb, var(--hud-accent-2) 20%, transparent)
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hud-accent-1) 38%, transparent);
+}
+
+/* Narrow windows: the view switcher moves to its own line instead of squeezing the title out. */
+@media (max-width: 1279px) {
+  .cal-head {
+    flex-wrap: wrap;
+  }
+
+  .ftabs {
+    order: 3;
+  }
+}

@@ -1,0 +1,79 @@
+<p class="sr-only" id="tg-keys">Enter opens the event. Alt plus arrow keys move it by 15 minutes or one day; Alt plus Shift plus Up or Down changes its length; Delete removes it.</p>
+
+<div class="tg-head" [style.grid-template-columns]="columns()">
+  <span class="gutter"></span>
+  @for (day of view.days(); track day) {
+    <button class="day-h" type="button" [class.today]="day === view.today()" [attr.aria-label]="'Open day ' + day" (click)="openDay(day)">
+      <span class="wd">{{ weekday(day) }}</span><span class="dn">{{ dayNumber(day) }}</span>
+    </button>
+  }
+</div>
+
+<div class="allday" [style.grid-template-columns]="columns()">
+  <span class="gutter mono">ALL DAY</span>
+  @for (day of view.days(); track day) {
+    <div class="allday-cell" (dblclick)="view.createAt(day, 0, true)">
+      @for (o of allDay().get(day); track o.key) {
+        <button class="ev allday-ev" type="button" [style.--c]="color(o)" [attr.data-key]="o.key" [attr.data-uid]="o.uid" [attr.aria-label]="label(o)" (click)="open(o)" (keydown)="onEventKey($event, o)" aria-describedby="tg-keys">
+          {{ o.event.title }}
+        </button>
+      }
+    </div>
+  }
+</div>
+
+<div class="tg-scroll" #scroll>
+  <div class="tg-body" [style.grid-template-columns]="columns()" [style.height.px]="24 * hourPx" [style.--hour]="hourPx + 'px'">
+    <div class="hours" aria-hidden="true">
+      @for (h of hours; track h) {
+        @if (h > 0) {
+          <span class="hour mono" [style.top.px]="h * hourPx">{{ hourLabel(h) }}</span>
+        }
+      }
+    </div>
+    @for (day of view.days(); track day; let dayIndex = $index) {
+      <div class="col" [class.today]="day === view.today()" [attr.data-day]="day" (dblclick)="createAt($event, day)">
+        @for (p of placed().get(day); track p.occurrence.key) {
+          @let o = p.occurrence;
+          <button
+            class="ev"
+            type="button"
+            [class.dragging]="drag()?.key === o.key"
+            [class.tentative]="o.event.myResponse === 'TENTATIVE'"
+            [class.short]="p.bottom - p.top < 45"
+            [class.tiny]="p.bottom - p.top < 30"
+            [style.--c]="color(o)"
+            [style.top.px]="top(p)"
+            [style.height.px]="height(p)"
+            [style.left]="'calc(' + (p.column / p.columns) * 100 + '% + 2px)'"
+            [style.width]="'calc(' + 100 / p.columns + '% - 4px)'"
+            [style.transform]="translate(p)"
+            [attr.data-key]="o.key" [attr.data-uid]="o.uid"
+            [attr.aria-label]="label(o)"
+            aria-describedby="tg-keys"
+            (pointerdown)="startDrag($event, p, 'move', dayIndex)"
+            (pointermove)="onPointerMove($event)"
+            (pointerup)="onPointerUp(p)"
+            (pointercancel)="drag.set(null)"
+            (click)="open(o)"
+            (keydown)="onEventKey($event, o)"
+          >
+            <span class="ev-title">{{ o.event.title }}</span>
+            <span class="ev-time mono">{{ time(o) }}</span>
+            @if (o.event.location && p.bottom - p.top >= 60) {
+              <span class="ev-loc">{{ o.event.location }}</span>
+            }
+            <span
+              class="resize"
+              aria-hidden="true"
+              (pointerdown)="startDrag($event, p, 'resize', dayIndex)"
+            ></span>
+          </button>
+        }
+        @if (day === view.today()) {
+          <div class="now" [style.top.px]="(nowMinutes() / 60) * hourPx" aria-hidden="true"><span class="now-dot"></span></div>
+        }
+      </div>
+    }
+  </div>
+</div>

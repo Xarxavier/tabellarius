@@ -1,0 +1,137 @@
+<div class="c-head">
+  <h2 id="ev-title">{{ editing() ? 'Edit event' : 'New event' }}</h2>
+  <button class="icon-btn" type="button" aria-label="Close without saving" (click)="close()"><tab-icon name="x" /></button>
+</div>
+
+<div class="ev-body">
+  <label class="sr-only" for="ev-name">Title</label>
+  <input #titleInput id="ev-name" class="ev-name" type="text" placeholder="Add a title" autocomplete="off" [value]="title()" (input)="title.set(value($event))" />
+
+  @if (editing()?.event?.rrule) {
+    <p class="note"><tab-icon name="repeat" size="ico-sm" />Changes apply to every occurrence of this series.</p>
+  }
+  @if (editing()?.event?.organizer; as organizer) {
+    <p class="note"><tab-icon name="users" size="ico-sm" />Invitation from {{ organizer.name || organizer.email }} · your answer: {{ editing()?.event?.myResponse?.toLowerCase() }}</p>
+  }
+
+  <div class="row">
+    <tab-icon name="clock" />
+    <div class="grow">
+      <div class="times">
+        <label class="sr-only" for="ev-sd">Start date</label>
+        <input id="ev-sd" type="date" [value]="startDate()" (input)="startDate.set(value($event))" />
+        @if (!allDay()) {
+          <label class="sr-only" for="ev-st">Start time</label>
+          <input id="ev-st" type="time" step="900" [value]="startTime()" (input)="startTime.set(value($event))" />
+        }
+        <span class="dim">to</span>
+        <label class="sr-only" for="ev-ed">End date</label>
+        <input id="ev-ed" type="date" [value]="endDate()" (input)="endDate.set(value($event))" />
+        @if (!allDay()) {
+          <label class="sr-only" for="ev-et">End time</label>
+          <input id="ev-et" type="time" step="900" [value]="endTime()" (input)="endTime.set(value($event))" />
+        }
+      </div>
+      <div class="times">
+        <label class="check"><input type="checkbox" [checked]="allDay()" (change)="allDay.set(checked($event))" /> All day</label>
+        @if (!allDay()) {
+          <label class="inline">
+            <tab-icon name="globe" size="ico-sm" />
+            <span class="sr-only">Time zone</span>
+            <select [value]="tzid()" (change)="tzid.set(value($event))">
+              @for (zone of zones(); track zone) {
+                <option [value]="zone" [selected]="zone === tzid()">{{ zone }}</option>
+              }
+            </select>
+          </label>
+        }
+      </div>
+      @if (conflicts().length) {
+        <p class="conflict" role="status"><tab-icon name="warning" size="ico-sm" />Overlaps with {{ conflicts().join(', ') }}</p>
+      }
+    </div>
+  </div>
+
+  <div class="row">
+    <tab-icon name="repeat" />
+    <div class="grow times">
+      <label class="sr-only" for="ev-rep">Repeat</label>
+      <select id="ev-rep" [value]="repeat()" (change)="repeat.set($any(value($event)))">
+        <option value="none" [selected]="repeat() === 'none'">Does not repeat</option>
+        <option value="DAILY" [selected]="repeat() === 'DAILY'">Daily</option>
+        <option value="WEEKDAYS" [selected]="repeat() === 'WEEKDAYS'">Every weekday</option>
+        <option value="WEEKLY" [selected]="repeat() === 'WEEKLY'">Weekly</option>
+        <option value="MONTHLY" [selected]="repeat() === 'MONTHLY'">Monthly</option>
+        <option value="YEARLY" [selected]="repeat() === 'YEARLY'">Yearly</option>
+      </select>
+      @if (repeat() !== 'none' && repeat() !== 'WEEKDAYS') {
+        <label class="inline">every <input class="num" type="number" min="1" max="999" [value]="interval()" (input)="interval.set(+value($event))" /></label>
+      }
+      @if (repeat() !== 'none') {
+        <label class="sr-only" for="ev-ends">Ends</label>
+        <select id="ev-ends" [value]="ends()" (change)="ends.set($any(value($event)))">
+          <option value="never" [selected]="ends() === 'never'">Never ends</option>
+          <option value="count" [selected]="ends() === 'count'">Ends after</option>
+          <option value="until" [selected]="ends() === 'until'">Ends on</option>
+        </select>
+        @if (ends() === 'count') {
+          <label class="inline"><input class="num" type="number" min="1" max="5000" [value]="count()" (input)="count.set(+value($event))" /> times</label>
+        }
+        @if (ends() === 'until') {
+          <label class="sr-only" for="ev-until">Last date</label>
+          <input id="ev-until" type="date" [value]="untilDate()" (input)="untilDate.set(value($event))" />
+        }
+      }
+    </div>
+  </div>
+
+  <div class="row">
+    <tab-icon name="pin" />
+    <label class="sr-only" for="ev-loc">Location</label>
+    <input id="ev-loc" class="grow" type="text" placeholder="Add a location" [value]="location()" (input)="location.set(value($event))" />
+  </div>
+  <div class="row">
+    <tab-icon name="users" />
+    <label class="sr-only" for="ev-att">Attendees</label>
+    <input id="ev-att" class="grow" type="text" placeholder="Invite people (emails, comma separated)" [value]="attendees()" (input)="attendees.set(value($event))" />
+  </div>
+  <div class="row">
+    <tab-icon name="bell" />
+    <label class="sr-only" for="ev-rem">Reminder</label>
+    <select id="ev-rem" (change)="reminder.set(+value($event))">
+      @for (choice of reminderChoices; track choice.minutes) {
+        <option [value]="choice.minutes" [selected]="choice.minutes === reminder()">{{ choice.label }}</option>
+      }
+    </select>
+  </div>
+  <div class="row">
+    <tab-icon name="calendar" />
+    <label class="sr-only" for="ev-cal">Calendar</label>
+    <select id="ev-cal" (change)="calendarId.set(value($event))">
+      @for (group of calendarsByAccount(); track group.account.id) {
+        <optgroup [label]="group.account.label">
+          @for (calendar of group.calendars; track calendar.id) {
+            <option [value]="calendar.id" [selected]="calendar.id === calendarId()">{{ calendar.name }}</option>
+          }
+        </optgroup>
+      }
+    </select>
+  </div>
+  <label class="sr-only" for="ev-notes">Notes</label>
+  <textarea id="ev-notes" class="notes" placeholder="Notes" [value]="notes()" (input)="notes.set(value($event))"></textarea>
+</div>
+
+<div class="c-foot">
+  <button class="btn btn-primary" type="button" (click)="save()"><tab-icon name="check" />Save</button>
+  <span class="dim shortcut"><kbd>Ctrl</kbd>&ngsp;<kbd>Enter</kbd></span>
+  <span class="err" role="alert">{{ error() }}</span>
+  @if (editing(); as o) {
+    <span class="push"></span>
+    @if (o.event.rrule) {
+      <button class="btn btn-quiet" type="button" (click)="deleteOccurrence()">Delete this one</button>
+      <button class="btn btn-quiet" type="button" (click)="deleteSeries()"><tab-icon name="trash" />Delete series</button>
+    } @else {
+      <button class="btn btn-quiet" type="button" (click)="deleteOccurrence()"><tab-icon name="trash" />Delete</button>
+    }
+  }
+</div>
