@@ -26,6 +26,8 @@ tabellarius-mail.workspace = true
 tauri = { version = "2", features = [] }
 tokio = { workspace = true }
 tracing.workspace = true
+# Diagnostic log file (src/diagnostics.rs).
+tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
 zeroize = "1"

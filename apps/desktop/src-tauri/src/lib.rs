@@ -4,6 +4,7 @@
 //! app" and "Mail engine" in docs/ARCHITECTURE.md.
 
 pub mod auth;
+pub mod diagnostics;
 pub mod dpapi;
 pub mod locale;
 pub mod mail;
@@ -95,6 +96,8 @@ pub fn run() {
             // and writable when packaged as MSIX, where it is redirected into the package's
             // private storage and removed on uninstall. Never the install directory.
             let dir = app.path().app_local_data_dir()?;
+            // Diagnostic log (codes only, no personal data): logs/tabellarius.log.
+            diagnostics::init(&dir);
             let transport: Option<Arc<dyn stats::Transport>> = stats::compiled_endpoint()
                 .and_then(|url| stats::HttpTransport::new(url).ok())
                 .map(|t| Arc::new(t) as Arc<dyn stats::Transport>);
@@ -127,7 +130,9 @@ pub fn run() {
             mail::mail_set_flag,
             mail::mail_move,
             mail::mail_delete_permanently,
-            mail::mail_set_trusted,
+            mail::mail_trust_sender,
+            mail::mail_untrust_sender,
+            mail::mail_trusted_senders,
             mail::mail_save_draft,
             mail::mail_discard_draft,
             mail::mail_send,

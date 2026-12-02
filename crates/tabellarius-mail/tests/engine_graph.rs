@@ -62,7 +62,7 @@ async fn microsoft_sign_in_sync_and_read_only_actions() {
     let secrets = Arc::new(MemorySecretStore::default());
     let engine = engine(&graph, dir.path(), secrets.clone()).await;
 
-    let account = engine.add_microsoft_account().await.unwrap();
+    let account = engine.add_microsoft_account(None).await.unwrap();
     assert_eq!(account.email, "you@example.com");
     assert_eq!(account.provider, "microsoft");
     assert!(!account.can_modify && !account.can_send, "Mail.Read only");
@@ -198,7 +198,7 @@ async fn without_a_client_id_microsoft_is_unavailable() {
     .unwrap();
     assert!(!engine.capabilities().microsoft_available);
     assert_eq!(
-        engine.add_microsoft_account().await.unwrap_err().code,
+        engine.add_microsoft_account(None).await.unwrap_err().code,
         codes::SIGN_IN_UNAVAILABLE
     );
 }

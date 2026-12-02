@@ -1,6 +1,6 @@
 // Shapes exchanged with the Rust side (Tauri mail commands) and their mapping to the UI model.
 
-import { Account, AccountStatus, Address, Attachment, bodyFromText, ExternalImage, FolderId, Message, MessageBody } from './models';
+import { Account, AccountStatus, Address, Attachment, bodyFromText, ExternalImage, FolderId, Message, MessageBody, TrustedSender } from './models';
 import type { SecurityAssessment } from './security';
 
 export type ServerSecurity = 'tls' | 'starttls' | 'none';
@@ -96,7 +96,7 @@ export interface MessageDto {
   readonly images: readonly ExternalImage[];
   readonly security: SecurityAssessment | null;
   readonly invite: string | null;
-  readonly trusted: boolean;
+  readonly trustedSender: boolean;
   readonly draftText: string | null;
 }
 
@@ -107,6 +107,18 @@ export interface MessageBodyDto {
   readonly images: readonly ExternalImage[];
   readonly invite: string | null;
   readonly verified: boolean;
+  readonly trustedSender: boolean;
+}
+
+export interface TrustedSenderDto {
+  readonly accountId: string;
+  readonly address: string;
+  /** ISO 8601. */
+  readonly addedAt: string;
+}
+
+export function trustedSenderFromDto(dto: TrustedSenderDto): TrustedSender {
+  return { accountId: dto.accountId, address: dto.address, addedAt: new Date(dto.addedAt) };
 }
 
 /** "412 KB", "1.2 MB". */
@@ -159,7 +171,7 @@ export function messageFromDto(dto: MessageDto): Message {
     images: dto.images,
     security: dto.security,
     ...(dto.invite ? { invite: dto.invite } : {}),
-    trusted: dto.trusted,
+    trustedSender: dto.trustedSender,
   };
 }
 
@@ -174,6 +186,7 @@ export function withBody(message: Message, dto: MessageBodyDto): Message {
     attachments: dto.attachments.map(attachmentFromDto),
     images: dto.images,
     verified: dto.verified,
+    trustedSender: dto.trustedSender,
     ...(dto.invite ? { invite: dto.invite } : {}),
   };
 }

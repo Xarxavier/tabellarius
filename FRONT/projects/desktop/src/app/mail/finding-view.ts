@@ -4,6 +4,7 @@ import { Icon, IconName } from '@tab/ui';
 import { I18n, MessagePart } from '../i18n';
 import { ConfusableText } from './confusable-text';
 import {
+  AUTH_METHOD_NAMES,
   CharacterSubstitution,
   codePointLabel,
   FILE_TYPES,
@@ -24,6 +25,7 @@ const ICONS: Record<Finding['kind'], IconName> = {
   alternativeMismatch: 'eyeOff',
   senderMismatch: 'at',
   unchecked: 'warning',
+  trustedSenderAuthFailed: 'spam',
 };
 
 /** One finding of the security scan, explained in plain words from its typed evidence. */
@@ -31,7 +33,11 @@ const ICONS: Record<Finding['kind'], IconName> = {
   selector: 'tab-finding',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ConfusableText, Icon],
-  host: { '[class.risk]': 'finding().severity === "critical"', '[attr.data-kind]': 'finding().kind' },
+  host: {
+    '[class.risk]': 'finding().severity === "critical"',
+    '[class.info]': 'finding().severity === "info"',
+    '[attr.data-kind]': 'finding().kind',
+  },
   template: `
     <span class="f-n" aria-hidden="true">{{ number() }}</span>
     <tab-icon [name]="icon()" />
@@ -80,13 +86,18 @@ const ICONS: Record<Finding['kind'], IconName> = {
       border-color: rgba(255, 143, 128, 0.35);
       color: var(--hud-risk);
     }
+    /* Informational (a trusted sender): calm, not a warning. */
+    :host(.info) {
+      border-color: var(--hud-line);
+      color: var(--hud-text-2);
+    }
     .f-n {
       font-family: var(--hud-font-mono);
       font-size: 11px;
       opacity: 0.8;
       margin-top: 3px;
     }
-    :host(:not(.risk)) .f-n {
+    :host(:not(.risk):not(.info)) .f-n {
       color: var(--hud-warn-text);
     }
     /* tab-icon renders display: contents, so the box rule targets its svg. */
@@ -168,6 +179,12 @@ export class FindingView {
         return i18n.parts(f.reason === 'displayNameSpoof' ? 'mail.finding.displayNameSpoof' : 'mail.finding.replyToMismatch');
       case 'unchecked':
         return [{ text: i18n.t(UNCHECKED_TEXT[f.reason]) }];
+      case 'trustedSenderAuthFailed': {
+        const methods = new Intl.ListFormat(i18n.locale(), { type: 'conjunction' }).format(
+          f.failed.map((m) => AUTH_METHOD_NAMES[m] ?? m),
+        );
+        return [{ text: i18n.t('mail.finding.trustedSenderAuthFailed', { methods }) }];
+      }
     }
   });
 

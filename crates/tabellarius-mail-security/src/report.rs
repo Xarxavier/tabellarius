@@ -16,6 +16,7 @@ const MAX_LAYER_INVISIBLE: usize = 24;
 
 pub(crate) const SUSPICIOUS_HEADLINE: &str = "This message looks like phishing";
 pub(crate) const CAUTION_HEADLINE: &str = "This message hides or disguises something";
+pub(crate) const INFORMATIONAL_HEADLINE: &str = "From a sender you trust";
 pub(crate) const SUMMARY: &str =
     "Nothing has been opened. Links and attachments stay blocked until you decide.";
 
@@ -83,32 +84,51 @@ impl Report {
         append_segments(&mut layer.segments, raw);
     }
 
-    /// `None` when nothing was found. Verdict: suspicious when any finding is critical or there
-    /// are two findings or more (independent signals compound), caution otherwise.
+    /// `None` when nothing was found. Verdict: see [`verdict`].
     pub fn assessment(mut self) -> Option<SecurityAssessment> {
         if self.findings.is_empty() {
             return None;
         }
-        self.findings
-            .sort_by_key(|f| std::cmp::Reverse(f.severity()));
-        let suspicious = self.findings.len() >= 2
-            || self
-                .findings
-                .iter()
-                .any(|f| f.severity() == Severity::Critical);
-        let (verdict, headline) = if suspicious {
-            (Verdict::Suspicious, SUSPICIOUS_HEADLINE)
-        } else {
-            (Verdict::Caution, CAUTION_HEADLINE)
-        };
         self.layers.retain(|l| !l.segments.is_empty());
-        Some(SecurityAssessment {
-            verdict,
-            headline: headline.to_string(),
-            summary: SUMMARY.to_string(),
-            findings: self.findings,
-            hidden_layers: self.layers,
-        })
+        Some(build(self.findings, self.layers))
+    }
+}
+
+/// The verdict of a set of findings: suspicious when any finding is critical or two findings or
+/// more drive the verdict (independent signals compound), caution with one warning, informational
+/// when every finding is informational. [`Severity::Info`] findings never drive the verdict.
+pub(crate) fn verdict(findings: &[Finding]) -> Verdict {
+    let drivers = findings
+        .iter()
+        .filter(|f| f.severity() != Severity::Info)
+        .collect::<Vec<_>>();
+    if drivers.len() >= 2 || drivers.iter().any(|f| f.severity() == Severity::Critical) {
+        Verdict::Suspicious
+    } else if drivers.is_empty() {
+        Verdict::Informational
+    } else {
+        Verdict::Caution
+    }
+}
+
+/// An assessment of these findings (most severe first) and hidden layers.
+pub(crate) fn build(
+    mut findings: Vec<Finding>,
+    hidden_layers: Vec<HiddenLayer>,
+) -> SecurityAssessment {
+    findings.sort_by_key(|f| std::cmp::Reverse(f.severity()));
+    let verdict = verdict(&findings);
+    let headline = match verdict {
+        Verdict::Suspicious => SUSPICIOUS_HEADLINE,
+        Verdict::Caution => CAUTION_HEADLINE,
+        Verdict::Informational => INFORMATIONAL_HEADLINE,
+    };
+    SecurityAssessment {
+        verdict,
+        headline: headline.to_string(),
+        summary: SUMMARY.to_string(),
+        findings,
+        hidden_layers,
     }
 }
 

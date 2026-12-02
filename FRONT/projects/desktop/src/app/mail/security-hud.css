@@ -168,3 +168,26 @@
     transform: translateY(4px);
   }
 }
+
+/* Informational (a trusted sender): a quiet reveal on its own, not part of an alert. */
+.scan.info {
+  border: 1px solid var(--hud-line);
+  border-radius: var(--hud-radius-l);
+  background: rgba(6, 10, 22, 0.5);
+}
+
+.scan.info summary {
+  color: var(--hud-text-2);
+}
+
+.scan.info summary:hover {
+  background: rgba(150, 180, 255, 0.04);
+}
+
+.scan.info .scan-body {
+  border-color: var(--hud-line);
+}
+
+.info-findings {
+  padding: 0;
+}

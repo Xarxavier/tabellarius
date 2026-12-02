@@ -1,6 +1,6 @@
 import { InjectionToken, Signal, signal } from '@angular/core';
 
-import { Account, Attachment, FolderId, Message, readOnlyReason } from './models';
+import { Account, Attachment, FolderId, Message, readOnlyReason, TrustedSender } from './models';
 
 /** Reverts the change it was returned for. Calling it twice has no further effect. */
 export type Undo = () => void;
@@ -52,7 +52,15 @@ export abstract class MailStore {
   abstract toggleFlag(id: string): boolean;
   /** Moving to Trash what is already in Trash deletes it permanently. */
   abstract move(ids: readonly string[], target: FolderId): MoveResult;
-  abstract setTrusted(id: string, trusted: boolean): Undo;
+  /** The From addresses the user trusts, per account. */
+  abstract readonly trustedSenders: Signal<readonly TrustedSender[]>;
+  /**
+   * Trusts every message (existing and future) of the account from exactly this address. The
+   * engine recomputes the messages' security; the undo stops trusting it.
+   */
+  abstract trustSender(accountId: string, address: string): Undo;
+  /** Stops trusting the address; the undo trusts it again. */
+  abstract untrustSender(accountId: string, address: string): Undo;
   abstract saveDraft(draft: Draft): Message;
   abstract discardDraft(id: string): Undo;
   /** Sends (removing the draft it came from, if any). */

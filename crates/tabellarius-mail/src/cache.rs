@@ -25,7 +25,9 @@ pub const MAX_RAW_BYTES: usize = 4 * 1024 * 1024;
 /// Total raw bytes kept; the oldest bodies are dropped beyond it (headers and results stay).
 pub const MAX_TOTAL_RAW_BYTES: i64 = 512 * 1024 * 1024;
 
-/// 2: encrypted store with the account list (1 was the unencrypted cache, discarded on upgrade).
+/// 2: the encrypted store (account list, trusted senders, `meta`). 1 was the unencrypted cache,
+/// which is discarded on upgrade (never migrated: it cannot be opened with the store key), so its
+/// per-message trust flags do not carry over to `trusted_senders`.
 const SCHEMA_VERSION: i32 = 2;
 
 /// Version of the detector's results kept in `messages.inspection`. Raising it re-inspects the
@@ -59,7 +61,6 @@ create table if not exists messages (
     size integer not null default 0,
     unread integer not null default 0,
     flagged integer not null default 0,
-    trusted integer not null default 0,
     local_only integer not null default 0,
     pending integer not null default 0,
     preview text not null default '',
@@ -80,6 +81,12 @@ create table if not exists accounts (
     id text primary key,
     position integer not null,
     config text not null
+);
+create table if not exists trusted_senders (
+    account_id text not null,
+    address text not null,
+    added_at integer not null,
+    primary key (account_id, address)
 );
 ";
 
@@ -150,7 +157,6 @@ pub struct CachedMessage {
     pub subject: String,
     pub unread: bool,
     pub flagged: bool,
-    pub trusted: bool,
     pub local_only: bool,
     pub preview: String,
     /// JSON of `tabellarius_mail_security::Inspection`, once the body was scanned.
@@ -160,7 +166,7 @@ pub struct CachedMessage {
     pub size: u64,
 }
 
-const MESSAGE_COLUMNS: &str = "id, account_id, folder, uid, remote_id, message_id, date, from_name, from_email, to_text, cc_text, subject, unread, flagged, trusted, local_only, preview, inspection, draft_text, size";
+const MESSAGE_COLUMNS: &str = "id, account_id, folder, uid, remote_id, message_id, date, from_name, from_email, to_text, cc_text, subject, unread, flagged, local_only, preview, inspection, draft_text, size";
 
 fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<CachedMessage> {
     let folder: String = row.get(2)?;
@@ -179,13 +185,22 @@ fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<CachedMessage> {
         subject: row.get(11)?,
         unread: row.get(12)?,
         flagged: row.get(13)?,
-        trusted: row.get(14)?,
-        local_only: row.get(15)?,
-        preview: row.get(16)?,
-        inspection: row.get(17)?,
-        draft_text: row.get(18)?,
-        size: row.get::<_, i64>(19)?.max(0) as u64,
+        local_only: row.get(14)?,
+        preview: row.get(15)?,
+        inspection: row.get(16)?,
+        draft_text: row.get(17)?,
+        size: row.get::<_, i64>(18)?.max(0) as u64,
     })
+}
+
+/// A From address the user trusts for one account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedSender {
+    pub account_id: String,
+    /// Normalized ([`crate::trust::normalize_address`]).
+    pub address: String,
+    /// Unix seconds.
+    pub added_at: i64,
 }
 
 pub struct Cache {
@@ -664,13 +679,45 @@ impl Cache {
         })
     }
 
-    pub fn set_trusted(&self, id: i64, trusted: bool) -> MailResult<()> {
+    // ---- trusted senders ---------------------------------------------------------------------
+
+    /// Every trusted sender, by account then address.
+    pub fn trusted_senders(&self) -> MailResult<Vec<TrustedSender>> {
+        self.with(|c| {
+            let mut statement = c.prepare(
+                "select account_id, address, added_at from trusted_senders order by account_id, address",
+            )?;
+            statement
+                .query_map([], |r| {
+                    Ok(TrustedSender {
+                        account_id: r.get(0)?,
+                        address: r.get(1)?,
+                        added_at: r.get(2)?,
+                    })
+                })?
+                .collect()
+        })
+    }
+
+    /// Adds a normalized address; false when it was already trusted (its date is kept).
+    pub fn trust_sender(&self, account: &str, address: &str, added_at: i64) -> MailResult<bool> {
         self.with(|c| {
             c.execute(
-                "update messages set trusted = ?2 where id = ?1",
-                params![id, trusted],
+                "insert or ignore into trusted_senders (account_id, address, added_at) values (?1, ?2, ?3)",
+                params![account, address, added_at],
             )
-            .map(drop)
+            .map(|n| n > 0)
+        })
+    }
+
+    /// Removes a normalized address; false when it was not trusted.
+    pub fn untrust_sender(&self, account: &str, address: &str) -> MailResult<bool> {
+        self.with(|c| {
+            c.execute(
+                "delete from trusted_senders where account_id = ?1 and address = ?2",
+                params![account, address],
+            )
+            .map(|n| n > 0)
         })
     }
 
@@ -728,6 +775,10 @@ impl Cache {
                 params![account],
             )?;
             c.execute("delete from accounts where id = ?1", params![account])?;
+            c.execute(
+                "delete from trusted_senders where account_id = ?1",
+                params![account],
+            )?;
             // Remove the account's data from the WAL and free pages too, not only from the tables.
             c.execute_batch("pragma wal_checkpoint(TRUNCATE); vacuum;")
         })
@@ -1001,9 +1052,32 @@ mod tests {
                 },
             )
             .unwrap();
+        cache.trust_sender("a", "x@example.com", 1).unwrap();
+        cache.trust_sender("b", "x@example.com", 1).unwrap();
         cache.delete_account("a").unwrap();
         assert!(cache.list().unwrap().iter().all(|m| m.account_id == "b"));
         assert_eq!(cache.folder_state("a", FolderRole::Inbox).unwrap(), None);
+        let left = cache.trusted_senders().unwrap();
+        assert_eq!(1, left.len());
+        assert_eq!("b", left[0].account_id);
+    }
+
+    #[test]
+    fn trusting_twice_keeps_one_entry_and_untrusting_removes_it() {
+        let cache = Cache::in_memory().unwrap();
+        assert!(cache.trust_sender("a", "x@example.com", 10).unwrap());
+        assert!(!cache.trust_sender("a", "x@example.com", 20).unwrap());
+        assert_eq!(
+            vec![TrustedSender {
+                account_id: "a".into(),
+                address: "x@example.com".into(),
+                added_at: 10,
+            }],
+            cache.trusted_senders().unwrap()
+        );
+        assert!(cache.untrust_sender("a", "x@example.com").unwrap());
+        assert!(!cache.untrust_sender("a", "x@example.com").unwrap());
+        assert!(cache.trusted_senders().unwrap().is_empty());
     }
 
     // ---- encryption at rest ----------------------------------------------------------------
@@ -1049,6 +1123,42 @@ mod tests {
                 .map(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
                 .unwrap_or(false)
         })
+    }
+
+    #[test]
+    fn a_new_encrypted_store_has_the_whole_current_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cache, start) = Cache::open(dir.path(), &FakeProtector(1)).unwrap();
+        assert_eq!(start, CacheStart::Created);
+        let (tables, version, inspector) = cache
+            .with(|c| {
+                let mut stmt =
+                    c.prepare("select name from sqlite_schema where type = 'table' order by name")?;
+                let tables: Vec<String> = stmt
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                let version: i32 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
+                let inspector: i64 =
+                    c.query_row("select value from meta where key = 'inspector'", [], |r| {
+                        r.get(0)
+                    })?;
+                Ok((tables, version, inspector))
+            })
+            .unwrap();
+        for table in ["accounts", "folders", "messages", "meta", "trusted_senders"] {
+            assert!(
+                tables.iter().any(|t| t == table),
+                "{table} missing: {tables:?}"
+            );
+        }
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(inspector, INSPECTOR_VERSION);
+        assert!(cache.trust_sender("acc", "x@example.com", 1).unwrap());
+        drop(cache);
+        // Reopened with its key: the trusted sender is still there.
+        let (cache, start) = Cache::open(dir.path(), &FakeProtector(1)).unwrap();
+        assert_eq!(start, CacheStart::Opened);
+        assert_eq!(cache.trusted_senders().unwrap().len(), 1);
     }
 
     #[test]

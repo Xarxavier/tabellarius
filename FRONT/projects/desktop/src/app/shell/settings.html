@@ -48,6 +48,25 @@
         }
       </div>
     </fieldset>
+    <div class="trusted" role="group" aria-labelledby="s-trusted">
+      <h3 id="s-trusted">{{ 'settings.trustedSenders' | t }}</h3>
+      <p class="muted small">{{ 'settings.trustedSendersText' | t }}</p>
+      @for (row of trustedRows(); track row.key) {
+        <div class="acct-row">
+          <span class="orb" [style.--c]="row.account?.color ?? null" aria-hidden="true">{{ row.account?.label?.charAt(0) ?? '' }}</span>
+          <span class="grow"><span class="mono">{{ row.sender.address }}</span> <span class="dim">· {{ row.account?.email ?? row.sender.accountId }}</span></span>
+          @if (confirmUntrust() === row.key) {
+            <button class="btn btn-quiet confirm" type="button" (click)="untrust(row)" (blur)="cancelUntrust(row.key)">{{ 'settings.untrustConfirm' | t }}</button>
+          } @else {
+            <button class="icon-btn" type="button" [attr.aria-label]="'settings.untrust' | t: { a: row.sender.address }" (click)="untrust(row)">
+              <tab-icon name="x" size="ico-sm" />
+            </button>
+          }
+        </div>
+      } @empty {
+        <p class="muted small">{{ 'settings.trustedSendersEmpty' | t }}</p>
+      }
+    </div>
   </section>
 
   <section class="set-sec" aria-labelledby="s-lang">

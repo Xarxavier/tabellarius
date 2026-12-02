@@ -104,6 +104,12 @@ export const shellEn = {
   'settings.level.balancedText': 'Block images and risky links; you decide per message.',
   'settings.level.strict': 'Strict',
   'settings.level.strictText': 'Images always blocked; suspicious mail goes straight to Spam.',
+  'settings.trustedSenders': 'Trusted senders',
+  'settings.trustedSendersText':
+    'Messages from these exact addresses are not flagged, unless the receiving server reports that authentication failed or an attachment is risky. Kept only on this PC.',
+  'settings.trustedSendersEmpty': 'No trusted senders yet. Use “I trust this sender” on a flagged message.',
+  'settings.untrust': 'Stop trusting {a}',
+  'settings.untrustConfirm': 'Stop trusting?',
   'settings.language': 'Language',
   'settings.languageSystem': 'Match system',
   'settings.languageSystemText': 'Currently {l}, from your system language.',
@@ -308,6 +314,12 @@ export const shellEs: Translation<typeof shellEn> = {
   'settings.level.strict': 'Estricto',
   'settings.level.strictText':
     'Imágenes siempre bloqueadas; el correo sospechoso va directo a Spam.',
+  'settings.trustedSenders': 'Remitentes de confianza',
+  'settings.trustedSendersText':
+    'Los mensajes de estas direcciones exactas no se marcan, salvo que el servidor de recepción indique que la autenticación ha fallado o que un adjunto sea de riesgo. Solo se guardan en este equipo.',
+  'settings.trustedSendersEmpty': 'Aún no hay remitentes de confianza. Use «Confío en este remitente» en un mensaje marcado.',
+  'settings.untrust': 'Dejar de confiar en {a}',
+  'settings.untrustConfirm': '¿Dejar de confiar?',
   'settings.language': 'Idioma',
   'settings.languageSystem': 'Usar el idioma del sistema',
   'settings.languageSystemText': 'Ahora: {l}, según el idioma del sistema.',

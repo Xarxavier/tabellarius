@@ -66,7 +66,7 @@
         <span>
           <strong>{{ m.from.name }}</strong>
           <span class="mono muted addr">&lt;<tab-confusable-text [text]="m.from.email" />&gt;</span>
-          @if (m.verified && !m.security) {
+          @if (m.verified && !flagged()) {
             <tab-badge class="verified" tone="ok"><tab-icon name="shieldOk" size="ico-sm" />{{ 'mail.badge.verifiedSender' | t }}</tab-badge>
           }
         </span>
@@ -76,12 +76,15 @@
 
     @if (flagged()) {
       <tab-security-hud [message]="m" />
-    } @else if (m.security && m.trusted) {
+    } @else if (m.trustedSender) {
       <div class="trusted-note">
         <tab-icon name="shieldOk" />
         <span>{{ 'mail.sheet.trustedNote' | t }}</span>
-        <button class="btn btn-quiet" type="button" (click)="actions.untrust(m.id)">{{ 'mail.sheet.showFindings' | t }}</button>
+        <button class="btn btn-quiet" type="button" (click)="actions.untrust(m)">{{ 'mail.sheet.stopTrusting' | t }}</button>
       </div>
+      @if (m.security) {
+        <tab-security-hud [message]="m" />
+      }
     }
 
     @if (m.invite) {

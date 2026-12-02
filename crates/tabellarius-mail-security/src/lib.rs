@@ -6,6 +6,8 @@
 //! the remote images it references (never fetched), and, when something is hidden or disguised, a
 //! [`SecurityAssessment`] with typed findings and the hidden content decoded as inert text.
 //!
+//! [`apply_trusted_sender`] adjusts an assessment for a sender the user trusts, at read time.
+//!
 //! Everything is bounded: input sizes ([`InspectLimits`]), MIME depth and part count, HTML
 //! nesting, style rules and selector matching work, links, previews. When a bound stops the
 //! analysis, the unchecked part is never shown as if it were safe and the message is flagged.
@@ -19,9 +21,11 @@ mod model;
 mod report;
 mod style;
 mod text;
+mod trust;
 mod unicode;
 
 pub use model::*;
+pub use trust::apply_trusted_sender;
 
 use deception::{alternative_mismatch, attachment_risk, is_archive};
 use report::Report;
@@ -57,6 +61,8 @@ impl Inspection {
             images: Vec::new(),
             invite: None,
             verified: false,
+            auth: None,
+            auth_checked: true,
         }
     }
 }
@@ -193,7 +199,11 @@ pub fn inspect(raw_rfc822: &[u8], limits: &InspectLimits) -> Inspection {
         attachments,
         images,
         invite: mail.invite,
-        verified: mail.verified,
+        verified: mail
+            .auth
+            .is_some_and(|auth| auth.dmarc == AuthOutcome::Pass),
+        auth: mail.auth,
+        auth_checked: true,
     }
 }
 

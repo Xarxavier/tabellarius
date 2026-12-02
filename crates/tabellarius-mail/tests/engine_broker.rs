@@ -1,14 +1,15 @@
 //! Microsoft accounts connected to Windows, through a fake system account broker and the mocked
 //! Graph: listing, adding silently or with the broker's dialog, background sync that never shows
-//! UI, no secrets stored, removal.
+//! UI, no secrets stored, removal, and the browser fallback when Windows fails.
 
 mod support;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use support::fake_graph::FakeGraph;
 use tabellarius_mail::broker::{AccountBroker, BrokerAccount, BrokerAccountKind, BrokerToken};
-use tabellarius_mail::credentials::MemorySecretStore;
+use tabellarius_mail::credentials::{MemorySecretStore, SecretStore, refresh_token_key};
 use tabellarius_mail::model::{AccountStatus, AccountSyncProgress, FolderRole};
 use tabellarius_mail::oauth::OAuthConfig;
 use tabellarius_mail::{Engine, EngineConfig, EngineEvents, MailError, MailResult, codes};
@@ -19,7 +20,18 @@ impl EngineEvents for Quiet {
     fn mail_changed(&self) {}
 }
 
+/// Counts the "continuing in your browser" notices.
+struct Events(Arc<FakeBroker>);
+impl EngineEvents for Events {
+    fn sync_progress(&self, _: &[AccountSyncProgress]) {}
+    fn mail_changed(&self) {}
+    fn sign_in_fallback(&self) {
+        self.0.log.lock().unwrap().fallbacks += 1;
+    }
+}
+
 const WORK_ID: &str = "organizations|work-1";
+const PERSONAL_ID: &str = "consumers|personal-1";
 const SCOPES: &str = "offline_access User.Read Mail.Read Calendars.ReadWrite";
 
 #[derive(Default)]
@@ -27,12 +39,17 @@ struct BrokerLog {
     silent: usize,
     interactive: Vec<Option<String>>,
     scopes: Vec<String>,
+    fallbacks: usize,
+    /// Authorization URLs the "system browser" opened (fallbacks).
+    browser: Vec<String>,
 }
 
-/// Hands out tokens the fake Graph accepts. `silent_fails`: Windows wants the user.
+/// Hands out tokens the fake Graph accepts. `silent_fails`: Windows wants the user;
+/// `interactive_error`: the Windows dialog fails with that code.
 struct FakeBroker {
     graph: support::fake_graph::Shared,
     silent_fails: Mutex<bool>,
+    interactive_error: Mutex<Option<&'static str>>,
     log: Mutex<BrokerLog>,
 }
 
@@ -41,6 +58,7 @@ impl FakeBroker {
         Arc::new(Self {
             graph: graph.state.clone(),
             silent_fails: Mutex::new(false),
+            interactive_error: Mutex::new(None),
             log: Mutex::new(BrokerLog::default()),
         })
     }
@@ -75,7 +93,7 @@ impl AccountBroker for FakeBroker {
     }
 
     async fn token_silent(&self, account_id: &str, scopes: &str) -> MailResult<BrokerToken> {
-        assert_eq!(account_id, WORK_ID);
+        assert!(account_id == WORK_ID || account_id == PERSONAL_ID);
         {
             let mut log = self.log.lock().unwrap();
             log.silent += 1;
@@ -100,10 +118,13 @@ impl AccountBroker for FakeBroker {
             .unwrap()
             .interactive
             .push(account_id.map(str::to_string));
+        if let Some(code) = *self.interactive_error.lock().unwrap() {
+            return Err(MailError::new(code, "The Windows dialog failed."));
+        }
         let account = match account_id {
             Some(_) => Self::work_account(),
             None => BrokerAccount {
-                id: "consumers|personal-1".into(),
+                id: PERSONAL_ID.into(),
                 email: "you@example.com".into(),
                 display_name: "You".into(),
                 kind: BrokerAccountKind::Personal,
@@ -111,6 +132,40 @@ impl AccountBroker for FakeBroker {
         };
         Ok((account, self.issue("ui")))
     }
+}
+
+/// The "system browser" of a fallback: records the URL, consents and follows the loopback
+/// redirect (PKCE against the mocked identity platform).
+fn browser(
+    graph: &FakeGraph,
+    broker: Option<Arc<FakeBroker>>,
+) -> tabellarius_mail::engine::BrowserOpener {
+    let state = graph.state.clone();
+    Arc::new(move |authorize: &str| {
+        let broker = broker
+            .as_ref()
+            .expect("no browser without a broker in these tests");
+        broker
+            .log
+            .lock()
+            .unwrap()
+            .browser
+            .push(authorize.to_string());
+        let url = url::Url::parse(authorize).unwrap();
+        let q: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        state.lock().unwrap().challenge = Some(q["code_challenge"].clone());
+        let callback = format!("{}?code=test-code&state={}", q["redirect_uri"], q["state"]);
+        tokio::spawn(async move { reqwest::get(callback).await.map(drop) });
+        Ok(())
+    })
+}
+
+fn query(url: &str) -> HashMap<String, String> {
+    url::Url::parse(url)
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect()
 }
 
 fn engine(
@@ -128,12 +183,15 @@ fn engine(
                 authority: graph.origin.clone(),
                 scopes: SCOPES.into(),
             }),
-            open_browser: Arc::new(|_| panic!("the browser is not used for Windows accounts")),
-            broker: broker.map(|b| b as Arc<dyn AccountBroker>),
+            open_browser: browser(graph, broker.clone()),
+            broker: broker.clone().map(|b| b as Arc<dyn AccountBroker>),
             key_protector: support::protector::protector(),
         },
         secrets,
-        Arc::new(Quiet),
+        match broker {
+            Some(b) => Arc::new(Events(b)) as Arc<dyn EngineEvents>,
+            None => Arc::new(Quiet),
+        },
     )
     .unwrap()
 }
@@ -191,6 +249,8 @@ async fn adds_a_windows_account_silently_syncs_and_stores_no_secret() {
     engine.remove_account(&account.id).await.unwrap();
     assert!(engine.accounts().is_empty());
     assert!(secrets.keys().is_empty());
+    let log = broker.log.lock().unwrap();
+    assert!(log.browser.is_empty() && log.fallbacks == 0);
 }
 
 #[tokio::test]
@@ -269,4 +329,112 @@ async fn without_a_broker_windows_accounts_are_unavailable() {
             .code,
         codes::SIGN_IN_UNAVAILABLE
     );
+}
+
+#[tokio::test]
+async fn a_personal_account_windows_cannot_sign_in_continues_in_the_browser_with_a_hint() {
+    let graph = FakeGraph::start("User.Read Mail.Read offline_access").await;
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let broker = FakeBroker::new(&graph);
+    let engine = engine(&graph, dir.path(), secrets.clone(), Some(broker.clone()));
+    let added = engine.add_windows_account(None).await.unwrap();
+
+    // Signing in again: the silent request fails; a personal account skips the Windows dialog
+    // (0x80048820 on some machines) and goes to the browser at that address.
+    *broker.silent_fails.lock().unwrap() = true;
+    let again = engine.add_windows_account(Some(PERSONAL_ID)).await.unwrap();
+    assert_eq!(again.id, added.id);
+    let log = broker.log.lock().unwrap();
+    assert_eq!(log.interactive, vec![None], "no second Windows dialog");
+    assert_eq!(log.fallbacks, 1);
+    assert_eq!(log.browser.len(), 1);
+    let q = query(&log.browser[0]);
+    assert_eq!(q["login_hint"], "you@example.com");
+    assert!(!q.contains_key("prompt"));
+    drop(log);
+    // Now a browser account: refresh token stored, no broker id.
+    assert_eq!(
+        secrets
+            .get(&refresh_token_key(&added.id))
+            .unwrap()
+            .as_deref()
+            .map(String::as_str),
+        Some("rt-1")
+    );
+    let saved = support::protector::stored_accounts(dir.path());
+    assert!(!saved.contains(PERSONAL_ID));
+}
+
+#[tokio::test]
+async fn the_personal_account_dialog_failing_continues_in_the_browser() {
+    let graph = FakeGraph::start("User.Read Mail.Read offline_access").await;
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let broker = FakeBroker::new(&graph);
+    *broker.interactive_error.lock().unwrap() = Some(codes::SIGN_IN_FAILED);
+    let engine = engine(&graph, dir.path(), secrets.clone(), Some(broker.clone()));
+
+    let account = engine.add_windows_account(None).await.unwrap();
+    assert_eq!(account.email, "you@example.com");
+    let log = broker.log.lock().unwrap();
+    assert_eq!(log.fallbacks, 1);
+    let q = query(&log.browser[0]);
+    assert!(!q.contains_key("login_hint"), "address unknown");
+    assert_eq!(q["prompt"], "select_account");
+}
+
+#[tokio::test]
+async fn cancelling_the_windows_dialog_does_not_open_the_browser() {
+    let graph = FakeGraph::start("unused").await;
+    let dir = tempfile::tempdir().unwrap();
+    let broker = FakeBroker::new(&graph);
+    *broker.interactive_error.lock().unwrap() = Some(codes::SIGN_IN_CANCELLED);
+    let engine = engine(
+        &graph,
+        dir.path(),
+        Arc::new(MemorySecretStore::default()),
+        Some(broker.clone()),
+    );
+    assert_eq!(
+        engine.add_windows_account(None).await.unwrap_err().code,
+        codes::SIGN_IN_CANCELLED
+    );
+    *broker.silent_fails.lock().unwrap() = true;
+    assert_eq!(
+        engine
+            .add_windows_account(Some(WORK_ID))
+            .await
+            .unwrap_err()
+            .code,
+        codes::SIGN_IN_CANCELLED
+    );
+    let log = broker.log.lock().unwrap();
+    assert_eq!(log.interactive.len(), 2);
+    assert!(log.browser.is_empty() && log.fallbacks == 0);
+    assert!(engine.accounts().is_empty());
+}
+
+#[tokio::test]
+async fn a_work_account_tries_the_windows_dialog_then_the_browser() {
+    let graph = FakeGraph::start("User.Read Mail.Read offline_access").await;
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let broker = FakeBroker::new(&graph);
+    *broker.silent_fails.lock().unwrap() = true;
+    *broker.interactive_error.lock().unwrap() = Some(codes::SIGN_IN_FAILED);
+    let engine = engine(&graph, dir.path(), secrets.clone(), Some(broker.clone()));
+
+    let account = engine.add_windows_account(Some(WORK_ID)).await.unwrap();
+    assert_eq!(account.email, "you@example.com");
+    let log = broker.log.lock().unwrap();
+    assert_eq!(
+        log.interactive,
+        vec![Some(WORK_ID.to_string())],
+        "WAM first"
+    );
+    assert_eq!(log.fallbacks, 1);
+    assert_eq!(query(&log.browser[0])["login_hint"], "you@example.com");
+    drop(log);
+    assert_eq!(secrets.keys(), vec![refresh_token_key(&account.id)]);
 }

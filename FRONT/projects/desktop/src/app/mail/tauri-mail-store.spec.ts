@@ -48,7 +48,7 @@ function message(partial: Partial<MessageDto> = {}): MessageDto {
     images: [],
     security: null,
     invite: null,
-    trusted: false,
+    trustedSender: false,
     draftText: null,
     ...partial,
   };
@@ -204,7 +204,7 @@ describe('TauriMailStore', () => {
     store.move(['m1'], 'archive');
     store.toggleFlag('m1');
     expect(byId(store, 'm1')).toMatchObject({ unread: true, folder: 'inbox', flagged: false });
-    expect(bridge.calls.map((c) => c.command).filter((c) => c !== 'mail_accounts' && c !== 'mail_messages')).toEqual([]);
+    expect(bridge.calls.map((c) => c.command).filter((c) => !['mail_accounts', 'mail_messages', 'mail_trusted_senders'].includes(c))).toEqual([]);
 
     TestBed.inject(MailActions).archive(['m1']);
     expect(toastTexts()).toEqual(['you@example.com is connected read-only: messages can’t be changed from Tabellarius']);
@@ -241,6 +241,7 @@ describe('TauriMailStore', () => {
       images: [{ source: 'img.example.com' }],
       invite: null,
       verified: false,
+      trustedSender: false,
     };
     bridge.handlers['mail_message_body'] = () => body;
     const store = await setUp();
@@ -271,5 +272,57 @@ describe('TauriMailStore', () => {
     const name = await store.saveAttachment('m1', byId(store, 'm1')!.attachments[0]!);
     expect(name).toBe('policy (1).pdf');
     expect(bridge.callsOf('mail_save_attachment')).toEqual([{ id: 'm1', index: 0 }]);
+  });
+  describe('trusted senders', () => {
+    const trusted = [{ accountId: 'a1', address: 'ana@example.com', addedAt: '2026-11-18T10:00:00Z' }];
+
+    it('loads the list with the mailbox', async () => {
+      bridge.handlers['mail_trusted_senders'] = () => trusted;
+      const store = await setUp();
+      expect(store.trustedSenders()).toEqual([
+        { accountId: 'a1', address: 'ana@example.com', addedAt: new Date('2026-11-18T10:00:00Z') },
+      ]);
+    });
+
+    it('trusts through the engine, reloads the recomputed messages, and undo untrusts', async () => {
+      const store = await setUp();
+      bridge.handlers['mail_trust_sender'] = () => {
+        messages = [message({ trustedSender: true })];
+        return undefined;
+      };
+      const undo = store.trustSender('a1', 'ANA@example.com');
+      await settle();
+      expect(bridge.callsOf('mail_trust_sender')).toEqual([{ accountId: 'a1', address: 'ANA@example.com' }]);
+      expect(byId(store, 'm1')!.trustedSender).toBe(true);
+
+      bridge.handlers['mail_untrust_sender'] = () => {
+        messages = [message()];
+        return undefined;
+      };
+      undo();
+      undo();
+      await settle();
+      expect(bridge.callsOf('mail_untrust_sender')).toEqual([{ accountId: 'a1', address: 'ANA@example.com' }]);
+      expect(byId(store, 'm1')!.trustedSender).toBe(false);
+    });
+
+    it('says why trusting failed', async () => {
+      const store = await setUp();
+      bridge.fail('mail_trust_sender', 'That is not a single email address.');
+      store.trustSender('a1', 'nobody');
+      await settle();
+      expect(toastTexts()).toContain('Couldn’t change the sender’s trust: That is not a single email address.');
+    });
+
+    it('removes an untrusted sender from the list at once and puts it back if that fails', async () => {
+      bridge.handlers['mail_trusted_senders'] = () => trusted;
+      const store = await setUp();
+      bridge.fail('mail_untrust_sender', 'Disk full');
+      store.untrustSender('a1', 'ana@example.com');
+      expect(store.trustedSenders()).toEqual([]);
+      await settle();
+      expect(store.trustedSenders().map((t) => t.address)).toEqual(['ana@example.com']);
+      expect(toastTexts().some((t) => t.includes('Disk full'))).toBe(true);
+    });
   });
 });

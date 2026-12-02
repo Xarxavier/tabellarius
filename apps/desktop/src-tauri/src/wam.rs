@@ -104,10 +104,46 @@ pub mod status {
     pub const PROVIDER_ERROR: i32 = 5;
 }
 
-/// The engine error for a failed WAM request. Only the numeric codes are logged: provider
-/// messages may contain account details.
-pub fn request_error(request_status: i32, provider_code: u32) -> MailError {
-    tracing::info!("Windows sign-in status {request_status}, provider error {provider_code:#x}");
+/// Name of a `WebTokenRequestStatus` value, for the diagnostic log.
+pub fn status_name(request_status: i32) -> &'static str {
+    match request_status {
+        status::SUCCESS => "Success",
+        status::USER_CANCEL => "UserCancel",
+        status::ACCOUNT_SWITCH => "AccountSwitch",
+        status::USER_INTERACTION_REQUIRED => "UserInteractionRequired",
+        status::ACCOUNT_PROVIDER_NOT_AVAILABLE => "AccountProviderNotAvailable",
+        status::PROVIDER_ERROR => "ProviderError",
+        _ => "Unknown",
+    }
+}
+
+/// The diagnostic log line of a failed WAM request: stage, provider and authority, status and
+/// the provider's error code as an HRESULT (`0x80048820`). Never tokens, addresses, account ids
+/// or provider messages (they may contain account details).
+pub fn failure_log_line(
+    stage: &str,
+    authority: &str,
+    request_status: i32,
+    provider_code: u32,
+) -> String {
+    format!(
+        "WAM {stage} request failed: provider {PROVIDER_ID} authority {authority}, WebTokenRequestStatus {} ({request_status}), ProviderError {provider_code:#010x}",
+        status_name(request_status)
+    )
+}
+
+/// The engine error for a failed WAM request (logged with [`failure_log_line`]). Only
+/// `UserCancel` maps to `SIGN_IN_CANCELLED`, which is what stops the engine's browser fallback.
+pub fn request_error(
+    stage: &str,
+    authority: &str,
+    request_status: i32,
+    provider_code: u32,
+) -> MailError {
+    tracing::info!(
+        "{}",
+        failure_log_line(stage, authority, request_status, provider_code)
+    );
     match request_status {
         status::USER_CANCEL => MailError::new(codes::SIGN_IN_CANCELLED, "Sign-in was cancelled."),
         status::USER_INTERACTION_REQUIRED | status::ACCOUNT_SWITCH => MailError::new(
@@ -177,7 +213,10 @@ mod windows_impl {
     }
 
     fn unavailable(detail: windows::core::Error) -> MailError {
-        tracing::info!("Windows account broker unavailable: {:#x}", detail.code().0);
+        tracing::info!(
+            "WAM unavailable: provider {PROVIDER_ID}, HRESULT {:#010x}",
+            detail.code().0 as u32
+        );
         MailError::new(
             codes::SIGN_IN_UNAVAILABLE,
             "Windows sign-in is not available on this computer.",
@@ -185,7 +224,10 @@ mod windows_impl {
     }
 
     fn failed(detail: windows::core::Error) -> MailError {
-        tracing::info!("Windows sign-in failed: {:#x}", detail.code().0);
+        tracing::info!(
+            "WAM call failed: provider {PROVIDER_ID}, HRESULT {:#010x}",
+            detail.code().0 as u32
+        );
         MailError::new(
             codes::SIGN_IN_FAILED,
             "Windows could not sign in to this Microsoft account.",
@@ -238,7 +280,7 @@ mod windows_impl {
                 .and_then(|e| e.ErrorCode())
                 .unwrap_or(0);
             tracing::info!(
-                "Windows {authority} accounts not listed: status {}, provider error {code:#x}",
+                "WAM accounts not listed: provider {PROVIDER_ID} authority {authority}, FindAllWebAccountsStatus {}, ProviderError {code:#010x}",
                 status.0
             );
             return Ok(Vec::new());
@@ -279,6 +321,7 @@ mod windows_impl {
 
     /// The token (and the account it belongs to) of a finished request.
     fn read_result(
+        stage: &str,
         authority: &str,
         result: WebTokenRequestResult,
     ) -> MailResult<(BrokerAccount, BrokerToken)> {
@@ -288,7 +331,7 @@ mod windows_impl {
                 .ResponseError()
                 .and_then(|e| e.ErrorCode())
                 .unwrap_or(0);
-            return Err(request_error(status, code));
+            return Err(request_error(stage, authority, status, code));
         }
         let response = result
             .ResponseData()
@@ -333,7 +376,10 @@ mod windows_impl {
         WebAuthenticationCoreManager::FindAccountAsync(provider, &HSTRING::from(web_id))
             .and_then(|op| op.join())
             .map_err(|e| {
-                tracing::info!("Windows account not found: {:#x}", e.code().0);
+                tracing::info!(
+                    "WAM account not found: provider {PROVIDER_ID}, HRESULT {:#010x}",
+                    e.code().0 as u32
+                );
                 MailError::new(
                     codes::SIGN_IN_REQUIRED,
                     "This account is no longer connected to Windows.",
@@ -351,7 +397,7 @@ mod windows_impl {
             WebAuthenticationCoreManager::GetTokenSilentlyWithWebAccountAsync(&request, &account)
                 .and_then(|op| op.join())
                 .map_err(failed)?;
-        read_result(authority, result).map(|(_, token)| token)
+        read_result("silent", authority, result).map(|(_, token)| token)
     }
 
     /// Starts the Windows dialog on the main thread (owned by the main window) and waits for
@@ -394,7 +440,7 @@ mod windows_impl {
             .recv()
             .map_err(|_| MailError::new(codes::SIGN_IN_FAILED, "The app is closing."))??;
         let result = operation.join().map_err(failed)?;
-        read_result(authority, result)
+        read_result("interactive", authority, result)
     }
 
     async fn blocking<T: Send + 'static>(
@@ -563,21 +609,37 @@ mod tests {
     }
 
     #[test]
-    fn request_statuses_map_to_engine_codes() {
-        assert_eq!(
-            request_error(status::USER_CANCEL, 0).code,
-            codes::SIGN_IN_CANCELLED
+    fn the_failure_log_line_has_codes_and_no_account_data() {
+        let line = failure_log_line(
+            "interactive",
+            CONSUMERS,
+            status::PROVIDER_ERROR,
+            0x8004_8820,
         );
         assert_eq!(
-            request_error(status::USER_INTERACTION_REQUIRED, 0xcaa1_0001).code,
+            line,
+            "WAM interactive request failed: provider https://login.microsoft.com authority consumers, WebTokenRequestStatus ProviderError (5), ProviderError 0x80048820"
+        );
+        assert!(
+            failure_log_line("silent", ORGANIZATIONS, 3, 0xcaa1_0001)
+                .contains("UserInteractionRequired (3), ProviderError 0xcaa10001")
+        );
+    }
+
+    #[test]
+    fn request_statuses_map_to_engine_codes() {
+        let error = |status, code| request_error("interactive", CONSUMERS, status, code);
+        assert_eq!(error(status::USER_CANCEL, 0).code, codes::SIGN_IN_CANCELLED);
+        assert_eq!(
+            error(status::USER_INTERACTION_REQUIRED, 0xcaa1_0001).code,
             codes::SIGN_IN_REQUIRED
         );
         assert_eq!(
-            request_error(status::ACCOUNT_PROVIDER_NOT_AVAILABLE, 0).code,
+            error(status::ACCOUNT_PROVIDER_NOT_AVAILABLE, 0).code,
             codes::SIGN_IN_UNAVAILABLE
         );
         assert_eq!(
-            request_error(status::PROVIDER_ERROR, 1).code,
+            error(status::PROVIDER_ERROR, 0x8004_8820).code,
             codes::SIGN_IN_FAILED
         );
     }

@@ -312,7 +312,7 @@ describe('an Outlook invitation sent as a single text/calendar part', () => {
       images: [],
       security: null,
       verified: true,
-      trusted: false,
+      trustedSender: false,
       invite: OUTLOOK,
     };
     store['all'].update((list) => [message, ...list]);
@@ -334,7 +334,7 @@ describe('an Outlook invitation sent as a single text/calendar part', () => {
 
   it('shows a cancellation without RSVP buttons', async () => {
     const store = TestBed.inject(MailStore) as InMemoryMailStore;
-    const message: Message = { ...store.messages()[0]!, id: 'outlook-cancel', security: null, trusted: false, invite: OUTLOOK.replace('METHOD:REQUEST', 'METHOD:CANCEL') };
+    const message: Message = { ...store.messages()[0]!, id: 'outlook-cancel', security: null, trustedSender: false, invite: OUTLOOK.replace('METHOD:REQUEST', 'METHOD:CANCEL') };
     store['all'].update((list) => [message, ...list]);
     TestBed.inject(MailboxView).selectedId.set(message.id);
     const fixture = TestBed.createComponent(ReadingSheet);

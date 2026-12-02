@@ -65,19 +65,36 @@ impl OAuthConfig {
         )
     }
 
-    /// The authorization URL the system browser opens.
-    pub fn authorize_url(&self, redirect_uri: &str, state: &str, challenge: &str) -> String {
+    /// The authorization URL the system browser opens. With a `login_hint` (an address, e.g.
+    /// when Windows could not sign in that account) the sign-in page starts at that account;
+    /// without one the user picks an account (`prompt=select_account`).
+    pub fn authorize_url(
+        &self,
+        redirect_uri: &str,
+        state: &str,
+        challenge: &str,
+        login_hint: Option<&str>,
+    ) -> String {
         let mut url = Url::parse(&self.endpoint("authorize")).expect("authority is a URL");
-        url.query_pairs_mut()
-            .append_pair("client_id", &self.client_id)
-            .append_pair("response_type", "code")
-            .append_pair("redirect_uri", redirect_uri)
-            .append_pair("response_mode", "query")
-            .append_pair("scope", &self.scopes)
-            .append_pair("state", state)
-            .append_pair("code_challenge", challenge)
-            .append_pair("code_challenge_method", "S256")
-            .append_pair("prompt", "select_account");
+        {
+            let mut query = url.query_pairs_mut();
+            query
+                .append_pair("client_id", &self.client_id)
+                .append_pair("response_type", "code")
+                .append_pair("redirect_uri", redirect_uri)
+                .append_pair("response_mode", "query")
+                .append_pair("scope", &self.scopes)
+                .append_pair("state", state)
+                .append_pair("code_challenge", challenge)
+                .append_pair("code_challenge_method", "S256");
+            match login_hint
+                .map(str::trim)
+                .filter(|h| crate::model::looks_like_email(h))
+            {
+                Some(hint) => query.append_pair("login_hint", hint),
+                None => query.append_pair("prompt", "select_account"),
+            };
+        }
         url.to_string()
     }
 }
@@ -371,11 +388,21 @@ mod tests {
             OAuthConfig::from_values(Some("00000000-0000-0000-0000-000000000001"), Some("$(X)"))
                 .unwrap();
         assert_eq!(c.scopes, DEFAULT_SCOPES);
-        let url = c.authorize_url("http://localhost:5000/", "st", "ch");
+        let url = c.authorize_url("http://localhost:5000/", "st", "ch", None);
         assert!(url.starts_with("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?"));
         assert!(url.contains("code_challenge_method=S256"));
         assert!(url.contains("redirect_uri=http%3A%2F%2Flocalhost%3A5000%2F"));
+        assert!(url.contains("prompt=select_account") && !url.contains("login_hint"));
         assert!(!url.contains("client_secret"));
+        let hinted = c.authorize_url(
+            "http://localhost:5000/",
+            "st",
+            "ch",
+            Some("you@example.com"),
+        );
+        assert!(hinted.contains("login_hint=you%40example.com") && !hinted.contains("prompt="));
+        let junk = c.authorize_url("http://localhost:5000/", "st", "ch", Some("not an address"));
+        assert!(!junk.contains("login_hint") && junk.contains("prompt=select_account"));
     }
 
     #[tokio::test]

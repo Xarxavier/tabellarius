@@ -4,7 +4,7 @@ import { ToastService } from '@tab/ui';
 import { I18n } from '../i18n';
 import { MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
-import { FOLDER_KEYS, FolderId } from './models';
+import { FOLDER_KEYS, FolderId, Message } from './models';
 
 /** User actions on messages: store change + selection upkeep + toast with undo. */
 @Injectable({ providedIn: 'root' })
@@ -64,13 +64,20 @@ export class MailActions {
     this.toasts.show(this.i18n.t(flagged ? 'mail.toast.flagged' : 'mail.toast.flagRemoved'));
   }
 
-  trust(id: string): void {
-    const undo = this.store.setTrusted(id, true);
-    this.toasts.show(this.i18n.t('mail.toast.trusted'), undo);
+  /** Trusts the message's From address (this account, every message from it); Undo stops trusting it. */
+  trust(message: Message): void {
+    const undo = this.store.trustSender(message.accountId, message.from.email);
+    this.toasts.show(this.i18n.t('mail.toast.trusted', { address: message.from.email }), undo);
   }
 
-  untrust(id: string): void {
-    this.store.setTrusted(id, false);
+  /** Stops trusting the message's From address; Undo trusts it again. */
+  untrust(message: Message): void {
+    this.untrustAddress(message.accountId, message.from.email);
+  }
+
+  untrustAddress(accountId: string, address: string): void {
+    const undo = this.store.untrustSender(accountId, address);
+    this.toasts.show(this.i18n.t('mail.toast.untrusted', { address }), undo);
   }
 
   report(): void {

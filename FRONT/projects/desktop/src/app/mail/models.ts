@@ -127,8 +127,20 @@ export interface Message {
    * defensively by the calendar module; never rendered as-is.
    */
   readonly invite?: string;
-  /** The user marked the sender as trusted: findings are hidden for this message. */
-  readonly trusted: boolean;
+  /**
+   * The From address is on the account's trusted-senders list. `security` already reflects it
+   * (computed by the engine): informational findings, unless authentication failed or an
+   * attachment is risky.
+   */
+  readonly trustedSender: boolean;
+}
+
+/** A From address the user trusts for one account (exact, normalized address). */
+export interface TrustedSender {
+  readonly accountId: string;
+  /** Lower-case ASCII, punycode domain. */
+  readonly address: string;
+  readonly addedAt: Date;
 }
 
 /** Converts typed text (compose) into a sanitized body. */
@@ -155,6 +167,7 @@ export function previewText(body: MessageBody): string {
   return bodyToText(body).replace(/\s+/g, ' ').trim();
 }
 
+/** A banner and badge are due: findings that drive a verdict (not only informational ones). */
 export function isFlaggedBySecurity(message: Message): boolean {
-  return !!message.security && !message.trusted;
+  return !!message.security && message.security.verdict !== 'informational';
 }

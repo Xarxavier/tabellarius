@@ -228,3 +228,20 @@ legend {
 .confirm {
   color: var(--hud-risk);
 }
+
+.trusted {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+.trusted h3 {
+  font-family: var(--hud-font-ui);
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.trusted .mono {
+  overflow-wrap: anywhere;
+}

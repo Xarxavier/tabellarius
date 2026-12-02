@@ -30,6 +30,7 @@ const ATTACHMENT: Finding = {
 };
 const UNKNOWN_TYPE: Finding = { ...ATTACHMENT, actualType: 'Something new', disguisedAs: '' } as Finding;
 const UNICODE: Finding = { kind: 'invisibleUnicode', severity: 'warning', category: 'bidi', count: 2 };
+const AUTH_FAILED: Finding = { kind: 'trustedSenderAuthFailed', severity: 'critical', failed: ['spf', 'dmarc'] };
 const REPLY_TO: Finding = {
   kind: 'senderMismatch',
   severity: 'warning',
@@ -101,6 +102,76 @@ describe('mail in English and Spanish', () => {
     expect(reply.el.querySelector('code.real')?.textContent).toBe('collect@example.net');
   });
 
+  it('explains a trusted sender whose authentication failed, in both languages', async () => {
+    const { fixture, el, text } = await renderFinding(AUTH_FAILED);
+    expect(el.classList.contains('risk')).toBe(true);
+    expect(el.querySelector('strong')?.textContent).toBe('Trusted sender, failed authentication');
+    expect(text()).toContain('claims to come from a sender you trust, but the receiving server’s SPF and DMARC check failed. It is likely spoofed.');
+
+    await switchTo('es', fixture);
+    expect(el.querySelector('strong')?.textContent).toBe('Remitente de confianza con autenticación fallida');
+    expect(text()).toContain('la comprobación SPF y DMARC del servidor de recepción ha fallado. Es probable que sea una suplantación.');
+  });
+
+  it('shows informational findings calmly', async () => {
+    const { el } = await renderFinding({ ...LINK, severity: 'info' });
+    expect(el.classList.contains('info')).toBe(true);
+    expect(el.classList.contains('risk')).toBe(false);
+  });
+
+  describe('trusted senders in the security panel', () => {
+    async function renderHud(message: Message) {
+      const fixture = TestBed.createComponent(SecurityHud);
+      fixture.componentRef.setInput('message', message);
+      await fixture.whenStable();
+      return { fixture, el: fixture.nativeElement as HTMLElement };
+    }
+
+    const base = (): Message => TestBed.inject(MailStore).messages()[0]!;
+
+    it('flags a trusted sender that failed authentication, offering to stop trusting it', async () => {
+      const message: Message = {
+        ...base(),
+        trustedSender: true,
+        security: { verdict: 'suspicious', headline: '', summary: '', findings: [AUTH_FAILED], hiddenLayers: [] },
+      };
+      const { fixture, el } = await renderHud(message);
+      expect(el.querySelector('h2')?.textContent).toBe('This message looks like phishing');
+      expect(el.querySelector('tab-finding[data-kind=trustedSenderAuthFailed]')).not.toBeNull();
+      expect(el.textContent).toContain('Stop trusting this sender');
+      expect(el.textContent).not.toContain('I trust this sender');
+
+      await switchTo('es', fixture);
+      expect(el.textContent).toContain('Remitente de confianza con autenticación fallida');
+      expect(el.textContent).toContain('Dejar de confiar en este remitente');
+    });
+
+    it('shows informational findings without an alert, under the reveal', async () => {
+      const message: Message = {
+        ...base(),
+        trustedSender: true,
+        security: {
+          verdict: 'informational',
+          headline: '',
+          summary: '',
+          findings: [{ ...HIDDEN, severity: 'info' }],
+          hiddenLayers: [{ technique: 'whiteOnWhite', wordCount: 1, segments: [{ kind: 'text', text: 'secret' }] }],
+        },
+      };
+      const { fixture, el } = await renderHud(message);
+      expect(el.querySelector('tab-hud-alert')).toBeNull();
+      const reveal = el.querySelector('details.scan.info')!;
+      expect(reveal.querySelector('summary')?.textContent).toContain('Show what was hidden');
+      expect(reveal.querySelector('summary')?.textContent).toContain('1 NOTE');
+      expect(reveal.querySelector('tab-finding.info')).not.toBeNull();
+      expect(reveal.textContent).toContain('secret');
+
+      await switchTo('es', fixture);
+      expect(reveal.querySelector('summary')?.textContent).toContain('Mostrar lo que se ocultó');
+      expect(reveal.querySelector('summary')?.textContent).toContain('1 NOTA');
+    });
+  });
+
   describe('security banner', () => {
     const assessment = (verdict: SecurityAssessment['verdict']): SecurityAssessment => ({
       verdict,
@@ -112,7 +183,7 @@ describe('mail in English and Spanish', () => {
 
     async function renderHud(verdict: SecurityAssessment['verdict']) {
       const store = TestBed.inject(MailStore);
-      const message: Message = { ...store.messages()[0]!, security: assessment(verdict), trusted: false };
+      const message: Message = { ...store.messages()[0]!, security: assessment(verdict), trustedSender: false };
       const fixture = TestBed.createComponent(SecurityHud);
       fixture.componentRef.setInput('message', message);
       await fixture.whenStable();
