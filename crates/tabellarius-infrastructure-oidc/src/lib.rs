@@ -113,6 +113,30 @@ impl OidcIdentityProvider {
         })
     }
 
+    /// Discovers the provider. Discovery requires the advertised issuer to equal the configured
+    /// one exactly, and providers differ on a trailing slash (`https://sso.example.com` vs
+    /// `https://sso.example.com/`), so on failure the other spelling is tried once. The
+    /// metadata's own issuer is what id tokens are then checked against.
+    async fn discover(&self) -> Result<ProviderMetadataWithLogout, String> {
+        let first = ProviderMetadataWithLogout::discover_async(self.issuer.clone(), &self.http)
+            .await
+            .map_err(|e| format!("discovery failed: {e}"));
+        if first.is_ok() {
+            return first;
+        }
+        let configured = self.issuer.as_str();
+        let alternative = match configured.strip_suffix('/') {
+            Some(trimmed) => trimmed.to_owned(),
+            None => format!("{configured}/"),
+        };
+        match IssuerUrl::new(alternative) {
+            Ok(issuer) => ProviderMetadataWithLogout::discover_async(issuer, &self.http)
+                .await
+                .map_err(|_| first.unwrap_err()),
+            Err(_) => first,
+        }
+    }
+
     async fn metadata(
         &self,
         force_refresh: bool,
@@ -144,9 +168,9 @@ impl OidcIdentityProvider {
                 )),
             };
         }
-        let fetched = ProviderMetadataWithLogout::discover_async(self.issuer.clone(), &self.http)
+        let fetched = self
+            .discover()
             .await
-            .map_err(|e| format!("discovery failed: {e}"))
             .and_then(|m| self.check_endpoints(&m).map(|()| m));
         match fetched {
             Ok(metadata) => {
