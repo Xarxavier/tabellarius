@@ -60,6 +60,7 @@ async fn setup() -> Setup {
             oauth: None,
             open_browser: Arc::new(|_| Ok(())),
             broker: None,
+            key_protector: support::protector::protector(),
         },
         secrets.clone(),
         events.clone(),
@@ -139,7 +140,7 @@ async fn add_sync_read_act_send_and_remove() {
             .map(|s| s.as_str()),
         Some("app-password")
     );
-    let config = std::fs::read_to_string(s.dir.path().join("accounts.json")).unwrap();
+    let config = support::protector::stored_accounts(s.dir.path());
     assert!(!config.contains("app-password"));
 
     // First sync: headers of every folder, inbox bodies scanned (BODY.PEEK keeps them unread).

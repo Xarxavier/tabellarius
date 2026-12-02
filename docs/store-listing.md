@@ -34,7 +34,7 @@ Tabellarius
 >
 > COMING SOON
 > • Read-only connection to IMAP and Microsoft (Outlook.com, Microsoft 365) mailboxes and calendars. Read-only by design: Tabellarius will not send, move or delete mail behind your back.
-> • An encrypted credential vault: account passwords and tokens encrypted on your PC with a passphrase only you know.
+> • Encryption on your PC: account passwords and tokens in the Windows Credential Manager; mail and account settings cached on your PC encrypted (AES-256) with a key tied to your Windows account.
 > • Sharing sanitized mail with Maiordomus, the open-source personal assistant, so it can summarize and answer without seeing raw, risky content.
 >
 > PRIVACY
@@ -57,7 +57,7 @@ Tabellarius
 10. Anonymous usage statistics with one switch to turn them off; no ads, no data sold.
 11. Free and open source (MIT).
 12. Early preview with built-in sample mail. Coming soon: read-only IMAP and Microsoft accounts.
-13. Coming soon: encrypted credential vault protected by your own passphrase.
+13. Coming soon: mail cached on your PC encrypted and tied to your Windows account; secrets in the Windows Credential Manager.
 14. Coming soon: sanitized mail for the Maiordomus open-source assistant.
 
 ## Search terms (≤ 7)

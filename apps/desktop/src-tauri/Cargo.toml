@@ -30,9 +30,10 @@ url.workspace = true
 uuid.workspace = true
 zeroize = "1"
 
-# Win32 calls for the Snap Layouts caption overlay (src/window_snap.rs) and the Web Account
-# Manager (src/wam.rs: WinRT `Security.Authentication.Web.Core` + the window interop). Same
-# versions Tauri already pulls in, so they add no new crate to the build.
+# Win32 calls for the Snap Layouts caption overlay (src/window_snap.rs), the Web Account
+# Manager (src/wam.rs: WinRT `Security.Authentication.Web.Core` + the window interop) and DPAPI
+# for the local mail store key (src/dpapi.rs). Same versions Tauri already pulls in, so they add
+# no new crate to the build.
 [target.'cfg(windows)'.dependencies]
 windows-future = "0.3"
 windows = { version = "0.62", features = [
@@ -42,6 +43,7 @@ windows = { version = "0.62", features = [
     "Security_Credentials",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security_Cryptography",
     "Win32_System_LibraryLoader",
     "Win32_System_WinRT",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -53,9 +55,10 @@ tempfile = "3"
 
 # The workspace lints, except `unsafe_code` is "deny" instead of "forbid" here: the Windows
 # Snap Layouts overlay needs a window procedure (Win32 FFI) and the Web Account Manager dialog
-# needs the window interop (raw HWND). They are the only modules allowed to opt in, with
-# `#[allow(unsafe_code)]` (`mod native` in src/window_snap.rs and src/wam.rs). Keep the rest in
-# sync with [workspace.lints] in the root Cargo.toml.
+# needs the window interop (raw HWND); the store key is wrapped with DPAPI (Win32 FFI). They are
+# the only modules allowed to opt in, with `#[allow(unsafe_code)]` (`mod native` in
+# src/window_snap.rs, src/wam.rs and src/dpapi.rs). Keep the rest in sync with
+# [workspace.lints] in the root Cargo.toml.
 [lints.rust]
 unsafe_code = "deny"
 

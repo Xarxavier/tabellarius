@@ -8,6 +8,8 @@
 //! TABELLARIUS_TEST_GREENMAIL=1 cargo test -p tabellarius-mail --test greenmail -- --nocapture
 //! ```
 
+mod support;
+
 use std::sync::Arc;
 
 use tabellarius_mail::credentials::MemorySecretStore;
@@ -38,6 +40,7 @@ async fn engine(dir: &std::path::Path) -> Arc<Engine> {
             oauth: None,
             open_browser: Arc::new(|_| Ok(())),
             broker: None,
+            key_protector: support::protector::protector(),
         },
         Arc::new(MemorySecretStore::default()),
         Arc::new(Quiet),

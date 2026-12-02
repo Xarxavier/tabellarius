@@ -47,6 +47,7 @@ async fn engine(
                 Ok(())
             }),
             broker: None,
+            key_protector: support::protector::protector(),
         },
         secrets,
         Arc::new(Quiet),
@@ -73,11 +74,7 @@ async fn microsoft_sign_in_sync_and_read_only_actions() {
             .map(|s| s.as_str()),
         Some("rt-1")
     );
-    assert!(
-        !std::fs::read_to_string(dir.path().join("accounts.json"))
-            .unwrap()
-            .contains("rt-1")
-    );
+    assert!(!support::protector::stored_accounts(dir.path()).contains("rt-1"));
 
     // First delta round (two pages), bodies scanned through $value.
     engine.sync_all().await.unwrap();
@@ -193,6 +190,7 @@ async fn without_a_client_id_microsoft_is_unavailable() {
             oauth: None,
             open_browser: Arc::new(|_| Ok(())),
             broker: None,
+            key_protector: support::protector::protector(),
         },
         Arc::new(MemorySecretStore::default()),
         Arc::new(Quiet),

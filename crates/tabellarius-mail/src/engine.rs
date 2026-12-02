@@ -13,9 +13,10 @@ use tabellarius_mail_security::{BodyInline, BodyParagraph, InspectLimits, Inspec
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
-use crate::accounts::{ACCOUNT_COLORS, AccountsFile};
+use crate::accounts::{ACCOUNT_COLORS, import_legacy_file};
+use crate::at_rest::KeyProtector;
 use crate::broker::{AccountBroker, BrokerAccount};
-use crate::cache::{Cache, CachedMessage, FolderState, HeaderRow};
+use crate::cache::{Cache, CacheStart, CachedMessage, FolderState, HeaderRow};
 use crate::calendar::{self, EventDraftInput};
 use crate::credentials::{SecretStore, password_key, refresh_token_key};
 use crate::error::{MailError, MailResult, codes};
@@ -48,6 +49,9 @@ pub struct EngineConfig {
     pub open_browser: BrowserOpener,
     /// The system account broker (Windows Web Account Manager), when this platform has one.
     pub broker: Option<Arc<dyn AccountBroker>>,
+    /// Wraps the local store's encryption key (Windows DPAPI in the desktop app; see
+    /// `at_rest.rs`).
+    pub key_protector: Arc<dyn KeyProtector>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,7 +77,6 @@ pub struct CalendarData {
 }
 
 pub struct Engine {
-    dir: PathBuf,
     cache: Cache,
     secrets: Arc<dyn SecretStore>,
     accounts: RwLock<Vec<AccountConfig>>,
@@ -137,8 +140,13 @@ impl Engine {
         secrets: Arc<dyn SecretStore>,
         events: Arc<dyn EngineEvents>,
     ) -> MailResult<Arc<Self>> {
-        let accounts = AccountsFile::load(&config.data_dir)?.accounts;
-        let cache = Cache::open(&config.data_dir)?;
+        let (cache, start) = Cache::open(&config.data_dir, config.key_protector.as_ref())?;
+        if let CacheStart::Rebuilt(reason) = start {
+            // The empty store has no folder state: the first sync downloads everything again.
+            tracing::info!("local mail store rebuilt ({reason:?}); a full sync follows");
+        }
+        import_legacy_file(&config.data_dir, &cache)?;
+        let accounts = cache.load_accounts()?;
         let http = reqwest::Client::builder()
             .user_agent(concat!("tabellarius/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
@@ -146,7 +154,6 @@ impl Engine {
             .build()
             .map_err(MailError::connect)?;
         Ok(Arc::new(Self {
-            dir: config.data_dir,
             cache,
             secrets,
             accounts: RwLock::new(accounts),
@@ -190,10 +197,7 @@ impl Engine {
     }
 
     fn persist(&self, accounts: Vec<AccountConfig>) -> MailResult<()> {
-        AccountsFile {
-            accounts: accounts.clone(),
-        }
-        .save(&self.dir)?;
+        self.cache.save_accounts(&accounts)?;
         *self.accounts.write().expect("accounts lock") = accounts;
         Ok(())
     }

@@ -58,6 +58,11 @@ variables:
   # rustup-init for x86_64-pc-windows-msvc (desktop job; the web job uses RUST_IMAGE).
   RUSTUP_INIT_SHA256: 38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db
   CARGO_AUDIT_VERSION: 0.23.0
+  # Portable Strawberry Perl for the Windows job (OpenSSL's build, see the step).
+  # Release 5.42.3 build 1 (strawberry-perl-<version>.<build>-64bit-portable.zip).
+  STRAWBERRY_PERL_VERSION: 5.42.3
+  STRAWBERRY_PERL_BUILD: 1
+  STRAWBERRY_PERL_SHA256: 6a081a811781c30aca51dbc036afd93092af91e3297901f02c17043795a10690
   # Default Rust path: the release binary is built in this image (Debian 12, glibc 2.36), so it
   # runs on any server with glibc >= 2.36 regardless of the agent's distribution.
   RUST_IMAGE: rust:1.100-bookworm@sha256:49b7b30d7c9511319995d1d5f6ad7a1859588064d6d8cb67dac487c548d71d86
@@ -232,7 +237,8 @@ jobs:
   # header). Agent requirements: Windows 10/11 x64, Git, the Microsoft C++ build tools (MSVC), and
   # for BUILD_MSIX the Windows 10/11 SDK (makeappx, makepri). Node and Rust are installed per job
   # without administrator rights when missing (Node via NodeTool; rustup pinned by version and
-  # SHA-256 into the agent user's profile).
+  # SHA-256 into the agent user's profile; a portable Strawberry Perl for the OpenSSL build,
+  # pinned likewise, into the agent's cache).
   - job: desktop
     displayName: Windows desktop app
     dependsOn: []
@@ -288,6 +294,33 @@ jobs:
           Write-Host "CARGO_BUILD_JOBS=$jobs ($([Environment]::ProcessorCount) logical cores)"
           Write-Host "##vso[task.setvariable variable=CARGO_BUILD_JOBS]$jobs"
         displayName: Build caches and limits (cargo target, npm, parallelism)
+
+      # The encrypted mail store (SQLCipher) builds OpenSSL from source (openssl-src), whose
+      # Configure needs a native Perl: Git for Windows' MSYS Perl cannot configure it for MSVC.
+      # A portable Strawberry Perl, pinned by version and SHA-256, is unpacked once into the
+      # agent's cache (no administrator rights) and handed to the build through PERL only (its
+      # bundled MinGW tools are not put on PATH).
+      - powershell: |
+          $ErrorActionPreference = 'Stop'
+          $version = "$env:STRAWBERRY_PERL_VERSION.$env:STRAWBERRY_PERL_BUILD"
+          if ($version -notmatch '^\d+(\.\d+){3}$') { throw "unexpected Strawberry Perl version '$version'" }
+          $dir = Join-Path $env:AGENT_WORKFOLDER "_cache\strawberry-perl-$version"
+          $perl = Join-Path $dir 'perl\bin\perl.exe'
+          if (-not (Test-Path -LiteralPath $perl)) {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $tag = 'SP_' + ($version -replace '\.', '') + '_64bit'
+            $url = "https://github.com/StrawberryPerl/Perl-Dist-Strawberry/releases/download/$tag/strawberry-perl-$version-64bit-portable.zip"
+            $zip = Join-Path $env:AGENT_TEMPDIRECTORY 'strawberry-perl.zip'
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+            $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+            if ($hash -ne $env:STRAWBERRY_PERL_SHA256.ToUpperInvariant()) { throw "Strawberry Perl SHA-256 mismatch: $hash" }
+            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+            Expand-Archive -LiteralPath $zip -DestinationPath $dir
+            Remove-Item -LiteralPath $zip -Force
+          }
+          & $perl -v | Select-Object -First 2
+          Write-Host "##vso[task.setvariable variable=PERL]$perl"
+        displayName: Strawberry Perl for the OpenSSL build (pinned, cached)
 
       - script: rustup toolchain install
         displayName: Rust toolchain (rust-toolchain.toml)

@@ -1,5 +1,5 @@
-//! Account configuration (non-secret, stored in `accounts.json`) and the DTOs the desktop UI
-//! receives (camelCase JSON, see "Mail engine" in docs/ARCHITECTURE.md).
+//! Account configuration (non-secret, kept in the encrypted local store) and the DTOs the
+//! desktop UI receives (camelCase JSON, see "Mail engine" in docs/ARCHITECTURE.md).
 
 use serde::{Deserialize, Serialize};
 use tabellarius_mail_security::{AttachmentInfo, BodyParagraph, ExternalImage, SecurityAssessment};

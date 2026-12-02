@@ -4,6 +4,7 @@
 //! app" and "Mail engine" in docs/ARCHITECTURE.md.
 
 pub mod auth;
+pub mod dpapi;
 pub mod locale;
 pub mod mail;
 pub mod privacy;
@@ -27,8 +28,9 @@ fn stats_set_enabled(enabled: bool, stats: State<'_, stats::Stats>) -> stats::St
     stats.set_enabled(enabled)
 }
 
-/// Opens the mail engine in the local data folder with the Windows Credential Manager and the
-/// Windows account broker (`wam.rs`); starts the inbox watchers. Failure is kept and reported by every mail command.
+/// Opens the mail engine in the local data folder with the Windows Credential Manager, the
+/// Windows account broker (`wam.rs`) and DPAPI for the local store key (`dpapi.rs`); starts the
+/// inbox watchers. Failure is kept and reported by every mail command.
 fn open_mail_engine(
     app: &tauri::AppHandle,
     dir: std::path::PathBuf,
@@ -42,6 +44,7 @@ fn open_mail_engine(
             graph_base: tabellarius_mail::graph::GRAPH_BASE.to_string(),
             oauth,
             broker,
+            key_protector: dpapi::platform_protector(),
             open_browser: Arc::new(|url: &str| {
                 // Only the identity provider's https authorization endpoint is ever opened.
                 if !is_sign_in_url(url) {
