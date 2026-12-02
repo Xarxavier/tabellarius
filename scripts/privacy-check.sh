@@ -44,6 +44,11 @@ if [[ -n "${PRIVACY_DENYLIST:-}" ]]; then
   denylist+=("${extra[@]}")
 fi
 
+denyfile="$(mktemp)"
+# Terms and text are lower-cased and matched without -i: Git for Windows' grep aborts on -i with -f.
+printf '%s\n' "${denylist[@]}" | tr '[:upper:]' '[:lower:]' > "$denyfile"
+(( ${#denylist[@]} == 0 )) && : > "$denyfile"
+
 findings=0
 
 report() { # location, rule
@@ -61,9 +66,7 @@ scan_line() { # location, text
     hit="$(grep -vE -- "$allow" <<< "$hit" || true)"
     [[ -n "$hit" ]] && report "$loc" "$rule"
   done
-  for term in "${denylist[@]}"; do
-    grep -qiF -- "$term" <<< "$text" && report "$loc" "denylisted-term"
-  done
+  [[ -s "$denyfile" ]] && tr '[:upper:]' '[:lower:]' <<< "$text" | grep -qF -f "$denyfile" && report "$loc" "denylisted-term"
   return 0
 }
 
@@ -81,16 +84,16 @@ scan_batch() {
       [[ -n "$matches" ]] && report "$(sed -n "${n}p" "$locs")" "$rule"
     done < <(grep -nE -- "$regex" "$texts" || true)
   done
-  for term in "${denylist[@]}"; do
-    while IFS= read -r n; do
-      report "$(sed -n "${n}p" "$locs")" "denylisted-term"
-    done < <(grep -niF -- "$term" "$texts" | cut -d: -f1 || true)
-  done
+  if [[ -s "$denyfile" ]]; then
+    while IFS= read -r loc; do
+      report "$loc" "denylisted-term"
+    done < <(tr '[:upper:]' '[:lower:]' < "$texts" | grep -nF -f "$denyfile" | cut -d: -f1 | awk 'NR==FNR { want[$1]; next } FNR in want' - "$locs" || true)
+  fi
   return 0
 }
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work" "$denyfile"' EXIT
 
 case "$mode" in
   --staged)
@@ -122,8 +125,10 @@ case "$mode" in
     while IFS= read -r name; do
       [[ "$name" == "$self" ]] && continue
       files+=("$name")
-      scan_line "path:$name" "$name"
     done < <(git ls-files --cached --others --exclude-standard)
+    printf '%s\n' "${files[@]}" > "$work/names"
+    sed 's/^/path:/' "$work/names" > "$work/namelocs"
+    scan_batch "$work/namelocs" "$work/names"
     (( ${#files[@]} == 0 )) && exit 0
     for entry in "${patterns[@]}"; do
       rule="${entry%%|*}"
@@ -135,11 +140,11 @@ case "$mode" in
         report "${hit%:"$match"}" "$rule"
       done < <(grep -nHoIE -- "$regex" "${files[@]}" || true)
     done
-    for term in "${denylist[@]}"; do
+    if [[ -s "$denyfile" ]]; then
       while IFS= read -r hit; do
         report "$(cut -d: -f1,2 <<< "$hit")" "denylisted-term"
-      done < <(grep -nHiIF -- "$term" "${files[@]}" || true)
-    done
+      done < <(for f in "${files[@]}"; do grep -Iq . "$f" 2>/dev/null || continue; tr '[:upper:]' '[:lower:]' < "$f" | grep -nF -f "$denyfile" | sed "s|^|$f:|"; done || true)
+    fi
     ;;
   --message)
     # Comment lines (git's template) are blanked so line numbers stay aligned.
