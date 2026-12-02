@@ -30,6 +30,7 @@ pub fn refresh_token_key(account_id: &str) -> String {
     format!("account/{account_id}/refresh-token")
 }
 
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows credential store uses it
 pub(crate) fn credentials_error(detail: impl std::fmt::Display) -> MailError {
     tracing::warn!("credential store error: {detail}");
     MailError::new(
@@ -79,8 +80,10 @@ impl SecretStore for MemorySecretStore {
 
 /// Splits secrets into Credential Manager-sized chunks (blobs are capped at 2,560 bytes; Microsoft
 /// refresh tokens can be longer). Chunk 0 is stored under `key` prefixed with the chunk count.
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows credential store uses it
 pub(crate) const CHUNK_BYTES: usize = 2000;
 
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows credential store uses it
 pub(crate) fn encode_chunks(secret: &str) -> Vec<Vec<u8>> {
     let bytes = secret.as_bytes();
     let pieces: Vec<&[u8]> = if bytes.is_empty() {
@@ -104,6 +107,7 @@ pub(crate) fn encode_chunks(secret: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows credential store uses it
 pub(crate) fn chunk_key(key: &str, index: usize) -> String {
     if index == 0 {
         key.to_string()
