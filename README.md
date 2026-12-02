@@ -55,6 +55,42 @@ npm run dev        # Angular dev server (port 4221) + Tauri window
 npm run build      # Windows NSIS installer in target/release/bundle/nsis (unsigned)
 ```
 
+### Install for users (one line, no administrator rights)
+
+The website serves a PowerShell installer for the latest published build:
+
+```powershell
+irm https://<website>/install.ps1 | iex
+# with options:
+& ([scriptblock]::Create((irm https://<website>/install.ps1))) -NoDefenderExclusion
+```
+
+It downloads `/downloads/desktop.json` and the zip it names from the same site, checks size and SHA-256, installs `Tabellarius.exe` in `%LOCALAPPDATA%\Programs\Tabellarius`, adds a Start menu shortcut and an entry in *Settings > Apps*. Running it again updates in place; `-Uninstall` removes everything (and asks before deleting the app data in `%LOCALAPPDATA%\org.tabellarius.desktop`); `-DryRun` only shows what it would do.
+
+**Microsoft Defender exclusion.** New, unsigned builds are sometimes quarantined by mistake. The installer therefore offers to exclude **only the installed executable file** (`%LOCALAPPDATA%\Programs\Tabellarius\Tabellarius.exe`) from Defender scans: never its folder, its data or the process, so every file the app opens or saves, such as mail attachments, is still scanned. It explains this first and asks for administrator rights for that single `Add-MpPreference -ExclusionPath` command only. Skip it with `-NoDefenderExclusion`; if you decline the prompt or your organization's policy forbids exclusions, the installation continues. `-Uninstall` removes the exclusion; you can also remove it in *Windows Security > Virus & threat protection > Manage settings > Exclusions*.
+
+To publish a build, run `scripts/package-desktop.ps1 -OutDir <dir>` on Windows (CI does it, see below) and serve its output from the website's `wwwroot/downloads/`.
+
+### Microsoft Store package (MSIX)
+
+The Store build is an MSIX package of the same app. The package identity comes from Partner Center (*Product management › Product identity*) and is **never committed**: pass it as environment variables.
+
+| Variable | Example | Purpose |
+|---|---|---|
+| `TABELLARIUS_MSIX_IDENTITY_NAME` | `12345Example.Tabellarius` | `Package/Identity/Name`. |
+| `TABELLARIUS_MSIX_PUBLISHER` | `CN=00000000-0000-0000-0000-000000000000` | `Package/Identity/Publisher`. |
+| `TABELLARIUS_MSIX_PUBLISHER_DISPLAY_NAME` | `Example Publisher` | Publisher name shown by Windows. |
+| `TABELLARIUS_MSIX_VERSION` | app version + `.0` | Optional; `x.y.z.0` (the Store needs the last part to be `0`). Default: the app version + `.0`. |
+
+```powershell
+# Windows, with the Windows 10/11 SDK (makeappx, makepri) installed
+$env:TABELLARIUS_MSIX_IDENTITY_NAME = '...'; $env:TABELLARIUS_MSIX_PUBLISHER = 'CN=...'
+$env:TABELLARIUS_MSIX_PUBLISHER_DISPLAY_NAME = '...'
+powershell -ExecutionPolicy Bypass -File scripts/package-msix.ps1      # -> target/msix/Tabellarius_<version>_x64.msix
+```
+
+Upload the **unsigned** `.msix` to Partner Center: the Microsoft Store signs it, so no code-signing certificate is needed. For a local sideload test add `-TestSign` (self-signed certificate with the publisher as subject); installing it needs that certificate in `Cert:\LocalMachine\TrustedPeople` (administrator) or Developer Mode. `-SkipBuild` reuses `target/release/tabellarius-desktop.exe`. After changing the app icon, regenerate the tile and logo images with `scripts/generate-msix-assets.ps1`. Store listing draft: [docs/store-listing.md](docs/store-listing.md).
+
 ## Configuration (website)
 
 All configuration comes from environment variables, read in one place (`apps/web/src/config.rs`). Every setting has a safe production default except the database and sign-in values; a test boots the Production configuration with only the core variables.
@@ -78,7 +114,11 @@ All configuration comes from environment variables, read in one place (`apps/web
 | `AUTH_RATE_PER_MINUTE` | `30` | Requests to `/auth/login` and `/auth/callback` per client IP and minute. |
 | `MAX_PENDING_SIGN_INS` | `10000` | Unfinished sign-ins kept at once; beyond it sign-in answers `tabSignInBusy`. |
 | `DB_SSLMODE` | `disable` on localhost, else `prefer` | Postgres TLS mode: `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`. |
+| `PUBLIC_BASE_URL` | origin of `OIDC_REDIRECT_URI` | Public `https` URL of the site, written into `/install.ps1`. Without both, the request's `Host` is used. |
+| `SITE_OPERATOR_NAME`, `SITE_OPERATOR_EMAIL`, `SITE_OPERATOR_ADDRESS` | — | Who runs the deployment and its privacy contact, shown on the privacy policy (`/privacy`, `/es/privacy`) through `GET /api/legal/operator`. Unset values show `[operator details]`. |
 | `PUBLIC_REPOSITORY_URL` | placeholder | **Build time** (`npm run build`): "View source" link on the site. |
+
+Desktop build-time settings (environment variables when building the app): `TABELLARIUS_STATS_URL` (usage statistics endpoint, see below) and `TABELLARIUS_PRIVACY_URL` (https link to the privacy policy opened from *Settings › Privacy & statistics*; default: `/privacy` on the statistics endpoint's site).
 
 ## Privacy & statistics
 
@@ -88,7 +128,7 @@ Exactly five fields are sent, as JSON over HTTPS to `POST /api/telemetry/events`
 
 | Field | Example | What it is |
 |---|---|---|
-| `installId` | `0f8fad5b-d9cb-469f-a165-70867728950e` | Random UUID created on the first run with statistics on, stored in its own file `install_id` next to the settings file (never inside the settings). |
+| `installId` | `0f8fad5b-d9cb-469f-a165-70867728950e` | Random UUID created on the first run with statistics on, stored in its own file `install_id` next to the settings file in the app's local data folder (`%LOCALAPPDATA%\org.tabellarius.desktop`; never inside the settings). |
 | `sessionId` | `7c9e6679-7425-40de-944b-e07fc1f90ae7` | Random UUID for each launch. |
 | `event` | `open` | `open` at start, `heartbeat` every 30 minutes, `close` at exit (given at most 2 seconds). |
 | `version` | `0.1.0` | App version. |
@@ -98,11 +138,13 @@ No timestamps, names, emails, accounts, mail content, host names or settings are
 
 The statistics endpoint is public and unauthenticated, so the numbers are **best effort**: anyone can send events. Only `open` creates installs and sessions, a global hourly ceiling limits new installs, and requests are rate-limited per IP, but treat the dashboard as an indication, not an audit. Requests have a 20-second timeout, are never retried or queued, and redirects are not followed.
 
+The full privacy policy (website sign-in data, retention, your rights) is published by the website at `/privacy` (Spanish: `/es/privacy`); keep it in sync with this section.
+
 **Compiled out:** the endpoint is a build-time setting. Builds made without `TABELLARIUS_STATS_URL` (an `https://` URL, set by CI) contain no endpoint and never send anything; the Settings page says so.
 
 ## Self-hosting
 
-Templates for systemd, nginx, the environment file and a deploy script are in [infra/](infra/README.md). `azure-pipelines.yml` is an example CI (any CI works).
+Templates for systemd, nginx, the environment file and a deploy script are in [infra/](infra/README.md). `azure-pipelines.yml` is an example CI (any CI works). Its Windows job runs only when the pipeline variable `WINDOWS_POOL` names a Windows agent pool (set it in the pipeline's own variables; the job needs MSVC build tools on the agent, and installs Node and a pinned rustup without administrator rights): it builds the desktop app with the pipeline variables `TABELLARIUS_STATS_URL`, `TABELLARIUS_PRIVACY_URL` and `TABELLARIUS_GRAPH_CLIENT_ID`, and the website artifact then ships it in `wwwroot/downloads/`. With `BUILD_MSIX=true` (and the `TABELLARIUS_MSIX_*` variables) it also builds the Store package.
 
 ## Contributing
 

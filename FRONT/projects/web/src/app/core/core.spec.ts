@@ -102,16 +102,29 @@ describe('services', () => {
     expect(await pending).toBeNull();
   });
 
-  it('ignores a release whose link is not safe', async () => {
-    const downloads = TestBed.inject(DownloadsService);
-    const pending = downloads.latestWindowsRelease();
-    http.expectOne('/downloads/desktop.json').flush({
+  it('ignores a manifest that could point outside /downloads or skip the hash', async () => {
+    const valid = {
       version: '0.1.0',
-      fileName: 'setup.exe',
-      url: 'http://downloads.example.com/setup.exe',
-      sha256: 'abc',
-      publishedAt: '2026-01-15T09:00:00Z',
-    });
-    expect(await pending).toBeNull();
+      file: 'tabellarius-0.1.0-win-x64.zip',
+      sha256: 'a'.repeat(64),
+      size: 1024,
+      date: '2026-01-15T09:00:00Z',
+    };
+    for (const bad of [
+      { ...valid, file: '../secret.zip' },
+      { ...valid, file: 'https://downloads.example.com/x.zip' },
+      { ...valid, file: 'tabellarius-0.1.0-win-x64.exe' },
+      { ...valid, sha256: 'abc' },
+      { ...valid, size: -1 },
+      { ...valid, version: '1 2' },
+    ]) {
+      const downloads = TestBed.inject(DownloadsService);
+      const pending = downloads.latestWindowsRelease();
+      http.expectOne('/downloads/desktop.json').flush(bad);
+      expect(await pending).toBeNull();
+    }
+    const pending = TestBed.inject(DownloadsService).latestWindowsRelease();
+    http.expectOne('/downloads/desktop.json').flush(valid);
+    expect((await pending)?.url).toBe('/downloads/tabellarius-0.1.0-win-x64.zip');
   });
 });

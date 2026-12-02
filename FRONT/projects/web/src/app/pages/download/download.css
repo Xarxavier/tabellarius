@@ -26,3 +26,16 @@ dd {
   font-size: var(--tab-font-size-sm);
   margin: 0;
 }
+
+.card-title {
+  margin-top: 0;
+}
+
+.command {
+  overflow-x: auto;
+  margin: var(--tab-space-2) 0 var(--tab-space-3);
+  padding: var(--tab-space-2) var(--tab-space-3);
+  border: var(--tab-border-width) solid var(--tab-color-border);
+  border-radius: var(--tab-radius);
+  user-select: all;
+}

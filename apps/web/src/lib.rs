@@ -39,6 +39,7 @@ pub fn router(state: AppState, web_root: &Path) -> Router {
             post(endpoints::telemetry::events::post),
         )
         .route("/admin/stats", get(endpoints::admin::stats::get))
+        .route("/legal/operator", get(endpoints::legal::operator::get))
         .fallback(api_not_found)
         .layer(no_store.clone());
 
@@ -66,6 +67,7 @@ pub fn router(state: AppState, web_root: &Path) -> Router {
     Router::new()
         .route("/health/live", get(endpoints::health::live))
         .route("/health", get(endpoints::health::ready))
+        .route("/install.ps1", get(endpoints::install::get))
         .nest("/api", api)
         .nest("/auth", auth)
         .nest_service("/downloads", downloads)

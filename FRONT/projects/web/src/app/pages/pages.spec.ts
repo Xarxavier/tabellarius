@@ -8,6 +8,7 @@ import { BrowserNavigation } from '../core/browser-navigation';
 import { Account } from './account/account';
 import { Download } from './download/download';
 import { Landing } from './landing/landing';
+import { Privacy } from './privacy/privacy';
 
 /** Lets awaited HTTP results resolve, then renders. */
 async function settle(fixture: { whenStable(): Promise<unknown>; detectChanges(): void }): Promise<void> {
@@ -55,6 +56,7 @@ describe('pages', () => {
     const found = links(root);
     expect(found.get('Download for Windows')).toBe('/download');
     expect(found.get('View source')).toBe(DEFAULT_REPOSITORY_URL);
+    expect(root.querySelector('.install code')?.textContent).toBe(`irm ${location.origin}/install.ps1 | iex`);
     expect(found.get('Sign in')).toBe('/auth/login?returnUrl=%2Fapp');
     expect(root.querySelector('h1')?.textContent).toContain('Your mail, delivered safely.');
     expect(root.textContent).not.toMatch(/pricing|per month|\$\d/i);
@@ -68,20 +70,22 @@ describe('pages', () => {
     expect(alert?.textContent).toContain('took too long');
   });
 
-  it('download page shows the published release with its checksum', async () => {
+  it('download page shows the published release with its checksum and the installer command', async () => {
     const fixture = TestBed.createComponent(Download);
     fixture.detectChanges();
     http.expectOne('/downloads/desktop.json').flush({
       version: '0.1.0',
-      fileName: 'Tabellarius_0.1.0_x64-setup.exe',
-      url: '/downloads/Tabellarius_0.1.0_x64-setup.exe',
+      file: 'tabellarius-0.1.0-win-x64.zip',
       sha256: 'f'.repeat(64),
-      publishedAt: '2026-01-15T09:00:00Z',
+      size: 5 * 1024 * 1024,
+      date: '2026-01-15T09:00:00Z',
     });
     await settle(fixture);
     const root = fixture.nativeElement as HTMLElement;
-    expect(links(root).get('Download for Windows')).toBe('/downloads/Tabellarius_0.1.0_x64-setup.exe');
+    expect(links(root).get('Download for Windows (zip)')).toBe('/downloads/tabellarius-0.1.0-win-x64.zip');
     expect(root.textContent).toContain('f'.repeat(64));
+    expect(root.querySelector('pre.command')?.textContent).toBe(`irm ${location.origin}/install.ps1 | iex`);
+    expect(root.textContent).toContain('only the installed Tabellarius.exe file');
   });
 
   it('download page says when nothing is published yet', async () => {
@@ -121,5 +125,48 @@ describe('pages', () => {
     http.expectOne('/api/me').flush({}, { status: 401, statusText: 'Unauthorized' });
     await settle(fixture);
     expect(navigation.visited).toEqual(['/auth/login?returnUrl=%2Fapp']);
+  });
+
+  it('privacy policy shows placeholders when the operator is not configured', async () => {
+    const fixture = TestBed.createComponent(Privacy);
+    fixture.detectChanges();
+    http.expectOne('/api/legal/operator').flush({ name: null, email: null, address: null });
+    await settle(fixture);
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('h1')?.textContent).toBe('Privacy policy');
+    expect(root.querySelector('article')?.getAttribute('lang')).toBe('en');
+    expect(root.querySelectorAll('.operator dd')).toHaveLength(3);
+    for (const dd of Array.from(root.querySelectorAll('.operator dd'))) {
+      expect(dd.textContent?.trim()).toBe('[operator details]');
+    }
+    expect(links(root).get('Leer en español')).toBe('/es/privacy');
+    // The five statistics fields and the retention periods are spelled out.
+    expect(root.textContent).toContain('Exactly five fields');
+    expect(root.textContent).toContain('90 days');
+    expect(root.textContent).toContain('13 months');
+  });
+
+  it('privacy policy in Spanish shows the configured operator', async () => {
+    const fixture = TestBed.createComponent(Privacy);
+    fixture.componentRef.setInput('lang', 'es');
+    fixture.detectChanges();
+    http
+      .expectOne('/api/legal/operator')
+      .flush({ name: 'Example Operator', email: 'privacy@example.com', address: null });
+    await settle(fixture);
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('h1')?.textContent).toBe('Política de privacidad');
+    expect(root.querySelector('article')?.getAttribute('lang')).toBe('es');
+    expect(root.textContent).toContain('Example Operator');
+    expect(links(root).get('privacy@example.com')).toBe('mailto:privacy@example.com');
+    expect(links(root).get('Read in English')).toBe('/privacy');
+  });
+
+  it('privacy policy survives an unavailable operator endpoint', async () => {
+    const fixture = TestBed.createComponent(Privacy);
+    fixture.detectChanges();
+    http.expectOne('/api/legal/operator').flush('', { status: 503, statusText: 'Unavailable' });
+    await settle(fixture);
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('[operator details]');
   });
 });

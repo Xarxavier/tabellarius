@@ -53,7 +53,7 @@ async fn unknown_api_routes_are_404_envelopes_not_the_spa() {
 #[tokio::test]
 async fn serves_the_frontend_with_spa_fallback_and_security_headers() {
     let host = TestHost::without_issuer().await;
-    for path in ["/", "/app", "/download"] {
+    for path in ["/", "/app", "/download", "/privacy", "/es/privacy"] {
         let response = host.client.get(host.url(path)).send().await.unwrap();
         assert_eq!(response.status(), 200, "{path}");
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
@@ -213,4 +213,81 @@ async fn sign_in_endpoints_are_rate_limited_per_client() {
         .await
         .unwrap();
     assert_eq!(common::location(&limited), "/?authError=tabTooManyRequests");
+}
+
+#[tokio::test]
+async fn operator_details_are_public_and_null_when_unset() {
+    let host = TestHost::without_issuer().await;
+    let response = host
+        .client
+        .get(host.url("/api/legal/operator"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(
+        body,
+        json!({ "name": null, "email": null, "address": null })
+    );
+
+    let host = TestHost::without_issuer_and(&[
+        ("SITE_OPERATOR_NAME", "Example Operator"),
+        ("SITE_OPERATOR_EMAIL", "privacy@example.com"),
+    ])
+    .await;
+    let body: Value = host
+        .client
+        .get(host.url("/api/legal/operator"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        body,
+        json!({ "name": "Example Operator", "email": "privacy@example.com", "address": null })
+    );
+}
+
+#[tokio::test]
+async fn install_script_is_served_with_this_site_url() {
+    let host =
+        TestHost::without_issuer_and(&[("PUBLIC_BASE_URL", "https://tabellarius.example.com/")])
+            .await;
+    let response = host
+        .client
+        .get(host.url("/install.ps1"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    let script = response.text().await.unwrap();
+    assert!(script.contains("$ServerUrl = 'https://tabellarius.example.com'"));
+    assert!(script.contains("/downloads/desktop.json"));
+    assert!(script.contains("Add-MpPreference"));
+    assert!(!script.contains("ExclusionProcess"));
+    assert!(!script.contains("{{SERVER_URL}}"));
+}
+
+#[tokio::test]
+async fn install_script_falls_back_to_the_request_host() {
+    let host = TestHost::without_issuer().await;
+    let script = host
+        .client
+        .get(host.url("/install.ps1"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    // The test host listens on 127.0.0.1: a loopback http URL is allowed.
+    assert!(script.contains(&format!("$ServerUrl = '{}'", host.base_url)));
 }

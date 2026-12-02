@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use serde::Serialize;
 use tabellarius_infrastructure_oidc::OidcSettings;
 use tabellarius_infrastructure_postgres::{PostgresSettings, ssl_mode_for};
 
@@ -22,6 +23,22 @@ pub enum DatabaseConfig {
     InMemory,
     Postgres(PostgresSettings),
 }
+
+/// Who runs this deployment, shown on the privacy policy (`/privacy`). Every field is optional:
+/// the page shows placeholders for unset ones. Never hardcode these (public repository).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatorDetails {
+    /// `SITE_OPERATOR_NAME`: person or organization responsible for the deployment.
+    pub name: Option<String>,
+    /// `SITE_OPERATOR_EMAIL`: privacy contact address.
+    pub email: Option<String>,
+    /// `SITE_OPERATOR_ADDRESS`: postal address or country, free text.
+    pub address: Option<String>,
+}
+
+/// Longest accepted operator detail; longer values are ignored (treated as unset).
+pub const OPERATOR_DETAIL_MAX_CHARS: usize = 300;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -47,6 +64,11 @@ pub struct Config {
     pub auth_rate_per_minute: u32,
     /// Ceiling of sign-ins in progress (`MAX_PENDING_SIGN_INS`).
     pub max_pending_sign_ins: u64,
+    /// Operator identity and contact for the privacy policy (`SITE_OPERATOR_*`).
+    pub operator: OperatorDetails,
+    /// Public URL of the site, injected into `/install.ps1`: `PUBLIC_BASE_URL`, else the origin of
+    /// `OIDC_REDIRECT_URI`; `None` = the request's `Host`.
+    pub public_base_url: Option<String>,
 }
 
 impl Config {
@@ -154,6 +176,23 @@ impl Config {
         let auth_rate_per_minute =
             as_u32("AUTH_RATE_PER_MINUTE", number("AUTH_RATE_PER_MINUTE", 30)?)?;
         let max_pending_sign_ins = number("MAX_PENDING_SIGN_INS", 10_000)?;
+        let detail = |name: &str| {
+            get(name).filter(|v| {
+                v.chars().count() <= OPERATOR_DETAIL_MAX_CHARS && !v.chars().any(char::is_control)
+            })
+        };
+        let operator = OperatorDetails {
+            name: detail("SITE_OPERATOR_NAME"),
+            email: detail("SITE_OPERATOR_EMAIL")
+                .filter(|v| v.contains('@') && !v.chars().any(char::is_whitespace)),
+            address: detail("SITE_OPERATOR_ADDRESS"),
+        };
+
+        let public_base_url = get("PUBLIC_BASE_URL").or_else(|| {
+            oidc.as_ref()
+                .and_then(|oidc| url::Url::parse(&oidc.redirect_uri).ok())
+                .map(|url| url.origin().ascii_serialization())
+        });
 
         Ok(Self {
             environment,
@@ -168,6 +207,8 @@ impl Config {
             telemetry_max_new_installs_per_hour,
             auth_rate_per_minute,
             max_pending_sign_ins,
+            operator,
+            public_base_url,
         })
     }
 }
@@ -349,6 +390,11 @@ mod tests {
         assert_eq!(c.telemetry_max_new_installs_per_hour, 1000);
         assert_eq!(c.auth_rate_per_minute, 30);
         assert_eq!(c.max_pending_sign_ins, 10_000);
+        assert_eq!(c.operator, OperatorDetails::default());
+        assert_eq!(
+            c.public_base_url.as_deref(),
+            Some("https://tabellarius.example.com")
+        );
         let DatabaseConfig::Postgres(db) = &c.database else {
             panic!("expected Postgres");
         };
@@ -404,6 +450,29 @@ mod tests {
         let mut bad = PRODUCTION_SERVER_ENV.to_vec();
         bad.push(("DB_SSLMODE", "sometimes"));
         assert!(config(&bad).is_err());
+    }
+
+    #[test]
+    fn operator_details_are_optional_and_sanitized() {
+        let mut vars = DEV_IN_MEMORY.to_vec();
+        vars.push(("SITE_OPERATOR_NAME", "  Example Operator  "));
+        vars.push(("SITE_OPERATOR_EMAIL", "privacy@example.com"));
+        let long = "x".repeat(OPERATOR_DETAIL_MAX_CHARS + 1);
+        vars.push(("SITE_OPERATOR_ADDRESS", &long));
+        let operator = config(&vars).unwrap().operator;
+        assert_eq!(operator.name.as_deref(), Some("Example Operator"));
+        assert_eq!(operator.email.as_deref(), Some("privacy@example.com"));
+        assert_eq!(operator.address, None);
+
+        let mut vars = DEV_IN_MEMORY.to_vec();
+        vars.push(("SITE_OPERATOR_EMAIL", "not an email"));
+        vars.push((
+            "SITE_OPERATOR_NAME",
+            "line
+break",
+        ));
+        let operator = config(&vars).unwrap().operator;
+        assert_eq!(operator, OperatorDetails::default());
     }
 
     #[test]

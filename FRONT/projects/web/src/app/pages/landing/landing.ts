@@ -1,7 +1,9 @@
+import { DOCUMENT } from '@angular/common';
 import { Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
 import { features, securityPoints, site } from '../../content/site';
+import { installCommand } from '../../core/downloads.service';
 import { errorMessage } from '../../core/error-messages';
 import { SessionService } from '../../core/session.service';
 
@@ -26,6 +28,10 @@ import { SessionService } from '../../core/session.service';
           <a class="btn btn-primary" routerLink="/download">Download for Windows</a>
           <a class="btn" [href]="site.repositoryUrl" rel="noopener">View source</a>
         </div>
+        <p class="muted small install">
+          Or install from PowerShell: <code>{{ installCommand }}</code>
+          (<a routerLink="/download">what it does</a>)
+        </p>
         <p class="muted small">
           Early development. Sign in with your platform account to follow releases:
           <a [href]="session.signInUrl()">Sign in</a>.
@@ -83,6 +89,7 @@ export class Landing {
   protected readonly features = features;
   protected readonly securityPoints = securityPoints;
   protected readonly session = inject(SessionService);
+  protected readonly installCommand = installCommand(inject(DOCUMENT).location.origin);
 
   /** `?authError=tab...` set by the server when a sign-in fails. */
   readonly authError = input<string | undefined>();

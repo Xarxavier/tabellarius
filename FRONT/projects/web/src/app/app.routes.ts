@@ -12,6 +12,18 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/download/download').then((m) => m.Download),
   },
   {
+    path: 'privacy',
+    title: 'Privacy policy · Tabellarius',
+    data: { lang: 'en' },
+    loadComponent: () => import('./pages/privacy/privacy').then((m) => m.Privacy),
+  },
+  {
+    path: 'es/privacy',
+    title: 'Política de privacidad · Tabellarius',
+    data: { lang: 'es' },
+    loadComponent: () => import('./pages/privacy/privacy').then((m) => m.Privacy),
+  },
+  {
     path: 'app',
     title: 'Your account · Tabellarius',
     loadComponent: () => import('./pages/account/account').then((m) => m.Account),

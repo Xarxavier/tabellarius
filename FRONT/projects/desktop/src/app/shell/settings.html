@@ -66,6 +66,14 @@
     } @else {
       <p class="muted small">Usage statistics are only sent by the desktop app.</p>
     }
+    <p class="muted small">
+      Your mail and calendar stay on this PC.
+      @if (privacyUrl(); as url) {
+        <button class="btn btn-quiet start" type="button" [attr.title]="url" (click)="openPrivacyPolicy()"><tab-icon name="shieldOk" />Privacy policy</button>
+      } @else {
+        The privacy policy is published at /privacy on the Tabellarius website.
+      }
+    </p>
   </section>
 
   <section class="set-sec" aria-labelledby="s-cal">

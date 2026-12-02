@@ -1,8 +1,8 @@
-import { DatePipe } from '@angular/common';
+import { DatePipe, DOCUMENT } from '@angular/common';
 import { Component, inject, OnInit, signal } from '@angular/core';
 
 import { site } from '../../content/site';
-import { DesktopRelease, DownloadsService } from '../../core/downloads.service';
+import { DesktopRelease, DownloadsService, installCommand } from '../../core/downloads.service';
 
 type State =
   | { kind: 'loading' }
@@ -26,22 +26,37 @@ type State =
         @case ('ready') {
           @if (release(); as release) {
             <div class="card">
-              <a class="btn btn-primary" [href]="release.url" download>
-                Download for Windows
-              </a>
+              <h2 class="card-title">Install with PowerShell (recommended)</h2>
+              <p>Open PowerShell and run:</p>
+              <pre class="command"><code>{{ installCommand }}</code></pre>
+              <p class="muted small">
+                It downloads the build below, checks its SHA-256, installs it for your user only
+                (no administrator rights), adds a Start menu shortcut and an entry in Settings
+                &rsaquo; Apps. Run it again to update; add <code>-Uninstall</code> to remove it.
+              </p>
+              <p class="muted small">
+                New unsigned builds are sometimes quarantined by Microsoft Defender by mistake, so the
+                installer offers to exclude <strong>only the installed Tabellarius.exe file</strong>
+                from scans (one administrator prompt for that command alone). Its folder, its data and
+                every file it opens, such as mail attachments, are still scanned. Skip it with
+                <code>-NoDefenderExclusion</code>.
+              </p>
+            </div>
+            <div class="card">
+              <a class="btn btn-primary" [href]="release.url" download>Download for Windows (zip)</a>
               <dl>
                 <dt>Version</dt>
                 <dd>{{ release.version }}</dd>
                 <dt>Published</dt>
-                <dd>{{ release.publishedAt | date: 'longDate' }}</dd>
+                <dd>{{ release.date | date: 'longDate' }}</dd>
                 <dt>File</dt>
-                <dd>{{ release.fileName }}</dd>
+                <dd>{{ release.file }} ({{ megabytes(release.size) }} MB)</dd>
                 <dt>SHA-256</dt>
                 <dd><code>{{ release.sha256 }}</code></dd>
               </dl>
               <p class="muted small">
-                Verify the checksum before installing:
-                <code>Get-FileHash .\\{{ release.fileName }}</code>
+                Portable: unzip and run Tabellarius.exe. Verify the checksum first:
+                <code>Get-FileHash .\\{{ release.file }}</code>
               </p>
             </div>
           }
@@ -71,6 +86,11 @@ export class Download implements OnInit {
   protected readonly site = site;
   private readonly downloads = inject(DownloadsService);
   protected readonly state = signal<State>({ kind: 'loading' });
+  protected readonly installCommand = installCommand(inject(DOCUMENT).location.origin);
+
+  protected megabytes(bytes: number): string {
+    return (bytes / (1024 * 1024)).toFixed(1);
+  }
 
   protected release(): DesktopRelease | null {
     const state = this.state();

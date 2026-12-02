@@ -22,6 +22,7 @@ import { SecurityLevel, ShellState } from './shell-state';
 export class Settings implements OnInit {
   private readonly bridge = inject(DesktopBridge);
   protected readonly stats = signal<StatsInfo | null>(null);
+  protected readonly privacyUrl = signal<string | null>(null);
 
   protected readonly store = inject(MailStore);
   protected readonly vault = inject(Vault);
@@ -80,6 +81,19 @@ export class Settings implements OnInit {
       this.stats.set(await this.bridge.statsInfo());
     } catch {
       this.stats.set(null);
+    }
+    try {
+      this.privacyUrl.set(await this.bridge.privacyPolicyUrl());
+    } catch {
+      this.privacyUrl.set(null);
+    }
+  }
+
+  protected async openPrivacyPolicy(): Promise<void> {
+    try {
+      await this.bridge.openPrivacyPolicy();
+    } catch {
+      this.toasts.show('Could not open the browser');
     }
   }
 

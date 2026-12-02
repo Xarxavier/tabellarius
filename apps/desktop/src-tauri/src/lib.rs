@@ -4,6 +4,7 @@
 //! come later; see "Desktop app" in docs/ARCHITECTURE.md.
 
 pub mod auth;
+pub mod privacy;
 pub mod stats;
 
 use std::sync::Arc;
@@ -26,7 +27,10 @@ fn stats_set_enabled(enabled: bool, stats: State<'_, stats::Stats>) -> stats::St
 pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
-            let dir = app.path().app_config_dir()?;
+            // %LOCALAPPDATA%\<identifier> on Windows: per machine (an install id must not roam)
+            // and writable when packaged as MSIX, where it is redirected into the package's
+            // private storage and removed on uninstall. Never the install directory.
+            let dir = app.path().app_local_data_dir()?;
             let transport: Option<Arc<dyn stats::Transport>> = stats::compiled_endpoint()
                 .and_then(|url| stats::HttpTransport::new(url).ok())
                 .map(|t| Arc::new(t) as Arc<dyn stats::Transport>);
@@ -39,6 +43,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             auth::sign_in,
+            privacy::privacy_policy_url,
+            privacy::open_privacy_policy,
             stats_info,
             stats_set_enabled
         ])

@@ -22,18 +22,18 @@ Generic templates for running the website (landing page, download page, sign-in)
 
 The binary is built in a pinned Debian 12 image and needs glibc 2.36 or newer. Only the core variables of `env.example` are required; every newer setting is optional with a production default. The app migrates its schema at startup and exposes `/health/live` (process up) and `/health` (database reachable).
 
-## Publishing the Windows installer
+## Publishing the Windows app
 
-The download page reads `wwwroot/downloads/desktop.json`:
+The CI's Windows job (`scripts/package-desktop.ps1`) puts the desktop build into the `web` artifact's `wwwroot/downloads/`, so deploying the website also publishes the app. By hand: run that script on Windows and copy its output into `/opt/tabellarius/app/wwwroot/downloads/`:
 
 ```json
 {
   "version": "0.1.0",
-  "fileName": "Tabellarius_0.1.0_x64-setup.exe",
-  "url": "/downloads/Tabellarius_0.1.0_x64-setup.exe",
+  "file": "tabellarius-0.1.0-win-x64.zip",
   "sha256": "<hex>",
-  "publishedAt": "2026-01-15T09:00:00Z"
+  "size": 4903138,
+  "date": "2026-01-15T09:00:00Z"
 }
 ```
 
-Copy the installer and this manifest into `/opt/tabellarius/app/wwwroot/downloads/` (or let the release do it). Without the manifest the page says the first build is not published yet. `url` must be a same-origin path or an `https` link.
+`desktop.json` is read by the download page and by `/install.ps1` (served by the app, so nginx must pass `/install.ps1` to it, as the example's catch-all `location /` does), which downloads `/downloads/<file>` and checks its size and SHA-256. Without the manifest the page says no build is published yet and the installer explains it. Set `PUBLIC_BASE_URL` (or `OIDC_REDIRECT_URI`) so the installer is rendered with the public `https` URL.

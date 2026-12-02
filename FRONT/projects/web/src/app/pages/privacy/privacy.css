@@ -1,0 +1,46 @@
+.page {
+  max-width: 48rem;
+  padding-top: var(--tab-space-5);
+}
+
+.lang-switch {
+  margin: 0;
+  text-align: right;
+  font-size: var(--tab-font-size-sm);
+}
+
+section {
+  margin-top: var(--tab-space-5);
+}
+
+.summary li + li,
+ul li + li {
+  margin-top: var(--tab-space-1);
+}
+
+.operator {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--tab-space-1) var(--tab-space-3);
+  margin: var(--tab-space-3) 0;
+}
+
+.operator dt {
+  font-weight: 600;
+}
+
+.operator dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 40rem) {
+  .operator {
+    grid-template-columns: 1fr;
+  }
+
+  .operator dd + dt {
+    margin-top: var(--tab-space-2);
+  }
+}

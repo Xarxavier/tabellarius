@@ -24,7 +24,7 @@ use tabellarius_infrastructure_memory::InMemoryDatabase;
 use tabellarius_infrastructure_oidc::OidcIdentityProvider;
 use tabellarius_infrastructure_postgres::PostgresDatabase;
 
-use crate::config::{Config, DatabaseConfig};
+use crate::config::{Config, DatabaseConfig, OperatorDetails};
 use crate::cookies::CookiePolicy;
 use crate::rate_limit::RateLimiter;
 
@@ -48,6 +48,10 @@ pub struct Services {
     pub strict_transport: bool,
     pub database_health: Arc<dyn DatabaseHealth>,
     pub cookies: CookiePolicy,
+    /// Shown on the privacy policy; from `SITE_OPERATOR_*`.
+    pub operator: OperatorDetails,
+    /// Injected into `/install.ps1`.
+    pub public_base_url: Option<String>,
 }
 
 impl std::ops::Deref for AppState {
@@ -161,6 +165,8 @@ impl AppState {
             cookies: CookiePolicy {
                 secure: config.cookie_secure,
             },
+            operator: config.operator.clone(),
+            public_base_url: config.public_base_url.clone(),
         })))
     }
 }

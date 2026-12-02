@@ -68,3 +68,7 @@ h3 {
 .oss > div:first-child {
   flex: 1 1 24rem;
 }
+
+.install code {
+  overflow-wrap: anywhere;
+}

@@ -53,6 +53,20 @@ export class DesktopBridge {
     return invoke<StatsInfo>('stats_set_enabled', { enabled });
   }
 
+  /** The privacy policy URL compiled into this build (`null` when it has none or outside the app). */
+  async privacyPolicyUrl(): Promise<string | null> {
+    if (!this.available) return null;
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<string | null>('privacy_policy_url');
+  }
+
+  /** Opens the compiled-in privacy policy in the default browser (the UI cannot choose the URL). */
+  async openPrivacyPolicy(): Promise<void> {
+    if (!this.available) return;
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('open_privacy_policy');
+  }
+
   /** Starts the system-browser sign-in (stubbed on the Rust side for now). */
   async signIn(): Promise<void> {
     const { invoke } = await import('@tauri-apps/api/core');

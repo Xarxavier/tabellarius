@@ -1,7 +1,7 @@
 {
   "version": "0.0.0-test",
-  "fileName": "Tabellarius_0.0.0_x64-setup.exe",
-  "url": "/downloads/Tabellarius_0.0.0_x64-setup.exe",
+  "file": "tabellarius-0.0.0-test-win-x64.zip",
   "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-  "publishedAt": "2026-01-15T09:00:00Z"
+  "size": 1024,
+  "date": "2026-01-15T09:00:00Z"
 }

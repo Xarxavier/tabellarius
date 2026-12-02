@@ -42,6 +42,7 @@ import { SessionService } from './core/session.service';
           <ul>
             <li><a [href]="site.repositoryUrl" rel="noopener">Source code</a></li>
             <li><a routerLink="/download">Download</a></li>
+            <li><a routerLink="/privacy">Privacy</a></li>
           </ul>
         </nav>
       </div>
