@@ -9,10 +9,9 @@
 # Job "desktop" (only when the pipeline variable WINDOWS_POOL names a Windows agent pool): builds
 # the portable desktop app (scripts/package-desktop.ps1) and, with BUILD_MSIX=true, the Microsoft
 # Store package (scripts/package-msix.ps1). The pool name is a pipeline variable so this public
-# file names no organization pool, and the job is inserted at compile time only when it is set, so
-# pipelines without a Windows pool (forks) still build the website, without a desktop download.
-# WINDOWS_POOL must be defined in the pipeline's own variables (Pipeline settings > Variables), not
-# in a variable group: it is read by a compile-time expression. Builds are not code-signed.
+# file names no organization pool; when it is unset the job is skipped at run time, so pipelines
+# without a Windows pool (forks) still build the website, without a desktop download. Builds are
+# not code-signed.
 #
 # The "web" job has no pool on purpose: the pipeline definition's default agent pool (Linux) is
 # used, so no organization-specific name lives in this public repository. The agent needs only
@@ -41,8 +40,9 @@ variables:
 jobs:
   - job: web
     displayName: Website (FRONT + Rust)
-    ${{ if ne(variables['WINDOWS_POOL'], '') }}:
-      dependsOn: desktop
+    # Waits for the desktop job, and still runs when that job is skipped (no Windows pool).
+    dependsOn: desktop
+    condition: in(dependencies.desktop.result, 'Succeeded', 'Skipped')
     steps:
       - checkout: self
         fetchDepth: 0
@@ -152,19 +152,20 @@ jobs:
       # The desktop build (desktop.json + versioned zip) joins the website's static downloads.
       # Without the Windows job, wwwroot/downloads stays absent: /downloads/desktop.json answers
       # 404, the download page says nothing is published yet and /install.ps1 explains it.
-      - ${{ if ne(variables['WINDOWS_POOL'], '') }}:
-        - download: current
-          artifact: desktop
-          displayName: Download artifact "desktop"
+      - download: current
+        artifact: desktop
+        displayName: Download artifact "desktop"
+        condition: and(succeeded(), ne(variables['WINDOWS_POOL'], ''))
 
-        - bash: |
-            set -euo pipefail
-            src="$(Pipeline.Workspace)/desktop/downloads"
-            dest="$(Build.ArtifactStagingDirectory)/web/wwwroot/downloads"
-            mkdir -p "$dest"
-            cp "$src/desktop.json" "$src"/tabellarius-*-win-x64.zip "$dest/"
-            ls -l "$dest"
-          displayName: Add the desktop build to wwwroot/downloads
+      - bash: |
+          set -euo pipefail
+          src="$(Pipeline.Workspace)/desktop/downloads"
+          dest="$(Build.ArtifactStagingDirectory)/web/wwwroot/downloads"
+          mkdir -p "$dest"
+          cp "$src/desktop.json" "$src"/tabellarius-*-win-x64.zip "$dest/"
+          ls -l "$dest"
+        displayName: Add the desktop build to wwwroot/downloads
+        condition: and(succeeded(), ne(variables['WINDOWS_POOL'], ''))
 
       - publish: $(Build.ArtifactStagingDirectory)/web
         artifact: web
@@ -175,81 +176,82 @@ jobs:
   # for BUILD_MSIX the Windows 10/11 SDK (makeappx, makepri). Node and Rust are installed per job
   # without administrator rights when missing (Node via NodeTool; rustup pinned by version and
   # SHA-256 into the agent user's profile).
-  - ${{ if ne(variables['WINDOWS_POOL'], '') }}:
-    - job: desktop
-      displayName: Windows desktop app
-      pool:
-        name: ${{ variables['WINDOWS_POOL'] }}
-      steps:
-        - checkout: self
-          fetchDepth: 1
+  - job: desktop
+    displayName: Windows desktop app
+    # Skipped (not failed) when WINDOWS_POOL is unset, e.g. in forks without a Windows pool.
+    condition: ne(variables['WINDOWS_POOL'], '')
+    pool:
+      name: $(WINDOWS_POOL)
+    steps:
+      - checkout: self
+        fetchDepth: 1
 
-        - task: NodeTool@0
-          displayName: Node 24
-          inputs:
-            versionSpec: 24.x
+      - task: NodeTool@0
+        displayName: Node 24
+        inputs:
+          versionSpec: 24.x
 
-        - powershell: |
-            $ErrorActionPreference = 'Stop'
-            $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
-            if (-not (Get-Command rustup -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $cargoBin 'rustup.exe'))) {
-              [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-              $url = "https://static.rust-lang.org/rustup/archive/$env:RUSTUP_VERSION/x86_64-pc-windows-msvc/rustup-init.exe"
-              $exe = Join-Path $env:AGENT_TEMPDIRECTORY 'rustup-init.exe'
-              Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $exe
-              $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
-              if ($hash -ne $env:RUSTUP_INIT_SHA256.ToUpperInvariant()) { throw "rustup-init SHA-256 mismatch: $hash" }
-              & $exe -y --profile minimal --default-toolchain none --no-modify-path
-              if ($LASTEXITCODE -ne 0) { throw 'rustup-init failed' }
-            }
-            if (Test-Path $cargoBin) { Write-Host "##vso[task.prependpath]$cargoBin" }
-          displayName: Install rustup (pinned, if missing)
+      - powershell: |
+          $ErrorActionPreference = 'Stop'
+          $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $cargoBin 'rustup.exe'))) {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $url = "https://static.rust-lang.org/rustup/archive/$env:RUSTUP_VERSION/x86_64-pc-windows-msvc/rustup-init.exe"
+            $exe = Join-Path $env:AGENT_TEMPDIRECTORY 'rustup-init.exe'
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $exe
+            $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+            if ($hash -ne $env:RUSTUP_INIT_SHA256.ToUpperInvariant()) { throw "rustup-init SHA-256 mismatch: $hash" }
+            & $exe -y --profile minimal --default-toolchain none --no-modify-path
+            if ($LASTEXITCODE -ne 0) { throw 'rustup-init failed' }
+          }
+          if (Test-Path $cargoBin) { Write-Host "##vso[task.prependpath]$cargoBin" }
+        displayName: Install rustup (pinned, if missing)
 
-        - script: rustup toolchain install
-          displayName: Rust toolchain (rust-toolchain.toml)
+      - script: rustup toolchain install
+        displayName: Rust toolchain (rust-toolchain.toml)
 
-        - script: cargo clippy -p tabellarius-desktop --all-targets --locked -- -D warnings
-          displayName: cargo clippy (desktop)
+      - script: cargo clippy -p tabellarius-desktop --all-targets --locked -- -D warnings
+        displayName: cargo clippy (desktop)
 
-        - script: cargo test -p tabellarius-desktop --locked
-          displayName: cargo test (desktop)
+      - script: cargo test -p tabellarius-desktop --locked
+        displayName: cargo test (desktop)
 
-        - script: npm ci
-          displayName: FRONT dependencies
-          workingDirectory: FRONT
+      - script: npm ci
+        displayName: FRONT dependencies
+        workingDirectory: FRONT
 
-        - script: npm ci
-          displayName: Desktop dependencies (Tauri CLI)
-          workingDirectory: apps/desktop
+      - script: npm ci
+        displayName: Desktop dependencies (Tauri CLI)
+        workingDirectory: apps/desktop
 
-        # Portable build: desktop.json + tabellarius-<version>-win-x64.zip for /install.ps1.
-        # Build-time settings come from pipeline variables; unset ones (the literal "$(NAME)") are
-        # dropped by the script, so a build without TABELLARIUS_STATS_URL never sends statistics.
-        - powershell: ./scripts/package-desktop.ps1 -OutDir "$(Build.ArtifactStagingDirectory)/desktop/downloads"
-          displayName: Build and package the desktop app
-          env:
-            TABELLARIUS_STATS_URL: $(TABELLARIUS_STATS_URL)
-            TABELLARIUS_PRIVACY_URL: $(TABELLARIUS_PRIVACY_URL)
-            TABELLARIUS_GRAPH_CLIENT_ID: $(TABELLARIUS_GRAPH_CLIENT_ID)
+      # Portable build: desktop.json + tabellarius-<version>-win-x64.zip for /install.ps1.
+      # Build-time settings come from pipeline variables; unset ones (the literal "$(NAME)") are
+      # dropped by the script, so a build without TABELLARIUS_STATS_URL never sends statistics.
+      - powershell: ./scripts/package-desktop.ps1 -OutDir "$(Build.ArtifactStagingDirectory)/desktop/downloads"
+        displayName: Build and package the desktop app
+        env:
+          TABELLARIUS_STATS_URL: $(TABELLARIUS_STATS_URL)
+          TABELLARIUS_PRIVACY_URL: $(TABELLARIUS_PRIVACY_URL)
+          TABELLARIUS_GRAPH_CLIENT_ID: $(TABELLARIUS_GRAPH_CLIENT_ID)
 
-        # Microsoft Store package from the same executable (BUILD_MSIX=true). Identity values come
-        # from Partner Center and live only in pipeline variables. Unsigned: the Store signs it.
-        - powershell: ./scripts/package-msix.ps1 -SkipBuild -OutDir "$(Build.ArtifactStagingDirectory)/msix-build"
-          displayName: Build MSIX
-          condition: and(succeeded(), eq(variables['BUILD_MSIX'], 'true'))
-          env:
-            TABELLARIUS_MSIX_IDENTITY_NAME: $(TABELLARIUS_MSIX_IDENTITY_NAME)
-            TABELLARIUS_MSIX_PUBLISHER: $(TABELLARIUS_MSIX_PUBLISHER)
-            TABELLARIUS_MSIX_PUBLISHER_DISPLAY_NAME: $(TABELLARIUS_MSIX_PUBLISHER_DISPLAY_NAME)
-            TABELLARIUS_MSIX_VERSION: $(TABELLARIUS_MSIX_VERSION)
+      # Microsoft Store package from the same executable (BUILD_MSIX=true). Identity values come
+      # from Partner Center and live only in pipeline variables. Unsigned: the Store signs it.
+      - powershell: ./scripts/package-msix.ps1 -SkipBuild -OutDir "$(Build.ArtifactStagingDirectory)/msix-build"
+        displayName: Build MSIX
+        condition: and(succeeded(), eq(variables['BUILD_MSIX'], 'true'))
+        env:
+          TABELLARIUS_MSIX_IDENTITY_NAME: $(TABELLARIUS_MSIX_IDENTITY_NAME)
+          TABELLARIUS_MSIX_PUBLISHER: $(TABELLARIUS_MSIX_PUBLISHER)
+          TABELLARIUS_MSIX_PUBLISHER_DISPLAY_NAME: $(TABELLARIUS_MSIX_PUBLISHER_DISPLAY_NAME)
+          TABELLARIUS_MSIX_VERSION: $(TABELLARIUS_MSIX_VERSION)
 
-        - powershell: |
-            New-Item -ItemType Directory -Force -Path "$(Build.ArtifactStagingDirectory)/desktop/msix" | Out-Null
-            Copy-Item "$(Build.ArtifactStagingDirectory)/msix-build/*.msix" "$(Build.ArtifactStagingDirectory)/desktop/msix/"
-          displayName: Collect MSIX
-          condition: and(succeeded(), eq(variables['BUILD_MSIX'], 'true'))
+      - powershell: |
+          New-Item -ItemType Directory -Force -Path "$(Build.ArtifactStagingDirectory)/desktop/msix" | Out-Null
+          Copy-Item "$(Build.ArtifactStagingDirectory)/msix-build/*.msix" "$(Build.ArtifactStagingDirectory)/desktop/msix/"
+        displayName: Collect MSIX
+        condition: and(succeeded(), eq(variables['BUILD_MSIX'], 'true'))
 
-        # Artifact "desktop": downloads/ (desktop.json + zip) and, with BUILD_MSIX, msix/.
-        - publish: $(Build.ArtifactStagingDirectory)/desktop
-          artifact: desktop
-          displayName: Publish artifact "desktop"
+      # Artifact "desktop": downloads/ (desktop.json + zip) and, with BUILD_MSIX, msix/.
+      - publish: $(Build.ArtifactStagingDirectory)/desktop
+        artifact: desktop
+        displayName: Publish artifact "desktop"
