@@ -39,9 +39,10 @@ if [[ -f "$root/.privacy-denylist" ]]; then
     denylist+=("$term")
   done < "$root/.privacy-denylist"
 fi
-if [[ -n "${PRIVACY_DENYLIST:-}" ]]; then
+# An undefined Azure Pipelines variable arrives as the literal "$(NAME)": treat it as unset.
+if [[ -n "${PRIVACY_DENYLIST:-}" && "$PRIVACY_DENYLIST" != '$('* ]]; then
   IFS=',' read -ra extra <<< "$PRIVACY_DENYLIST"
-  denylist+=("${extra[@]}")
+  for term in "${extra[@]}"; do [[ -n "$term" ]] && denylist+=("$term"); done
 fi
 
 denyfile="$(mktemp)"
