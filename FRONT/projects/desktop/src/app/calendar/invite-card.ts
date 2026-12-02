@@ -6,10 +6,10 @@ import { Message, isFlaggedBySecurity } from '../mail/models';
 import { CalendarStore, findConflicts } from './calendar-store';
 import { CalendarView } from './calendar-view';
 import { formatRange } from './format';
-import { InviteError, parseInvite } from './ics';
+import { InviteError, InviteMethod, parseInvite } from './ics';
 import { Occurrence, PartStat } from './models';
 import { describeRule, expandEvent } from './recurrence';
-import { instantOf, parseLocal } from './tz';
+import { instantOf, offsetMinutes, parseLocal } from './tz';
 
 type Reply = Exclude<PartStat, 'NEEDS-ACTION'>;
 
@@ -36,18 +36,29 @@ const INVITE_ERRORS: Readonly<Record<InviteError, MessageKey>> = {
   'no event': 'cal.ics.noEvent',
   'missing or invalid UID': 'cal.ics.badUid',
   'missing or unsupported DTSTART': 'cal.ics.badStart',
+  'unknown DTSTART time zone': 'cal.ics.unknownStartZone',
   'invalid DTSTART': 'cal.ics.invalidStart',
   'unsupported DTEND': 'cal.ics.unsupportedEnd',
+  'unknown DTEND time zone': 'cal.ics.unknownEndZone',
   'invalid DURATION': 'cal.ics.invalidDuration',
   'end before start': 'cal.ics.endBeforeStart',
   'invalid DTEND': 'cal.ics.invalidEnd',
   'unsupported RRULE': 'cal.ics.unsupportedRule',
+  'unsupported VTIMEZONE': 'cal.ics.unsupportedZone',
   'too many attendees': 'cal.ics.tooManyAttendees',
 };
 
+/** Kicker of each kind of invitation message. */
+const KICKERS: Readonly<Record<InviteMethod, MessageKey>> = {
+  REQUEST: 'cal.invite.kicker',
+  CANCEL: 'cal.invite.cancelledKicker',
+  REPLY: 'cal.invite.replyKicker',
+};
+
 /**
- * RSVP card for a meeting request found in a message. Nothing is ever added to the calendar
- * automatically; invitations in messages flagged by security cannot be answered from here.
+ * RSVP card for a meeting request found in a message. Nothing is ever added to (or removed from)
+ * the calendar automatically; invitations in messages flagged by security cannot be answered from
+ * here. Cancellations and attendees' replies are shown for information only.
  */
 @Component({
   selector: 'tab-invite-card',
@@ -61,7 +72,7 @@ const INVITE_ERRORS: Readonly<Record<InviteError, MessageKey>> = {
         <div class="inv-head">
           <span class="inv-ic" aria-hidden="true"><tab-icon name="calendar" /></span>
           <div class="grow">
-            <span class="kick mono">{{ 'cal.invite.kicker' | t }}{{ invite.rrule ? ' · ' + ('cal.invite.series' | t) : '' }}</span>
+            <span class="kick mono">{{ kicker(invite.method) | t }}{{ invite.rrule ? ' · ' + ('cal.invite.series' | t) : '' }}</span>
             <h3 id="inv-title">{{ invite.title }}</h3>
           </div>
           @if (response(); as current) {
@@ -72,8 +83,8 @@ const INVITE_ERRORS: Readonly<Record<InviteError, MessageKey>> = {
           <dt>{{ 'cal.invite.when' | t }}</dt>
           <dd>
             {{ when() }}
-            @if (invite.tzid && invite.tzid !== view.displayTz()) {
-              <span class="dim"> · {{ 'cal.invite.organizerZone' | t: { tz: invite.tzid } }}</span>
+            @if (otherZone(); as tz) {
+              <span class="dim"> · {{ 'cal.invite.organizerZone' | t: { tz } }}</span>
             }
           </dd>
           @if (invite.rrule) {
@@ -88,7 +99,12 @@ const INVITE_ERRORS: Readonly<Record<InviteError, MessageKey>> = {
             <dt>{{ 'cal.invite.organizer' | t }}</dt>
             <dd class="mono small">{{ organizer.name ? organizer.name + ' · ' : '' }}{{ organizer.email }}</dd>
           }
-          @if (invite.attendees.length) {
+          @if (invite.method === 'REPLY') {
+            @for (attendee of invite.attendees; track $index) {
+              <dt>{{ 'cal.invite.reply' | t }}</dt>
+              <dd class="mono small">{{ attendee.name ? attendee.name + ' · ' : '' }}{{ attendee.email }} · {{ replyLabel(attendee.partstat) }}</dd>
+            }
+          } @else if (invite.attendees.length) {
             <dt>{{ 'cal.invite.attendees' | t }}</dt>
             <dd>{{ invite.attendees.length }}</dd>
           }
@@ -96,7 +112,14 @@ const INVITE_ERRORS: Readonly<Record<InviteError, MessageKey>> = {
         @if (conflicts().length) {
           <p class="conflict"><tab-icon name="warning" size="ico-sm" />{{ 'cal.invite.conflicts' | t: { x: conflicts().join(', ') } }}</p>
         }
-        @if (flagged()) {
+        @if (invite.method === 'CANCEL') {
+          <p class="locked-note" role="status">
+            <tab-icon name="warning" size="ico-sm" />
+            {{ 'cal.invite.cancelledNote' | t }}
+          </p>
+        } @else if (invite.method === 'REPLY') {
+          <p class="locked-note">{{ 'cal.invite.replyNote' | t }}</p>
+        } @else if (flagged()) {
           <p class="locked-note">
             <tab-icon name="spam" size="ico-sm" />
             {{ 'cal.invite.locked' | t }}
@@ -149,6 +172,15 @@ export class InviteCard {
     return expandEvent(pseudo, new Date(start.getTime() - 1), new Date(start.getTime() + 366 * 86_400_000), this.view.displayTz())[0] ?? null;
   });
 
+  /** The organizer's zone, when its clock differs from the display zone at the meeting's start. */
+  protected readonly otherZone = computed(() => {
+    const r = this.parsed();
+    const o = this.first();
+    if (!r.ok || !r.invite.tzid || !o) return null;
+    const tz = r.invite.tzid;
+    return offsetMinutes(o.start, tz) === offsetMinutes(o.start, this.view.displayTz()) ? null : tz;
+  });
+
   protected readonly when = computed(() => {
     const o = this.first();
     return o ? formatRange(o, this.view.displayTz(), this.i18n) : '';
@@ -165,8 +197,9 @@ export class InviteCard {
   });
 
   protected readonly conflicts = computed(() => {
+    const r = this.parsed();
     const o = this.first();
-    if (!o || o.allDay) return [];
+    if (!r.ok || r.invite.method !== 'REQUEST' || !o || o.allDay) return [];
     return findConflicts(this.store.events(), o.start, o.end, this.view.displayTz(), o.uid).map((c) => c.event.title);
   });
 
@@ -175,13 +208,21 @@ export class InviteCard {
     return this.i18n.t(REPLY_LABELS[reply]).toLocaleUpperCase(this.i18n.locale());
   }
 
+  protected kicker(method: InviteMethod): MessageKey {
+    return KICKERS[method];
+  }
+
+  protected replyLabel(partstat: PartStat): string {
+    return this.i18n.t(REPLY_LABELS[partstat]);
+  }
+
   protected errorReason(error: InviteError): string {
     return this.i18n.t(INVITE_ERRORS[error]);
   }
 
   protected reply(reply: Reply): void {
     const r = this.parsed();
-    if (!r.ok || this.flagged()) return;
+    if (!r.ok || r.invite.method !== 'REQUEST' || this.flagged()) return;
     const undo = this.store.respond(r.invite, reply, this.message().accountId);
     const calendar = this.store.calendars().find((c) => c.id === this.store.events().find((e) => e.uid === r.invite.uid)?.calendarId);
     const name = calendar?.name ?? this.i18n.t('cal.toast.yourCalendar');

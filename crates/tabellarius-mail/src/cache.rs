@@ -19,6 +19,11 @@ pub const MAX_TOTAL_RAW_BYTES: i64 = 512 * 1024 * 1024;
 
 const SCHEMA_VERSION: i32 = 1;
 
+/// Version of the detector's results kept in `messages.inspection`. Raising it re-inspects the
+/// cached results it changed (see [`Cache::refresh_inspections`]); the schema stays readable by
+/// older versions, which ignore the `meta` table.
+const INSPECTOR_VERSION: i64 = 2;
+
 const SCHEMA: &str = "
 create table if not exists folders (
     account_id text not null,
@@ -58,6 +63,10 @@ create index if not exists messages_list on messages (account_id, folder, date d
 create unique index if not exists messages_uid on messages (account_id, folder, uid) where uid is not null;
 create unique index if not exists messages_remote on messages (account_id, remote_id) where remote_id is not null;
 create index if not exists messages_message_id on messages (account_id, message_id);
+create table if not exists meta (
+    key text primary key,
+    value integer not null
+);
 ";
 
 /// Sync state of one folder.
@@ -176,9 +185,35 @@ impl Cache {
         conn.execute_batch(SCHEMA).map_err(MailError::storage)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(MailError::storage)?;
+        Self::refresh_inspections(&conn).map_err(MailError::storage)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Drops cached results an older detector got wrong so they are inspected again (from the
+    /// kept raw message, or downloaded again) the next time they are read or scanned. Version 2:
+    /// messages with a calendar invitation (body taken from the invitation, its calendar part no
+    /// longer listed as an attachment) or an unnamed attachment (now named after its type).
+    fn refresh_inspections(conn: &Connection) -> rusqlite::Result<()> {
+        let current: i64 = conn
+            .query_row("select value from meta where key = 'inspector'", [], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .unwrap_or(1);
+        if current >= INSPECTOR_VERSION {
+            return Ok(());
+        }
+        conn.execute(
+            "update messages set inspection = null where local_only = 0 and inspection is not null and (inspection like '%\"invite\":\"%' or inspection like '%\"name\":\"attachment\"%')",
+            [],
+        )?;
+        conn.execute(
+            "insert into meta (key, value) values ('inspector', ?1) on conflict (key) do update set value = excluded.value",
+            params![INSPECTOR_VERSION],
+        )?;
+        Ok(())
     }
 
     fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> MailResult<T> {
@@ -650,6 +685,55 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn results_of_the_previous_detector_with_invites_or_unnamed_attachments_are_dropped() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let rows = [
+            (r#"{"invite":"BEGIN:VCALENDAR","attachments":[]}"#, 0),
+            (
+                r#"{"invite":null,"attachments":[{"name":"attachment"}]}"#,
+                0,
+            ),
+            (
+                r#"{"invite":null,"attachments":[{"name":"report.pdf"}]}"#,
+                0,
+            ),
+            (r#"{"invite":"BEGIN:VCALENDAR","attachments":[]}"#, 1),
+        ];
+        for (inspection, local_only) in rows {
+            conn.execute(
+                "insert into messages (account_id, folder, date, inspection, local_only) values ('acc', 'inbox', 1, ?1, ?2)",
+                params![inspection, local_only],
+            )
+            .unwrap();
+        }
+        let cache = Cache::from_connection(conn).unwrap();
+        let kept = |cache: &Cache| -> Vec<bool> {
+            cache
+                .with(|c| {
+                    let mut stmt =
+                        c.prepare("select inspection is not null from messages order by id")?;
+                    stmt.query_map([], |r| r.get(0))?.collect()
+                })
+                .unwrap()
+        };
+        assert_eq!(vec![false, false, true, true], kept(&cache));
+
+        // Once only: results stored by this version stay.
+        cache
+            .with(|c| {
+                c.execute(
+                    "update messages set inspection = '{\"invite\":\"x\"}' where id = 1",
+                    [],
+                )
+            })
+            .unwrap();
+        let conn = cache.conn.into_inner().unwrap();
+        let cache = Cache::from_connection(conn).unwrap();
+        assert_eq!(vec![true, false, true, true], kept(&cache));
+    }
 
     fn header(uid: u32, mid: &str) -> HeaderRow {
         HeaderRow {

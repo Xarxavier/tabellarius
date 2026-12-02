@@ -1,8 +1,9 @@
 //! MIME parsing (mail-parser) down to what the inspection needs: headers, the body parts as
 //! bounded text, attachments, a calendar invitation and the sender authentication verdict.
 
-use mail_parser::{Encoding, Message, MessageParser, MessagePart, PartKind};
+use mail_parser::{Encoding, Message, MessageParser, MessagePart, PartId, PartKind};
 
+use crate::calendar;
 use crate::deception::Sender;
 use crate::model::InspectLimits;
 use crate::text;
@@ -97,10 +98,35 @@ pub(crate) fn parse(raw: &[u8], limits: &InspectLimits) -> ParsedMail {
         mail.plain = Some(plain);
     }
 
-    mail.attachments = message.attachments().map(|part| describe(&part)).collect();
-    mail.invite = invite(&message);
+    let invite = invite(&message);
+    // A message whose only text is the invitation (Outlook sends some as a single text/calendar
+    // part) shows the event's description as its plain-text body.
+    let no_text = mail.html.is_none() && mail.plain.as_deref().is_none_or(|p| p.trim().is_empty());
+    if no_text
+        && let Some(description) = invite.as_ref().and_then(|i| calendar::description(&i.text))
+    {
+        let kept = text::floor_boundary(&description, limits.max_text_bytes);
+        mail.plain = Some(kept.to_string());
+    }
+    mail.attachments = listed_attachments(&message, invite.as_ref())
+        .map(|part| describe(&part))
+        .collect();
+    mail.invite = invite.map(|i| i.text);
     mail.verified = verified(&message, limits);
     mail
+}
+
+/// The attachments shown to the user: every attachment part except the invitation's own
+/// calendar part, which is the RSVP card. An invitation explicitly attached as a named file
+/// (`Content-Disposition: attachment; filename=…`) is still listed so it can be saved.
+fn listed_attachments<'m>(
+    message: &'m Message<'m>,
+    invite: Option<&Invite>,
+) -> impl Iterator<Item = MessagePart<'m>> + 'm {
+    let hidden = invite.filter(|i| !i.named_attachment).map(|i| i.part);
+    message
+        .attachments()
+        .filter(move |part| Some(part.id()) != hidden)
 }
 
 /// Appends the part's text, bounded; whether it was cut.
@@ -134,10 +160,58 @@ fn attachment_name(part: &MessagePart<'_>) -> String {
         return name.to_string();
     }
     if let PartKind::Message(nested) = part.kind() {
-        let subject = nested.subject().unwrap_or("message");
-        return format!("{subject}.eml");
+        let subject = nested.subject().map(str::trim).filter(|s| !s.is_empty());
+        return format!("{}.eml", subject.unwrap_or("message"));
     }
-    "attachment".to_string()
+    default_name(&content_type(part))
+}
+
+/// The name of an attachment sent without one, from its content type.
+fn default_name(content_type: &str) -> String {
+    let extension = match content_type {
+        "text/calendar" | "application/ics" => return "invite.ics".to_string(),
+        "message/rfc822" | "message/global" => return "message.eml".to_string(),
+        "text/plain" => "txt",
+        "text/html" => "html",
+        "text/csv" => "csv",
+        "text/xml" | "application/xml" => "xml",
+        "text/vcard" | "text/x-vcard" => "vcf",
+        "application/json" => "json",
+        "application/pdf" => "pdf",
+        "application/zip" | "application/x-zip-compressed" => "zip",
+        "application/gzip" | "application/x-gzip" => "gz",
+        "application/x-7z-compressed" => "7z",
+        "application/vnd.rar" | "application/x-rar-compressed" => "rar",
+        "application/msword" => "doc",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.ms-excel" => "xls",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "application/vnd.ms-powerpoint" => "ppt",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "pptx",
+        "application/vnd.oasis.opendocument.text" => "odt",
+        "application/vnd.oasis.opendocument.spreadsheet" => "ods",
+        "application/rtf" | "text/rtf" => "rtf",
+        "application/ms-tnef" | "application/vnd.ms-tnef" => "dat",
+        "application/pkcs7-signature" | "application/x-pkcs7-signature" => "p7s",
+        "application/pkcs7-mime" | "application/x-pkcs7-mime" => "p7m",
+        "application/pgp-signature" | "application/pgp-encrypted" => "asc",
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" | "image/pjpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        "image/tiff" => "tif",
+        "image/svg+xml" => "svg",
+        "image/heic" => "heic",
+        "audio/mpeg" => "mp3",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/ogg" => "ogg",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        _ => "bin",
+    };
+    format!("attachment.{extension}")
 }
 
 /// Name, type, estimated size and head of an attachment, without decoding the whole of it.
@@ -184,8 +258,17 @@ pub(crate) fn head(encoding: Encoding, raw: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// The raw text/calendar part of a meeting request (`METHOD:REQUEST`), at most 256 KiB.
-fn invite(message: &Message<'_>) -> Option<String> {
+/// The calendar part that becomes [`crate::Inspection::invite`].
+pub(crate) struct Invite {
+    pub part: PartId,
+    /// Sent as a named file (`Content-Disposition: attachment` with a file name).
+    pub named_attachment: bool,
+    pub text: String,
+}
+
+/// The first calendar part (text/calendar, application/ics or a `.ics` file) of at most 256 KiB
+/// whose METHOD is REQUEST, CANCEL or REPLY; the part may be the whole message.
+fn invite(message: &Message<'_>) -> Option<Invite> {
     message.root().parts().find_map(|part| {
         let calendar = part.is_content_type("text", "calendar")
             || part.is_content_type("application", "ics")
@@ -200,11 +283,16 @@ fn invite(message: &Message<'_>) -> Option<String> {
             return None;
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        let request = text.lines().any(|line| {
-            let line = line.trim().to_ascii_uppercase();
-            line == "METHOD:REQUEST"
-        });
-        request.then_some(text)
+        calendar::method(&text)?;
+        let named_attachment = part
+            .content_disposition()
+            .is_some_and(|d| d.is_attachment())
+            && part.attachment_name().is_some();
+        Some(Invite {
+            part: part.id(),
+            named_attachment,
+            text,
+        })
     })
 }
 
@@ -295,7 +383,8 @@ pub(crate) fn safe_file_name(name: &str) -> String {
 
 pub(crate) fn attachment_bytes(raw: &[u8], index: usize) -> Option<(String, Vec<u8>)> {
     let message = parser().parse(raw)?;
-    let part = message.attachments().nth(index)?;
+    let invite = invite(&message);
+    let part = listed_attachments(&message, invite.as_ref()).nth(index)?;
     Some((
         safe_file_name(&attachment_name(&part)),
         part.decoded().into_owned(),

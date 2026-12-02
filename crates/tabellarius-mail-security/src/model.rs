@@ -43,7 +43,9 @@ pub struct Inspection {
     pub attachments: Vec<AttachmentInfo>,
     /// Remote images the HTML references; never fetched.
     pub images: Vec<ExternalImage>,
-    /// Raw text/calendar part of a meeting request (at most 256 KiB).
+    /// Raw calendar part of a meeting request, cancellation or reply (METHOD REQUEST, CANCEL or
+    /// REPLY; at most 256 KiB). It is never listed in [`Inspection::attachments`] unless it was
+    /// sent as a named file.
     pub invite: Option<String>,
     /// The topmost `Authentication-Results` header was written by a trusted server
     /// ([`InspectLimits::trusted_auth_servers`]) and reports `dmarc=pass`.

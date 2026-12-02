@@ -11,6 +11,7 @@
 //! analysis, the unchecked part is never shown as if it were safe and the message is flagged.
 
 mod body;
+mod calendar;
 mod deception;
 mod html;
 mod mime;

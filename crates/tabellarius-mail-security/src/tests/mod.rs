@@ -5,6 +5,7 @@
 mod end_to_end;
 mod hidden_content;
 mod html_body;
+mod invitations;
 
 use crate::html::{self, HtmlBodyText};
 use crate::{Finding, HiddenSegment, InspectLimits, Inspection, body, inspect};

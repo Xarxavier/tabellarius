@@ -195,8 +195,9 @@ describe('invitation parsing', () => {
     const cases: [string, string][] = [
       [INVITE.replace('METHOD:REQUEST', 'METHOD:PUBLISH'), 'not a meeting request'],
       [INVITE.replace('UID:review-42@example.com\r\n', ''), 'missing or invalid UID'],
-      [INVITE.replace('TZID=Europe/Madrid:20261203T100000', 'TZID=Romance Standard Time:20261203T100000'), 'missing or unsupported DTSTART'],
-      [INVITE.replace('DTSTART;TZID=Europe/Madrid:20261203T100000', 'DTSTART:20261203T100000'), 'missing or unsupported DTSTART'],
+      [INVITE.replace('TZID=Europe/Madrid:20261203T100000', 'TZID=Nowhere Standard Time:20261203T100000'), 'unknown DTSTART time zone'],
+      [INVITE.replace('DTSTART;TZID=Europe/Madrid:20261203T100000', 'DTSTART:2026-12-03 10:00'), 'missing or unsupported DTSTART'],
+      [INVITE.replace('DTSTART;TZID=Europe/Madrid:20261203T100000\r\n', ''), 'missing or unsupported DTSTART'],
       [INVITE.replace('END:VEVENT\r\n', ''), 'unbalanced components'],
       [INVITE.replace('RRULE:FREQ=WEEKLY;COUNT=3', 'RRULE:FREQ=SECONDLY'), 'unsupported RRULE'],
       [INVITE.replace('BEGIN:VEVENT', 'BEGIN:VEVENT\r\nX-JUNK'), 'malformed line'],
