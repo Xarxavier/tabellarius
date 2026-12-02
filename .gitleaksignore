@@ -1,0 +1,2 @@
+# False positive: the word "Turkey" in the Windows time-zone table matches the generic-api-key rule.
+d5403adb668e5332f13b8a209435ec46def08c4e:FRONT/projects/desktop/src/app/calendar/windows-zones.ts:generic-api-key:79
