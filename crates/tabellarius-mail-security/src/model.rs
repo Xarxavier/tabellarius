@@ -48,6 +48,59 @@ pub struct Inspection {
     /// The topmost `Authentication-Results` header was written by a trusted server
     /// ([`InspectLimits::trusted_auth_servers`]) and reports `dmarc=pass`.
     pub verified: bool,
+    /// The SPF, DKIM and DMARC results of the topmost `Authentication-Results` header, only when a
+    /// trusted server wrote it (same rule as [`Inspection::verified`]); `None` otherwise.
+    #[serde(default)]
+    pub auth: Option<AuthResults>,
+    /// False for results stored before [`Inspection::auth`] existed: their authentication was
+    /// never read, so a trusted sender's message must be scanned again before trust applies.
+    #[serde(default)]
+    pub auth_checked: bool,
+}
+
+/// One method's result in an `Authentication-Results` header.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthOutcome {
+    Pass,
+    Fail,
+    /// Not reported, or reported as `none`.
+    #[default]
+    None,
+    /// Any other result (softfail, neutral, temperror, permerror, policy...).
+    Other,
+}
+
+/// What the receiving server found when it authenticated the sender.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthResults {
+    pub spf: AuthOutcome,
+    pub dkim: AuthOutcome,
+    pub dmarc: AuthOutcome,
+}
+
+impl AuthResults {
+    /// The methods that failed (`fail` only), in the order SPF, DKIM, DMARC.
+    pub fn failed(&self) -> Vec<AuthMethod> {
+        [
+            (AuthMethod::Spf, self.spf),
+            (AuthMethod::Dkim, self.dkim),
+            (AuthMethod::Dmarc, self.dmarc),
+        ]
+        .into_iter()
+        .filter(|(_, outcome)| *outcome == AuthOutcome::Fail)
+        .map(|(method, _)| method)
+        .collect()
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthMethod {
+    Spf,
+    Dkim,
+    Dmarc,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -105,11 +158,17 @@ pub struct SecurityAssessment {
 pub enum Verdict {
     Suspicious,
     Caution,
+    /// Only informational findings (a trusted sender): no banner, nothing blocked beyond what
+    /// always is.
+    Informational,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub enum Severity {
+    /// Shown for information; never drives the verdict. The detector itself never emits it: it is
+    /// what other findings become for a trusted sender ([`crate::apply_trusted_sender`]).
+    Info,
     Warning,
     Critical,
 }
@@ -247,9 +306,32 @@ pub enum Finding {
         severity: Severity,
         reason: UncheckedReason,
     },
+    /// The message claims to come from a sender the user trusts, but the receiving server's
+    /// authentication failed: likely spoofed.
+    TrustedSenderAuthFailed {
+        severity: Severity,
+        /// The methods that failed.
+        failed: Vec<AuthMethod>,
+    },
 }
 
 impl Finding {
+    /// The same finding with another severity.
+    pub fn with_severity(mut self, new: Severity) -> Finding {
+        match &mut self {
+            Finding::LookalikeDomain { severity, .. }
+            | Finding::LinkMismatch { severity, .. }
+            | Finding::HiddenText { severity, .. }
+            | Finding::RiskyAttachment { severity, .. }
+            | Finding::InvisibleUnicode { severity, .. }
+            | Finding::AlternativeMismatch { severity, .. }
+            | Finding::SenderMismatch { severity, .. }
+            | Finding::Unchecked { severity, .. }
+            | Finding::TrustedSenderAuthFailed { severity, .. } => *severity = new,
+        }
+        self
+    }
+
     pub fn severity(&self) -> Severity {
         match self {
             Finding::LookalikeDomain { severity, .. }
@@ -259,7 +341,8 @@ impl Finding {
             | Finding::InvisibleUnicode { severity, .. }
             | Finding::AlternativeMismatch { severity, .. }
             | Finding::SenderMismatch { severity, .. }
-            | Finding::Unchecked { severity, .. } => *severity,
+            | Finding::Unchecked { severity, .. }
+            | Finding::TrustedSenderAuthFailed { severity, .. } => *severity,
         }
     }
 }

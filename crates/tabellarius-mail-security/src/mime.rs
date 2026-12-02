@@ -4,7 +4,7 @@
 use mail_parser::{Encoding, Message, MessageParser, MessagePart, PartKind};
 
 use crate::deception::Sender;
-use crate::model::InspectLimits;
+use crate::model::{AuthOutcome, AuthResults, InspectLimits};
 use crate::text;
 
 /// Largest calendar part kept as an invitation.
@@ -40,7 +40,8 @@ pub(crate) struct ParsedMail {
     pub plain: Option<String>,
     pub attachments: Vec<RawAttachment>,
     pub invite: Option<String>,
-    pub verified: bool,
+    /// SPF/DKIM/DMARC from the topmost `Authentication-Results`, when a trusted server wrote it.
+    pub auth: Option<AuthResults>,
 }
 
 fn parser() -> MessageParser {
@@ -99,7 +100,7 @@ pub(crate) fn parse(raw: &[u8], limits: &InspectLimits) -> ParsedMail {
 
     mail.attachments = message.attachments().map(|part| describe(&part)).collect();
     mail.invite = invite(&message);
-    mail.verified = verified(&message, limits);
+    mail.auth = auth_results(&message, limits);
     mail
 }
 
@@ -208,19 +209,27 @@ fn invite(message: &Message<'_>) -> Option<String> {
     })
 }
 
-/// True only when the topmost `Authentication-Results` header was written by a trusted
-/// authentication server and reports `dmarc=pass`. Receiving servers prepend their verdict, so
-/// the first header is the one written by the server that delivered the message to this mailbox;
-/// any further one may have been written by the sender itself and proves nothing. The topmost one
-/// only counts when its authserv-id names a trusted server (anyone can write a header that claims
+/// The SPF, DKIM and DMARC results of the topmost `Authentication-Results` header, only when a
+/// trusted authentication server wrote it. Receiving servers prepend their verdict, so the first
+/// header is the one written by the server that delivered the message to this mailbox; any further
+/// one may have been written by the sender itself and proves nothing. The topmost one only counts
+/// when its authserv-id names a trusted server (anyone can write a header that claims
 /// `dmarc=pass`), or when it has no authserv-id and the caller trusts unnamed results (Microsoft
 /// Exchange Online stamps them that way).
-fn verified(message: &Message<'_>, limits: &InspectLimits) -> bool {
-    let Some(header) = message.headers().all("Authentication-Results").next() else {
-        return false;
-    };
+fn auth_results(message: &Message<'_>, limits: &InspectLimits) -> Option<AuthResults> {
+    let header = message.headers().all("Authentication-Results").next()?;
     let value = String::from_utf8_lossy(header.raw_value()).to_ascii_lowercase();
-    trusted_results(&value, limits) && dmarc_passes(&value)
+    trusted_results(&value, limits).then(|| AuthResults {
+        spf: outcome(&value, "spf"),
+        dkim: outcome(&value, "dkim"),
+        dmarc: outcome(&value, "dmarc"),
+    })
+}
+
+/// True only when the trusted topmost header reports `dmarc=pass` (see [`auth_results`]).
+#[cfg(test)]
+fn verified(message: &Message<'_>, limits: &InspectLimits) -> bool {
+    auth_results(message, limits).is_some_and(|auth| auth.dmarc == AuthOutcome::Pass)
 }
 
 /// Whether an `Authentication-Results` value (lower-cased) comes from a trusted server.
@@ -243,22 +252,39 @@ fn authserv_id(value: &str) -> Option<String> {
     (!token.is_empty() && !token.contains('=')).then(|| token.to_string())
 }
 
-fn dmarc_passes(value: &str) -> bool {
+/// The result of one method (`spf`, `dkim`, `dmarc`) in an `Authentication-Results` value
+/// (lower-cased): `method=result` as a whole token. A method may appear more than once (several
+/// DKIM signatures): any pass passes, else any fail fails.
+fn outcome(value: &str, method: &str) -> AuthOutcome {
     let bytes = value.as_bytes();
+    let key = format!("{method}=");
+    let mut found = AuthOutcome::None;
     let mut from = 0;
-    while let Some(offset) = value[from..].find("dmarc=") {
+    while let Some(offset) = value[from..].find(&key) {
         let at = from + offset;
+        from = at + key.len();
         let starts_token = at == 0 || matches!(bytes[at - 1], b' ' | b'\t' | b';' | b'\r' | b'\n');
-        let rest = &value[at + 6..];
-        let ends_token = rest
-            .strip_prefix("pass")
-            .is_some_and(|after| after.is_empty() || !after.as_bytes()[0].is_ascii_alphanumeric());
-        if starts_token && ends_token {
-            return true;
+        if !starts_token {
+            continue;
         }
-        from = at + 6;
+        let result: String = value[from..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        let this = match result.as_str() {
+            "pass" => AuthOutcome::Pass,
+            "fail" => AuthOutcome::Fail,
+            "none" | "" => AuthOutcome::None,
+            _ => AuthOutcome::Other,
+        };
+        found = match (found, this) {
+            (AuthOutcome::Pass, _) | (_, AuthOutcome::Pass) => AuthOutcome::Pass,
+            (AuthOutcome::Fail, _) | (_, AuthOutcome::Fail) => AuthOutcome::Fail,
+            (AuthOutcome::Other, _) | (_, AuthOutcome::Other) => AuthOutcome::Other,
+            _ => AuthOutcome::None,
+        };
     }
-    false
+    found
 }
 
 /// A name safe to save the attachment under: no invisible or direction characters, no path or
@@ -308,11 +334,82 @@ mod tests {
 
     #[test]
     fn only_a_passing_dmarc_token_verifies() {
-        assert!(dmarc_passes(
-            "mx.example.com; spf=pass; dmarc=pass (p=reject) header.from=example.com"
-        ));
-        assert!(!dmarc_passes("mx.example.com; dmarc=fail; x-dmarc=pass"));
-        assert!(!dmarc_passes("mx.example.com; dmarc=passed"));
+        let dmarc = |value: &str| outcome(value, "dmarc");
+        assert_eq!(
+            AuthOutcome::Pass,
+            dmarc("mx.example.com; spf=pass; dmarc=pass (p=reject) header.from=example.com")
+        );
+        assert_eq!(
+            AuthOutcome::Fail,
+            dmarc("mx.example.com; dmarc=fail; x-dmarc=pass")
+        );
+        assert_eq!(AuthOutcome::Other, dmarc("mx.example.com; dmarc=passed"));
+        assert_eq!(AuthOutcome::None, dmarc("mx.example.com; spf=pass"));
+    }
+
+    #[test]
+    fn each_method_result_is_read_as_a_whole_token() {
+        let value = "mx.example.com; spf=softfail smtp.mailfrom=example.com; dkim=fail header.d=other.example; dkim=pass header.d=example.com; dmarc=fail (p=none)";
+        assert_eq!(AuthOutcome::Other, outcome(value, "spf"));
+        assert_eq!(AuthOutcome::Pass, outcome(value, "dkim"));
+        assert_eq!(AuthOutcome::Fail, outcome(value, "dmarc"));
+        assert_eq!(
+            AuthOutcome::Fail,
+            outcome("mx.example.com;\r\n\tdkim=fail (bad signature)", "dkim")
+        );
+        assert_eq!(
+            AuthOutcome::None,
+            outcome(
+                "mx.example.com; dkim=none (message not signed); comment(spf=fail)",
+                "spf"
+            )
+        );
+    }
+
+    fn auth_with(headers: &[&str], limits: &InspectLimits) -> Option<AuthResults> {
+        let mut raw = String::from("From: a@example.com\r\nSubject: s\r\n");
+        for header in headers {
+            raw.push_str(&format!("Authentication-Results: {header}\r\n"));
+        }
+        raw.push_str("\r\nbody\r\n");
+        let message = parser().parse(raw.as_bytes()).expect("a message");
+        auth_results(&message, limits)
+    }
+
+    #[test]
+    fn auth_results_come_only_from_the_trusted_topmost_header() {
+        let limits = trusting(&["google.com"], false);
+        assert_eq!(
+            Some(AuthResults {
+                spf: AuthOutcome::Fail,
+                dkim: AuthOutcome::None,
+                dmarc: AuthOutcome::Fail,
+            }),
+            auth_with(&["mx.google.com; spf=fail; dmarc=fail (p=REJECT)"], &limits)
+        );
+        // A forged or untrusted topmost header is ignored, whatever it says.
+        assert_eq!(
+            None,
+            auth_with(&["attacker.example; spf=fail; dmarc=fail"], &limits)
+        );
+        assert_eq!(
+            None,
+            auth_with(&["mx.google.com.attacker.example; dmarc=pass"], &limits)
+        );
+        assert_eq!(None, auth_with(&["spf=fail; dmarc=fail"], &limits));
+        // A lower header (possibly written by the sender) never counts.
+        assert_eq!(
+            None,
+            auth_with(
+                &["attacker.example; dmarc=pass", "mx.google.com; dmarc=fail"],
+                &limits
+            )
+        );
+        assert_eq!(None, auth_with(&[], &limits));
+        assert_eq!(
+            Some(AuthOutcome::Fail),
+            auth_with(&["spf=pass; dkim=fail; dmarc=pass"], &trusting(&[], true)).map(|a| a.dkim)
+        );
     }
 
     fn trusting(servers: &[&str], unnamed: bool) -> InspectLimits {

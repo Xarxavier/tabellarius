@@ -7,13 +7,20 @@ import { DesktopBridge, StatsInfo } from '../desktop-bridge';
 import { I18n, Language, LANGUAGE_NAMES, LanguagePreference, LANGUAGES, LOCALES, MessageKey, TPipe } from '../i18n';
 import { accountBadge } from '../mail/account-status';
 import { MailAccounts } from '../mail/mail-accounts';
+import { MailActions } from '../mail/mail-actions';
 import { MailStore } from '../mail/mail-store';
-import { Account, isFlaggedBySecurity } from '../mail/models';
+import { Account, isFlaggedBySecurity, TrustedSender } from '../mail/models';
 import { Vault } from '../vault/vault';
 import { Accent, ACCENTS, Appearance, Density } from './appearance';
 import { SecurityLevel, ShellState } from './shell-state';
 
-/** Settings page: accounts, app lock, security level and appearance. */
+interface TrustedRow {
+  readonly key: string;
+  readonly sender: TrustedSender;
+  readonly account: Account | undefined;
+}
+
+/** Settings page: accounts, app lock, security level (with trusted senders) and appearance. */
 @Component({
   selector: 'tab-settings',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -32,6 +39,21 @@ export class Settings implements OnInit {
   protected readonly badge = accountBadge;
   /** Account whose remove button was clicked once ("Remove?"). */
   protected readonly confirmRemove = signal<string | null>(null);
+  private readonly mailActions = inject(MailActions);
+  /** Trusted senders with their account, by account then address. */
+  protected readonly trustedRows = computed<TrustedRow[]>(() => {
+    const accounts = this.store.accounts();
+    return this.store
+      .trustedSenders()
+      .map((sender) => ({
+        key: `${sender.accountId}|${sender.address}`,
+        sender,
+        account: accounts.find((a) => a.id === sender.accountId),
+      }))
+      .sort((a, b) => (a.account?.label ?? '').localeCompare(b.account?.label ?? '') || a.sender.address.localeCompare(b.sender.address));
+  });
+  /** Trusted sender whose remove button was clicked once ("Stop trusting?"). */
+  protected readonly confirmUntrust = signal<string | null>(null);
   protected readonly vault = inject(Vault);
   protected readonly appearance = inject(Appearance);
   protected readonly shell = inject(ShellState);
@@ -145,6 +167,20 @@ export class Settings implements OnInit {
 
   protected cancelRemove(id: string): void {
     if (this.confirmRemove() === id) this.confirmRemove.set(null);
+  }
+
+  /** First click asks ("Stop trusting?"), the second stops trusting (with Undo). */
+  protected untrust(row: TrustedRow): void {
+    if (this.confirmUntrust() !== row.key) {
+      this.confirmUntrust.set(row.key);
+      return;
+    }
+    this.confirmUntrust.set(null);
+    this.mailActions.untrustAddress(row.sender.accountId, row.sender.address);
+  }
+
+  protected cancelUntrust(key: string): void {
+    if (this.confirmUntrust() === key) this.confirmUntrust.set(null);
   }
 
   protected setLanguage(preference: LanguagePreference): void {

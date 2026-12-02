@@ -1,9 +1,12 @@
 import { inject, Injectable } from '@angular/core';
 
-import { TauriBridge } from '../tauri-bridge';
+import { TauriBridge, Unlisten } from '../tauri-bridge';
 import { AccountDto, accountFromDto, ImapAccountInput, MailCapabilities, MicrosoftSignIn, WindowsAccountDto } from './mail-dto';
 import { MailStore } from './mail-store';
 import { Account } from './models';
+
+/** Event emitted when a Windows sign-in falls back to the browser. */
+export const SIGN_IN_FALLBACK_EVENT = 'mail://sign-in-fallback';
 
 /** Adding and removing mail accounts (desktop side), then refreshing the mailbox. */
 @Injectable({ providedIn: 'root' })
@@ -41,6 +44,11 @@ export class MailAccounts {
     const dto = await this.bridge.invoke<AccountDto>('mail_add_microsoft_account', args);
     await this.store.reload();
     return accountFromDto(dto);
+  }
+
+  /** Windows could not sign the account in; the sign-in continues in the browser. */
+  onSignInFallback(handler: () => void): Promise<Unlisten> {
+    return this.bridge.listen<void>(SIGN_IN_FALLBACK_EVENT, () => handler());
   }
 
   cancelSignIn(): Promise<void> {

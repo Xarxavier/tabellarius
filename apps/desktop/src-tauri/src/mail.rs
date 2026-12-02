@@ -7,7 +7,7 @@ use serde_json::Value;
 use tabellarius_mail::calendar::EventDraftInput;
 use tabellarius_mail::model::{
     AccountDto, AccountSyncProgress, DraftInput, FolderRole, ImapAccountInput, MessageBodyDto,
-    MessageDto,
+    MessageDto, TrustedSenderDto,
 };
 use tabellarius_mail::{
     BrokerAccount, CalendarData, CapabilitiesDto, Engine, EngineEvents, MailError, MailResult,
@@ -18,6 +18,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub const EVENT_SYNC_PROGRESS: &str = "mail://sync-progress";
 pub const EVENT_MAIL_CHANGED: &str = "mail://changed";
 pub const EVENT_CALENDAR_CHANGED: &str = "calendar://changed";
+/// Windows could not sign in the account; the sign-in continues in the browser.
+pub const EVENT_SIGN_IN_FALLBACK: &str = "mail://sign-in-fallback";
 
 /// The engine, once it could be opened (a broken cache or credential store leaves `None` and
 /// every command answers the error).
@@ -41,6 +43,9 @@ impl EngineEvents for TauriEvents {
     }
     fn calendar_changed(&self) {
         let _ = self.0.emit(EVENT_CALENDAR_CHANGED, ());
+    }
+    fn sign_in_fallback(&self) {
+        let _ = self.0.emit(EVENT_SIGN_IN_FALLBACK, ());
     }
 }
 
@@ -79,7 +84,7 @@ pub async fn mail_add_microsoft_account(
     match (windows_account_id, windows_picker.unwrap_or(false)) {
         (Some(id), _) => engine.add_windows_account(Some(&id)).await,
         (None, true) => engine.add_windows_account(None).await,
-        (None, false) => engine.add_microsoft_account().await,
+        (None, false) => engine.add_microsoft_account(None).await,
     }
 }
 
@@ -156,9 +161,28 @@ pub async fn mail_delete_permanently(
     state.engine()?.delete_permanently(&ids).await
 }
 
+/// Trusts every message (existing and future) of the account from exactly this address.
 #[tauri::command]
-pub fn mail_set_trusted(id: String, trusted: bool, state: State<'_, MailState>) -> MailResult<()> {
-    state.engine()?.set_trusted(&id, trusted)
+pub fn mail_trust_sender(
+    account_id: String,
+    address: String,
+    state: State<'_, MailState>,
+) -> MailResult<()> {
+    state.engine()?.trust_sender(&account_id, &address)
+}
+
+#[tauri::command]
+pub fn mail_untrust_sender(
+    account_id: String,
+    address: String,
+    state: State<'_, MailState>,
+) -> MailResult<()> {
+    state.engine()?.untrust_sender(&account_id, &address)
+}
+
+#[tauri::command]
+pub fn mail_trusted_senders(state: State<'_, MailState>) -> MailResult<Vec<TrustedSenderDto>> {
+    state.engine()?.trusted_senders()
 }
 
 #[tauri::command]

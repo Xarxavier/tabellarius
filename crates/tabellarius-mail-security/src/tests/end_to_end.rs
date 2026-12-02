@@ -307,6 +307,15 @@ fn the_serialized_shape_matches_the_ui_contract() {
                     severity: Severity::Warning,
                     reason: UncheckedReason::UncheckedCss,
                 },
+                Finding::TrustedSenderAuthFailed {
+                    severity: Severity::Critical,
+                    failed: vec![AuthMethod::Spf, AuthMethod::Dmarc],
+                },
+                Finding::LinkMismatch {
+                    severity: Severity::Info,
+                    shown_url: "s".into(),
+                    actual_url: "a".into(),
+                },
             ],
             hidden_layers: vec![
                 HiddenLayer {
@@ -339,6 +348,12 @@ fn the_serialized_shape_matches_the_ui_contract() {
         }],
         invite: None,
         verified: true,
+        auth: Some(AuthResults {
+            spf: AuthOutcome::Fail,
+            dkim: AuthOutcome::Other,
+            dmarc: AuthOutcome::Pass,
+        }),
+        auth_checked: true,
     };
 
     let value = serde_json::to_value(&inspection).unwrap();
@@ -366,7 +381,9 @@ fn the_serialized_shape_matches_the_ui_contract() {
                     {"kind": "alternativeMismatch", "severity": "warning", "missingWords": ["x"]},
                     {"kind": "senderMismatch", "severity": "critical", "reason": "displayNameSpoof",
                      "shown": "s", "actual": "a"},
-                    {"kind": "unchecked", "severity": "warning", "reason": "uncheckedCss"}
+                    {"kind": "unchecked", "severity": "warning", "reason": "uncheckedCss"},
+                    {"kind": "trustedSenderAuthFailed", "severity": "critical", "failed": ["spf", "dmarc"]},
+                    {"kind": "linkMismatch", "severity": "info", "shownUrl": "s", "actualUrl": "a"}
                 ],
                 "hiddenLayers": [
                     {"technique": "whiteOnWhite", "wordCount": 2, "segments": [
@@ -380,7 +397,9 @@ fn the_serialized_shape_matches_the_ui_contract() {
                              "blockedReason": null}],
             "images": [{"source": "example.com/a.png"}],
             "invite": null,
-            "verified": true
+            "verified": true,
+            "auth": {"spf": "fail", "dkim": "other", "dmarc": "pass"},
+            "authChecked": true
         }),
         value
     );
@@ -413,4 +432,80 @@ fn the_serialized_shape_matches_the_ui_contract() {
         ]),
         Value::Array(techniques)
     );
+}
+
+fn trusting_example() -> InspectLimits {
+    InspectLimits {
+        trusted_auth_servers: vec!["example.com".into()],
+        ..InspectLimits::default()
+    }
+}
+
+#[test]
+fn the_trusted_servers_auth_results_are_exposed_and_forged_ones_ignored() {
+    let spoofed = Mail {
+        extra_headers: vec![
+            "Authentication-Results: mx.example.com; spf=fail; dkim=none; dmarc=fail (p=REJECT)"
+                .into(),
+            "Authentication-Results: mx.example.com; spf=pass; dkim=pass; dmarc=pass".into(),
+        ],
+        ..Mail::plain("Please pay the attached invoice.")
+    };
+    let inspection = inspect(&spoofed.build(), &trusting_example());
+    assert!(inspection.auth_checked);
+    assert!(!inspection.verified);
+    assert_eq!(
+        Some(AuthResults {
+            spf: AuthOutcome::Fail,
+            dkim: AuthOutcome::None,
+            dmarc: AuthOutcome::Fail,
+        }),
+        inspection.auth
+    );
+
+    // Trusted sender + failed authentication: suspicious, with the dedicated finding.
+    let trusted = crate::apply_trusted_sender(
+        inspection.assessment.as_ref(),
+        inspection.auth.as_ref(),
+        "Billing",
+        "billing@example.com",
+    )
+    .expect("an assessment");
+    assert_eq!(Verdict::Suspicious, trusted.verdict);
+    assert!(
+        trusted
+            .findings
+            .contains(&Finding::TrustedSenderAuthFailed {
+                severity: Severity::Critical,
+                failed: vec![AuthMethod::Spf, AuthMethod::Dmarc],
+            })
+    );
+
+    // A header the sender wrote (untrusted authserv-id) proves nothing either way.
+    let forged = Mail {
+        extra_headers: vec!["Authentication-Results: attacker.example.net; dmarc=fail".into()],
+        ..Mail::plain("Hello")
+    };
+    let inspection = inspect(&forged.build(), &trusting_example());
+    assert_eq!(None, inspection.auth);
+    assert_eq!(
+        None,
+        crate::apply_trusted_sender(
+            inspection.assessment.as_ref(),
+            inspection.auth.as_ref(),
+            "Billing",
+            "billing@example.com",
+        )
+    );
+}
+
+#[test]
+fn results_stored_before_auth_existed_read_as_unchecked() {
+    let old = json!({
+        "body": [], "preview": "", "assessment": null, "attachments": [], "images": [],
+        "invite": null, "verified": false
+    });
+    let inspection: Inspection = serde_json::from_value(old).unwrap();
+    assert!(!inspection.auth_checked);
+    assert_eq!(None, inspection.auth);
 }

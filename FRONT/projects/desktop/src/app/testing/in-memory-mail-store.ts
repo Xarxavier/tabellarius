@@ -12,7 +12,22 @@ import {
   Undo,
 } from '../mail/mail-store';
 import { createMessage, MOCK_ACCOUNTS, mockMailbox } from './mock-data';
-import { Account, bodyFromText, FolderId, Message } from '../mail/models';
+import { Account, bodyFromText, FolderId, Message, TrustedSender } from '../mail/models';
+import { SecurityAssessment } from '../mail/security';
+
+/** Test stand-in for the engine's address normalization (the real one also punycodes). */
+const normalize = (address: string) => address.trim().replace(/^<(.*)>$/, '$1').trim().toLowerCase();
+
+/**
+ * Test stand-in for the engine's trust rule: risky attachments still drive the verdict, every
+ * other finding becomes informational.
+ */
+function trustedAssessment(security: SecurityAssessment | null): SecurityAssessment | null {
+  if (!security) return null;
+  const findings = security.findings.map((f) => (f.kind === 'riskyAttachment' ? f : { ...f, severity: 'info' as const }));
+  const risky = findings.some((f) => f.severity !== 'info');
+  return { ...security, findings, verdict: risky ? 'suspicious' : 'informational' };
+}
 
 /** Extra archived messages generated for the demo (exercises the virtualized list). */
 export const MOCK_ARCHIVE_SIZE = new InjectionToken<number>('MOCK_ARCHIVE_SIZE', {
@@ -48,9 +63,19 @@ export class InMemoryMailStore extends MailStore {
   private pending = this.seed.pending;
   private readonly pool = [...this.seed.pool];
   private readonly all = signal<readonly Message[]>(this.seed.delivered);
+  private readonly trusted = signal<readonly TrustedSender[]>([]);
 
   readonly accounts = signal<readonly Account[]>(MOCK_ACCOUNTS).asReadonly();
-  readonly messages = computed(() => this.all());
+  readonly trustedSenders = this.trusted.asReadonly();
+  /** Trust is applied when read, like the engine does: changing it never loses the findings. */
+  readonly messages = computed(() => {
+    const trusted = new Set(this.trusted().map((t) => `${t.accountId}|${t.address}`));
+    return this.all().map((m) =>
+      trusted.has(`${m.accountId}|${normalize(m.from.email)}`)
+        ? { ...m, trustedSender: true, security: trustedAssessment(m.security) }
+        : m,
+    );
+  });
 
   private byId(id: string): Message | undefined {
     return this.all().find((m) => m.id === id);
@@ -102,10 +127,29 @@ export class InMemoryMailStore extends MailStore {
     return { undo, deletedPermanently: purge.size };
   }
 
-  setTrusted(id: string, trusted: boolean): Undo {
-    const undo = this.snapshot([id]);
-    this.update([id], (m) => ({ ...m, trusted }));
-    return undo;
+  trustSender(accountId: string, address: string): Undo {
+    const normalized = normalize(address);
+    if (this.trusted().some((t) => t.accountId === accountId && t.address === normalized)) return () => undefined;
+    this.trusted.update((list) => [...list, { accountId, address: normalized, addedAt: this.now() }]);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.untrustSender(accountId, normalized);
+    };
+  }
+
+  untrustSender(accountId: string, address: string): Undo {
+    const normalized = normalize(address);
+    const before = this.trusted();
+    if (!before.some((t) => t.accountId === accountId && t.address === normalized)) return () => undefined;
+    this.trusted.set(before.filter((t) => !(t.accountId === accountId && t.address === normalized)));
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.trustSender(accountId, normalized);
+    };
   }
 
   saveDraft(draft: Draft): Message {

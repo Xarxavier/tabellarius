@@ -1,9 +1,11 @@
 import { TestBed } from '@angular/core/testing';
+import { ToastService } from '@tab/ui';
 
 import { setUp } from '../testing';
+import { MailActions } from './mail-actions';
 import { badgeCount } from './mail-queries';
 import { AccountSyncProgress, MailStore } from './mail-store';
-import { Message } from './models';
+import { isFlaggedBySecurity, Message } from './models';
 
 function bySubject(store: MailStore, subject: string): Message {
   const m = store.messages().find((x) => x.subject === subject);
@@ -97,12 +99,23 @@ describe('InMemoryMailStore', () => {
     expect(store.messages().filter((m) => m.folder === 'sent' && m.subject === notes.subject)).toHaveLength(0);
   });
 
-  it('trusts a sender with undo', () => {
+  it('trusts a sender (every message from that address, for that account) with undo', () => {
     const bank = bySubject(store, 'Action required: your account is limited');
-    const undo = store.setTrusted(bank.id, true);
-    expect(bySubject(store, bank.subject).trusted).toBe(true);
+    expect(isFlaggedBySecurity(bank)).toBe(true);
+    const undo = store.trustSender(bank.accountId, ` ${bank.from.email.toUpperCase()} `);
+    const trusted = bySubject(store, bank.subject);
+    expect(trusted.trustedSender).toBe(true);
+    expect(isFlaggedBySecurity(trusted)).toBe(trusted.security?.findings.some((f) => f.kind === 'riskyAttachment') ?? false);
+    expect(store.trustedSenders()).toEqual([
+      { accountId: bank.accountId, address: bank.from.email.toLowerCase(), addedAt: expect.any(Date) },
+    ]);
+    // Same address on another account is not trusted.
+    expect(store.messages().filter((m) => m.trustedSender).every((m) => m.accountId === bank.accountId)).toBe(true);
+
     undo();
-    expect(bySubject(store, bank.subject).trusted).toBe(false);
+    expect(bySubject(store, bank.subject).trustedSender).toBe(false);
+    expect(isFlaggedBySecurity(bySubject(store, bank.subject))).toBe(true);
+    expect(store.trustedSenders()).toEqual([]);
   });
 
   it('delivers pending mail on the first sync, then one new message per sync', async () => {
@@ -122,5 +135,39 @@ describe('InMemoryMailStore', () => {
     TestBed.resetTestingModule();
     const big = setUp(5000);
     expect(big.messages().filter((m) => m.folder === 'archive').length).toBe(5001);
+  });
+});
+
+describe('MailActions on trusted senders', () => {
+  it('trusts the sender with an Undo toast; undo stops trusting it', () => {
+    const store = setUp();
+    const actions = TestBed.inject(MailActions);
+    const toasts = TestBed.inject(ToastService);
+    const bank = bySubject(store, 'Action required: your account is limited');
+
+    actions.trust(bank);
+    expect(bySubject(store, bank.subject).trustedSender).toBe(true);
+    const toast = toasts.toasts().at(-1)!;
+    expect(toast.message).toBe(`You now trust ${bank.from.email}`);
+    expect(toast.undo).toBeDefined();
+
+    toasts.undo(toast.id);
+    expect(bySubject(store, bank.subject).trustedSender).toBe(false);
+    expect(store.trustedSenders()).toEqual([]);
+  });
+
+  it('stops trusting with an Undo toast; undo trusts again', () => {
+    const store = setUp();
+    const actions = TestBed.inject(MailActions);
+    const toasts = TestBed.inject(ToastService);
+    const bank = bySubject(store, 'Action required: your account is limited');
+    store.trustSender(bank.accountId, bank.from.email);
+
+    actions.untrust(bySubject(store, bank.subject));
+    expect(bySubject(store, bank.subject).trustedSender).toBe(false);
+    const toast = toasts.toasts().at(-1)!;
+    expect(toast.message).toBe(`You no longer trust ${bank.from.email}`);
+    toasts.undo(toast.id);
+    expect(bySubject(store, bank.subject).trustedSender).toBe(true);
   });
 });

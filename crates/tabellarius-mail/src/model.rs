@@ -241,7 +241,8 @@ pub struct MessageDto {
     pub images: Vec<ExternalImage>,
     pub security: Option<SecurityAssessment>,
     pub invite: Option<String>,
-    pub trusted: bool,
+    /// The From address is on the account's trusted-senders list; `security` already reflects it.
+    pub trusted_sender: bool,
     pub draft_text: Option<String>,
 }
 
@@ -254,6 +255,18 @@ pub struct MessageBodyDto {
     pub images: Vec<ExternalImage>,
     pub invite: Option<String>,
     pub verified: bool,
+    pub trusted_sender: bool,
+}
+
+/// A From address the user trusts for one account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedSenderDto {
+    pub account_id: String,
+    /// Normalized: lower-case ASCII, punycode domain.
+    pub address: String,
+    /// RFC 3339.
+    pub added_at: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

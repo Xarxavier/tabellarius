@@ -188,6 +188,35 @@ describe('AddAccounts', () => {
       expect(root.querySelector('.added')?.textContent).toContain('work@example.com');
     });
 
+    it('says so and waits for the browser when Windows falls back to it', async () => {
+      bridge.handlers['mail_capabilities'] = () => ({ ...CAPS, microsoftAvailable: true, windowsAccountsAvailable: true });
+      bridge.handlers['mail_windows_accounts'] = () => [];
+      let finish!: (dto: AccountDto) => void;
+      bridge.handlers['mail_add_microsoft_account'] = () => new Promise<AccountDto>((resolve) => (finish = resolve));
+      const { fixture, root } = await render();
+      microsoftButton(root).click();
+      await settle();
+      await fixture.whenStable();
+      choices(root)[0]!.click();
+      await settle();
+      await fixture.whenStable();
+      expect(root.querySelector('.wait')?.textContent).toContain('Waiting for Windows');
+
+      bridge.emit('mail://sign-in-fallback');
+      await fixture.whenStable();
+      expect(TestBed.inject(ToastService).toasts().map((t) => t.message)).toContain(
+        'Windows couldn’t sign in this account; continuing in your browser.',
+      );
+      expect(root.querySelector('.wait')?.textContent).toContain('Waiting for the browser');
+      expect(root.querySelector<HTMLButtonElement>('.added button.btn-quiet')?.textContent).toContain('Cancel');
+
+      accounts = [MS_ACCOUNT];
+      finish(MS_ACCOUNT);
+      await settle();
+      await fixture.whenStable();
+      expect(bridge.listenerCount('mail://sign-in-fallback')).toBe(0);
+    });
+
     it('signs in a personal account with the Windows dialog, or another account in the browser', async () => {
       bridge.handlers['mail_capabilities'] = () => ({ ...CAPS, microsoftAvailable: true, windowsAccountsAvailable: true });
       bridge.handlers['mail_windows_accounts'] = () => [];

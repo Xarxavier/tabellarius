@@ -9,10 +9,12 @@ import {
   MessageBodyDto,
   MessageDto,
   messageFromDto,
+  TrustedSenderDto,
+  trustedSenderFromDto,
   withBody,
 } from './mail-dto';
 import { AccountSyncProgress, CLOCK, Draft, MailStore, MoveResult, SyncResult, Undo } from './mail-store';
-import { Account, Attachment, bodyFromText, cannotSendReason, FolderId, Message } from './models';
+import { Account, Attachment, bodyFromText, cannotSendReason, FolderId, Message, TrustedSender } from './models';
 
 /**
  * How long commands that can't be taken back wait before running (deleting from Trash,
@@ -67,8 +69,10 @@ export class TauriMailStore extends MailStore {
   private readonly accountList = signal<readonly Account[]>([]);
   private readonly all = signal<readonly Message[]>([]);
   private readonly isLoaded = signal(false);
+  private readonly trustedList = signal<readonly TrustedSender[]>([]);
 
   readonly accounts = this.accountList.asReadonly();
+  readonly trustedSenders = this.trustedList.asReadonly();
   readonly messages = this.all.asReadonly();
   override readonly loaded = this.isLoaded.asReadonly();
 
@@ -95,12 +99,14 @@ export class TauriMailStore extends MailStore {
 
   override async reload(): Promise<void> {
     try {
-      const [accounts, messages] = await Promise.all([
+      const [accounts, messages, trusted] = await Promise.all([
         this.bridge.invoke<AccountDto[]>('mail_accounts'),
         this.bridge.invoke<MessageDto[]>('mail_messages'),
+        this.bridge.invoke<TrustedSenderDto[] | undefined>('mail_trusted_senders'),
       ]);
       this.accountList.set(accounts.map(accountFromDto));
       this.replaceAll(messages.map(messageFromDto));
+      this.trustedList.set((trusted ?? []).map(trustedSenderFromDto));
     } catch (error) {
       this.toasts.show(this.i18n.t('mail.toast.readFailed', { error: this.i18n.error(error) }));
     }
@@ -280,18 +286,40 @@ export class TauriMailStore extends MailStore {
     };
   }
 
-  setTrusted(id: string, trusted: boolean): Undo {
-    const before = this.byId(id)?.trusted;
-    if (before === undefined || before === trusted) return NOTHING;
-    const restore = this.mutate(
-      [id],
-      (m) => ({ ...m, trusted }),
-      () => this.bridge.invoke('mail_set_trusted', { id, trusted }),
-      'mail.failure.trust',
+  trustSender(accountId: string, address: string): Undo {
+    return this.changeTrust('mail_trust_sender', 'mail_untrust_sender', accountId, address);
+  }
+
+  untrustSender(accountId: string, address: string): Undo {
+    // The list shows the change at once; a failure puts the entry back.
+    const before = this.trustedList();
+    this.trustedList.update((list) => list.filter((t) => !(t.accountId === accountId && t.address === address)));
+    return this.changeTrust('mail_untrust_sender', 'mail_trust_sender', accountId, address, () => this.trustedList.set(before));
+  }
+
+  /**
+   * Runs a trust command, then reloads: the engine recomputes every message from that address.
+   * The undo runs the opposite command once the first one has settled.
+   */
+  private changeTrust(command: string, opposite: string, accountId: string, address: string, revert?: () => void): Undo {
+    const args = { accountId, address };
+    const done = this.bridge.invoke(command, args).then(
+      () => this.reload(),
+      (error) => {
+        revert?.();
+        this.toasts.show(this.failureText('mail.failure.trust', error));
+      },
     );
     return once(() => {
-      restore();
-      this.follow('mail_set_trusted', { id, trusted: before }, 'mail.failure.undo');
+      void done.then(() =>
+        this.bridge.invoke(opposite, args).then(
+          () => this.reload(),
+          (error) => {
+            this.toasts.show(this.failureText('mail.failure.undo', error));
+            void this.reload();
+          },
+        ),
+      );
     });
   }
 
@@ -316,7 +344,7 @@ export class TauriMailStore extends MailStore {
       attachments: [],
       images: [],
       security: null,
-      trusted: false,
+      trustedSender: false,
     };
   }
 

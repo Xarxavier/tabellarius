@@ -5,7 +5,11 @@ import type { TextSegment } from '@tab/ui';
 
 import type { I18n, MessageKey } from '../i18n';
 
-export type Severity = 'warning' | 'critical';
+/** `info`: shown for information only, never drives the verdict (a trusted sender's findings). */
+export type Severity = 'info' | 'warning' | 'critical';
+
+/** Sender authentication methods the receiving server reports. */
+export type AuthMethod = 'spf' | 'dkim' | 'dmarc';
 
 /** How the sender hid content from view. */
 export type HidingTechnique =
@@ -98,6 +102,12 @@ export type Finding =
       readonly kind: 'unchecked';
       readonly severity: Severity;
       readonly reason: UncheckedReason;
+    }
+  | {
+      /** From a trusted sender, but the receiving server's authentication failed: likely spoofed. */
+      readonly kind: 'trustedSenderAuthFailed';
+      readonly severity: Severity;
+      readonly failed: readonly AuthMethod[];
     };
 
 export type FindingKind = Finding['kind'];
@@ -113,7 +123,8 @@ export interface HiddenLayer {
   readonly segments: readonly HiddenSegment[];
 }
 
-export type Verdict = 'suspicious' | 'caution';
+/** `informational`: a trusted sender's message whose findings are all informational (no banner). */
+export type Verdict = 'suspicious' | 'caution' | 'informational';
 
 export interface SecurityAssessment {
   readonly verdict: Verdict;
@@ -133,7 +144,11 @@ export const FINDING_TITLES: Record<FindingKind, MessageKey> = {
   alternativeMismatch: 'mail.finding.title.alternativeMismatch',
   senderMismatch: 'mail.finding.title.senderMismatch',
   unchecked: 'mail.finding.title.unchecked',
+  trustedSenderAuthFailed: 'mail.finding.title.trustedSenderAuthFailed',
 };
+
+/** Display names of the authentication methods (not translated: they are protocol names). */
+export const AUTH_METHOD_NAMES: Record<AuthMethod, string> = { spf: 'SPF', dkim: 'DKIM', dmarc: 'DMARC' };
 
 /** Short label of a hiding technique (HUD layer tags). */
 export const TECHNIQUE_LABELS: Record<HidingTechnique, MessageKey> = {

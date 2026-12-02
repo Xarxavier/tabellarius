@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { Badge, HudAlert, Icon } from '@tab/ui';
 
@@ -8,39 +9,69 @@ import { MailboxView } from './mailbox-view';
 import { Message } from './models';
 import { HidingTechnique, TECHNIQUE_LABELS } from './security';
 
-/** Threat-scan panel of a flagged message: findings, actions and the hidden-layer reveal. */
+/**
+ * Threat-scan panel of a flagged message: findings, actions and the hidden-layer reveal. For a
+ * trusted sender whose findings are all informational there is no alert: only the reveal, with
+ * the findings listed for information.
+ */
 @Component({
   selector: 'tab-security-hud',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Badge, FindingView, HudAlert, Icon, TPipe],
+  imports: [Badge, FindingView, HudAlert, Icon, NgTemplateOutlet, TPipe],
   template: `
     @let a = assessment();
-    <tab-hud-alert role="region" titleId="sec-title" [kicker]="kicker()" [heading]="heading()" [summary]="summary()">
-      <ol class="findings">
-        @for (finding of a.findings; track $index) {
-          <li><tab-finding [finding]="finding" [index]="$index" /></li>
+    @if (informational()) {
+      <!-- A trusted sender: no alert; the findings stay available, for information only. -->
+      <ng-container [ngTemplateOutlet]="reveal" [ngTemplateOutletContext]="{ $implicit: a, withFindings: true }" />
+    } @else {
+      <tab-hud-alert role="region" titleId="sec-title" [kicker]="kicker()" [heading]="heading()" [summary]="summary()">
+        <ol class="findings">
+          @for (finding of a.findings; track $index) {
+            <li><tab-finding [finding]="finding" [index]="$index" /></li>
+          }
+        </ol>
+        <div class="hud-actions">
+          @if (message().folder !== 'spam') {
+            <button class="btn btn-warn" type="button" (click)="actions.move([message().id], 'spam')">
+              <tab-icon name="spam" />{{ 'mail.hud.moveToSpam' | t }}
+            </button>
+          }
+          <button class="btn btn-ghost" type="button" (click)="actions.report()">{{ 'mail.hud.report' | t }}</button>
+          @if (message().trustedSender) {
+            <button class="btn btn-quiet" type="button" (click)="actions.untrust(message())">{{ 'mail.sheet.stopTrusting' | t }}</button>
+          } @else {
+            <button class="btn btn-quiet" type="button" (click)="actions.trust(message())">{{ 'mail.hud.trust' | t }}</button>
+          }
+        </div>
+        @if (a.hiddenLayers.length) {
+          <ng-container [ngTemplateOutlet]="reveal" [ngTemplateOutletContext]="{ $implicit: a, withFindings: false }" />
         }
-      </ol>
-      <div class="hud-actions">
-        @if (message().folder !== 'spam') {
-          <button class="btn btn-warn" type="button" (click)="actions.move([message().id], 'spam')">
-            <tab-icon name="spam" />{{ 'mail.hud.moveToSpam' | t }}
-          </button>
-        }
-        <button class="btn btn-ghost" type="button" (click)="actions.report()">{{ 'mail.hud.report' | t }}</button>
-        <button class="btn btn-quiet" type="button" (click)="actions.trust(message().id)">{{ 'mail.hud.trust' | t }}</button>
-      </div>
-      @if (a.hiddenLayers.length) {
-        <details class="scan" [class.fresh]="fresh()" [open]="view.revealedId() === message().id" (toggle)="onToggle($event)">
-          <summary>
-            <tab-icon name="eye" />
-            <span class="t">{{ 'mail.hud.reveal' | t }}<small>{{ 'mail.hud.revealHint' | t }}</small></span>
-            <tab-badge class="scan-count" tone="warn">
+      </tab-hud-alert>
+    }
+
+    <ng-template #reveal let-a let-withFindings="withFindings">
+      <details class="scan" [class.info]="withFindings" [class.fresh]="fresh()" [open]="view.revealedId() === message().id" (toggle)="onToggle($event)">
+        <summary>
+          <tab-icon name="eye" />
+          <span class="t">{{ 'mail.hud.reveal' | t }}<small>{{ (withFindings ? 'mail.hud.infoHint' : 'mail.hud.revealHint') | t }}</small></span>
+          <tab-badge class="scan-count" [tone]="withFindings ? 'neutral' : 'warn'">
+            @if (withFindings) {
+              {{ 'mail.hud.notes' | t: { n: a.findings.length } }}
+            } @else {
               {{ 'mail.hud.layers' | t: { n: a.hiddenLayers.length } }}
-            </tab-badge>
-            <tab-icon class="chev" name="chev" />
-          </summary>
-          <div class="scan-body">
+            }
+          </tab-badge>
+          <tab-icon class="chev" name="chev" />
+        </summary>
+        <div class="scan-body">
+          @if (withFindings) {
+            <ol class="findings info-findings">
+              @for (finding of a.findings; track $index) {
+                <li><tab-finding [finding]="finding" [index]="$index" /></li>
+              }
+            </ol>
+          }
+          @if (a.hiddenLayers.length) {
             <div class="scan-meta"><span>{{ 'mail.hud.scanDecoded' | t }}</span><span>{{ 'mail.hud.inertText' | t }}</span></div>
             @for (layer of a.hiddenLayers; track $index) {
               <div class="xray">
@@ -58,10 +89,10 @@ import { HidingTechnique, TECHNIQUE_LABELS } from './security';
               </div>
             }
             <p>{{ 'mail.hud.inertNote' | t }}</p>
-          </div>
-        </details>
-      }
-    </tab-hud-alert>
+          }
+        </div>
+      </details>
+    </ng-template>
   `,
   styleUrl: './security-hud.css',
 })
@@ -73,6 +104,7 @@ export class SecurityHud {
   protected readonly fresh = signal(false);
 
   protected readonly assessment = computed(() => this.message().security!);
+  protected readonly informational = computed(() => this.assessment().verdict === 'informational');
   protected readonly kicker = computed(() => {
     const a = this.assessment();
     return this.i18n.t('mail.hud.kicker', {

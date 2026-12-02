@@ -1,7 +1,9 @@
 import { TestBed } from '@angular/core/testing';
+import { ToastService } from '@tab/ui';
 
 import { DesktopBridge } from '../desktop-bridge';
 import { I18n, LANGUAGE_STORAGE_KEY, OS_LOCALE } from '../i18n';
+import { MailStore } from '../mail/mail-store';
 import { testProviders } from '../testing';
 import { Settings } from './settings';
 
@@ -89,5 +91,66 @@ describe('Settings › Language', () => {
     expect(document.documentElement.lang).toBe('es');
     expect(TestBed.inject(I18n).preference()).toBe('es');
     expect(JSON.parse(localStorage.getItem(LANGUAGE_STORAGE_KEY)!).preference).toBe('es');
+  });
+});
+
+describe('Settings › Trusted senders', () => {
+  beforeEach(() => localStorage.removeItem(LANGUAGE_STORAGE_KEY));
+  afterEach(() => localStorage.removeItem(LANGUAGE_STORAGE_KEY));
+
+  async function render() {
+    TestBed.configureTestingModule({ imports: [Settings], providers: [...testProviders()] });
+    const store = TestBed.inject(MailStore);
+    const fixture = TestBed.createComponent(Settings);
+    fixture.detectChanges();
+    await settle();
+    await fixture.whenStable();
+    const section = () => (fixture.nativeElement as HTMLElement).querySelector('.trusted')!;
+    const refresh = async () => {
+      fixture.detectChanges();
+      await fixture.whenStable();
+    };
+    return { fixture, store, section, refresh };
+  }
+
+  it('says when there are none, in English and Spanish', async () => {
+    const { fixture, section, refresh } = await render();
+    expect(section().querySelector('h3')?.textContent).toBe('Trusted senders');
+    expect(section().textContent).toContain('No trusted senders yet.');
+
+    TestBed.inject(I18n).setPreference('es');
+    await refresh();
+    expect(section().querySelector('h3')?.textContent).toBe('Remitentes de confianza');
+    expect(section().textContent).toContain('Aún no hay remitentes de confianza.');
+    fixture.destroy();
+  });
+
+  it('lists each address with its account and removes it with two clicks, with Undo', async () => {
+    const { store, section, refresh } = await render();
+    const account = store.accounts()[0]!;
+    store.trustSender(account.id, 'BILLING@example.com');
+    await refresh();
+
+    const rows = section().querySelectorAll('.acct-row');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.textContent).toContain('billing@example.com');
+    expect(rows[0]!.textContent).toContain(account.email);
+
+    const remove = () => section().querySelector<HTMLButtonElement>('.acct-row button')!;
+    expect(remove().getAttribute('aria-label')).toBe('Stop trusting billing@example.com');
+    remove().click();
+    await refresh();
+    expect(remove().textContent).toContain('Stop trusting?');
+    expect(store.trustedSenders()).toHaveLength(1);
+    remove().click();
+    await refresh();
+    expect(store.trustedSenders()).toEqual([]);
+    expect(section().querySelectorAll('.acct-row')).toHaveLength(0);
+
+    const toasts = TestBed.inject(ToastService);
+    const toast = toasts.toasts().at(-1)!;
+    expect(toast.message).toBe('You no longer trust billing@example.com');
+    toasts.undo(toast.id);
+    expect(store.trustedSenders().map((t) => t.address)).toEqual(['billing@example.com']);
   });
 });

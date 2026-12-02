@@ -204,7 +204,7 @@ export function createMessage(seed: Seed): Message {
     attachments: [],
     images: [],
     security: null,
-    trusted: false,
+    trustedSender: false,
     ...seed,
   };
 }

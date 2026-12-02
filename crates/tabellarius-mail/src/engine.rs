@@ -2,19 +2,21 @@
 //! wraps in Tauri commands. All mail content passes through the security pipeline
 //! (`tabellarius-mail-security`) before the UI sees it; the UI never gets HTML.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
-use tabellarius_mail_security::{BodyInline, BodyParagraph, InspectLimits, Inspection};
+use tabellarius_mail_security::{
+    BodyInline, BodyParagraph, InspectLimits, Inspection, SecurityAssessment, apply_trusted_sender,
+};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
 use crate::accounts::{ACCOUNT_COLORS, AccountsFile};
-use crate::broker::{AccountBroker, BrokerAccount};
+use crate::broker::{AccountBroker, BrokerAccount, BrokerAccountKind, BrokerToken, is_user_cancel};
 use crate::cache::{Cache, CachedMessage, FolderState, HeaderRow};
 use crate::calendar::{self, EventDraftInput};
 use crate::credentials::{SecretStore, password_key, refresh_token_key};
@@ -23,6 +25,7 @@ use crate::graph::{FIRST_SYNC_DAYS, GraphClient};
 use crate::imap::ImapClient;
 use crate::model::*;
 use crate::oauth::{self, Loopback, OAuthConfig};
+use crate::trust::normalize_address;
 use crate::{presets, smtp};
 
 /// Inbox messages scanned per sync (bodies fetched with BODY.PEEK / $value and run through the
@@ -36,6 +39,8 @@ pub trait EngineEvents: Send + Sync {
     fn sync_progress(&self, progress: &[AccountSyncProgress]);
     fn mail_changed(&self);
     fn calendar_changed(&self) {}
+    /// Windows could not sign in the account; the sign-in continues in the browser.
+    fn sign_in_fallback(&self) {}
 }
 
 /// Opens a URL in the system browser (never an embedded webview).
@@ -331,7 +336,11 @@ impl Engine {
 
     /// Microsoft sign-in in the system browser (PKCE, loopback). Signing in to an account that
     /// is already added refreshes its token and permissions.
-    pub async fn add_microsoft_account(self: &Arc<Self>) -> MailResult<AccountDto> {
+    /// `login_hint`: the address to start the sign-in page at (optional).
+    pub async fn add_microsoft_account(
+        self: &Arc<Self>,
+        login_hint: Option<&str>,
+    ) -> MailResult<AccountDto> {
         let config = self.oauth.clone().ok_or_else(|| {
             MailError::new(
                 codes::SIGN_IN_UNAVAILABLE,
@@ -342,7 +351,7 @@ impl Engine {
         let (verifier, challenge) = oauth::pkce();
         let state = oauth::new_state();
         let redirect = loopback.redirect_uri();
-        (self.open_browser)(&config.authorize_url(&redirect, &state, &challenge))?;
+        (self.open_browser)(&config.authorize_url(&redirect, &state, &challenge, login_hint))?;
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
         *self.sign_in_cancel.lock().expect("cancel lock") = Some(cancel_tx);
         let code = tokio::select! {
@@ -396,27 +405,42 @@ impl Engine {
     /// account, silently when Windows can, else with the Windows dialog; `None`: the Windows
     /// dialog for a personal account. Only for user actions (it may show UI). Nothing is
     /// written to the credential store: Windows keeps the credentials.
+    ///
+    /// When Windows fails for any reason but the user's cancel, the sign-in continues in the
+    /// browser (`sign_in_fallback` event, `login_hint` = the address when known). A personal
+    /// account goes to the browser as soon as the silent request fails, without the Windows
+    /// dialog (which fails for some personal accounts, e.g. error 0x80048820).
     pub async fn add_windows_account(
         self: &Arc<Self>,
         account_id: Option<&str>,
     ) -> MailResult<AccountDto> {
         let (broker, config) = self.windows_broker()?;
-        let (broker_id, token) = match account_id.map(str::trim) {
-            Some("") => return Err(MailError::invalid("Unknown Windows account.")),
-            Some(id) => match broker.token_silent(id, &config.scopes).await {
-                Ok(token) => (id.to_string(), token),
-                Err(e) if e.code == codes::SIGN_IN_UNAVAILABLE => return Err(e),
-                Err(_) => {
-                    let (account, token) =
-                        broker.token_interactive(Some(id), &config.scopes).await?;
-                    (account.id, token)
-                }
-            },
-            None => {
-                let (account, token) = broker.token_interactive(None, &config.scopes).await?;
-                (account.id, token)
-            }
+        let account_id = account_id.map(str::trim);
+        if account_id == Some("") {
+            return Err(MailError::invalid("Unknown Windows account."));
+        }
+        let (personal, hint) = match account_id {
+            None => (true, None),
+            Some(id) => self.windows_account_facts(&broker, id).await,
         };
+        let (broker_id, token) =
+            match Self::windows_token(&broker, &config.scopes, account_id, personal).await {
+                Ok(signed_in) => signed_in,
+                Err(e) if is_user_cancel(&e) => return Err(e),
+                Err(e) => {
+                    tracing::info!(
+                        "Windows sign-in failed ({}, {} account); continuing in the browser",
+                        e.code,
+                        if personal {
+                            "personal"
+                        } else {
+                            "work or school"
+                        }
+                    );
+                    self.events.sign_in_fallback();
+                    return self.add_microsoft_account(hint.as_deref()).await;
+                }
+            };
         let granted_scopes = if token.granted_scopes.is_empty() {
             requested_scopes(&config.scopes)
         } else {
@@ -429,6 +453,56 @@ impl Engine {
             credential: MicrosoftCredential::Broker(broker_id),
         })
         .await
+    }
+
+    /// Whether a Windows account is personal, and its address when known. Windows lists only
+    /// work or school accounts to apps, so an account it does not list is taken as personal.
+    async fn windows_account_facts(
+        &self,
+        broker: &Arc<dyn AccountBroker>,
+        id: &str,
+    ) -> (bool, Option<String>) {
+        let listed = broker
+            .accounts()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|a| a.id == id);
+        let known = self.all_accounts().into_iter().find(|a| {
+            matches!(&a.kind, AccountKind::Microsoft { broker_account_id: Some(b), .. } if b == id)
+        });
+        let personal = listed
+            .as_ref()
+            .is_none_or(|a| a.kind == BrokerAccountKind::Personal);
+        let email = listed
+            .map(|a| a.email)
+            .or(known.map(|a| a.email))
+            .filter(|e| looks_like_email(e));
+        (personal, email)
+    }
+
+    /// The broker's token: silent first for a known account; the Windows dialog after a silent
+    /// failure only for work or school accounts, or directly for the personal-account picker.
+    async fn windows_token(
+        broker: &Arc<dyn AccountBroker>,
+        scopes: &str,
+        account_id: Option<&str>,
+        personal: bool,
+    ) -> MailResult<(String, BrokerToken)> {
+        match account_id {
+            Some(id) => match broker.token_silent(id, scopes).await {
+                Ok(token) => Ok((id.to_string(), token)),
+                Err(e) if personal || is_user_cancel(&e) => Err(e),
+                Err(_) => {
+                    let (account, token) = broker.token_interactive(Some(id), scopes).await?;
+                    Ok((account.id, token))
+                }
+            },
+            None => {
+                let (account, token) = broker.token_interactive(None, scopes).await?;
+                Ok((account.id, token))
+            }
+        }
     }
 
     /// Adds the signed-in Microsoft account, or updates the one with the same address (new
@@ -945,11 +1019,12 @@ impl Engine {
 
     // ---- reading ---------------------------------------------------------------------------
 
-    fn to_dto(m: &CachedMessage) -> MessageDto {
+    fn to_dto(m: &CachedMessage, trusted: &TrustedSet) -> MessageDto {
         let inspection: Option<Inspection> = m
             .inspection
             .as_deref()
             .and_then(|j| serde_json::from_str(j).ok());
+        let trusted_sender = trusted.contains(&m.account_id, &m.from_email);
         let date = chrono::DateTime::from_timestamp(m.date, 0)
             .unwrap_or_default()
             .to_rfc3339();
@@ -986,15 +1061,82 @@ impl Engine {
                 .as_ref()
                 .map(|i| i.images.clone())
                 .unwrap_or_default(),
-            security: inspection.as_ref().and_then(|i| i.assessment.clone()),
+            security: inspection
+                .as_ref()
+                .and_then(|i| effective_security(i, m, trusted_sender)),
             invite: inspection.as_ref().and_then(|i| i.invite.clone()),
-            trusted: m.trusted,
+            trusted_sender,
             draft_text: m.draft_text.clone(),
         }
     }
 
     pub fn messages(&self) -> MailResult<Vec<MessageDto>> {
-        Ok(self.cache.list()?.iter().map(Self::to_dto).collect())
+        let trusted = self.trusted_set()?;
+        let mut list = self.cache.list()?;
+        // Results stored before authentication was read: a trusted sender's message is scanned
+        // again from its cached raw copy (no network) so trust never skips the spoofing check.
+        for m in list.iter_mut() {
+            if trusted.contains(&m.account_id, &m.from_email)
+                && m.inspection.as_deref().is_some_and(needs_auth_rescan)
+                && let Some(raw) = self.cache.raw(m.id)?
+                && !raw.is_empty()
+            {
+                let inspection = self.store_inspection(m.id, &raw)?;
+                m.inspection =
+                    Some(serde_json::to_string(&inspection).map_err(MailError::storage)?);
+            }
+        }
+        Ok(list.iter().map(|m| Self::to_dto(m, &trusted)).collect())
+    }
+
+    fn trusted_set(&self) -> MailResult<TrustedSet> {
+        Ok(TrustedSet(
+            self.cache
+                .trusted_senders()?
+                .into_iter()
+                .map(|t| (t.account_id, t.address))
+                .collect(),
+        ))
+    }
+
+    // ---- trusted senders -------------------------------------------------------------------
+
+    /// Every trusted sender of every account.
+    pub fn trusted_senders(&self) -> MailResult<Vec<TrustedSenderDto>> {
+        Ok(self
+            .cache
+            .trusted_senders()?
+            .into_iter()
+            .map(|t| TrustedSenderDto {
+                account_id: t.account_id,
+                address: t.address,
+                added_at: chrono::DateTime::from_timestamp(t.added_at, 0)
+                    .unwrap_or_default()
+                    .to_rfc3339(),
+            })
+            .collect())
+    }
+
+    fn trusted_address(&self, account_id: &str, address: &str) -> MailResult<String> {
+        self.account(account_id)?;
+        normalize_address(address)
+            .ok_or_else(|| MailError::invalid("That is not a single email address."))
+    }
+
+    /// Trusts every message (existing and future) of this account whose From address is exactly
+    /// this one (normalized). Applied when messages are read; nothing is rescanned.
+    pub fn trust_sender(&self, account_id: &str, address: &str) -> MailResult<()> {
+        let address = self.trusted_address(account_id, address)?;
+        self.cache.trust_sender(account_id, &address, now_secs())?;
+        self.events.mail_changed();
+        Ok(())
+    }
+
+    pub fn untrust_sender(&self, account_id: &str, address: &str) -> MailResult<()> {
+        let address = self.trusted_address(account_id, address)?;
+        self.cache.untrust_sender(account_id, &address)?;
+        self.events.mail_changed();
+        Ok(())
     }
 
     fn message(&self, id: &str) -> MailResult<CachedMessage> {
@@ -1041,13 +1183,21 @@ impl Engine {
                 images: Vec::new(),
                 invite: None,
                 verified: false,
+                trusted_sender: false,
             });
         }
-        let inspection = match m
+        let trusted_sender = self.trusted_set()?.contains(&m.account_id, &m.from_email);
+        let stored = m
             .inspection
             .as_deref()
-            .and_then(|j| serde_json::from_str::<Inspection>(j).ok())
-        {
+            .and_then(|j| serde_json::from_str::<Inspection>(j).ok());
+        let inspection = match stored {
+            // A trusted sender's result from before authentication was read: scanned again so
+            // trust never skips the spoofing check (kept as it was if the message can't be fetched).
+            Some(i) if trusted_sender && !i.auth_checked => match self.fetch_raw(&m).await {
+                Ok(raw) => self.store_inspection(m.id, &raw)?,
+                Err(_) => i,
+            },
             Some(i) => i,
             None => match self.fetch_raw(&m).await {
                 Ok(raw) => self.store_inspection(m.id, &raw)?,
@@ -1063,12 +1213,13 @@ impl Engine {
             },
         };
         Ok(MessageBodyDto {
+            security: effective_security(&inspection, &m, trusted_sender),
             body: inspection.body,
-            security: inspection.assessment,
             attachments: inspection.attachments,
             images: inspection.images,
             invite: inspection.invite,
             verified: inspection.verified,
+            trusted_sender,
         })
     }
 
@@ -1326,10 +1477,6 @@ impl Engine {
         Ok(())
     }
 
-    pub fn set_trusted(&self, id: &str, trusted: bool) -> MailResult<()> {
-        self.cache.set_trusted(parse_id(id)?, trusted)
-    }
-
     pub fn save_draft(&self, draft: &DraftInput) -> MailResult<MessageDto> {
         let account = self.account(&draft.account_id)?;
         let existing = draft.draft_id.as_deref().map(parse_id).transpose()?;
@@ -1355,9 +1502,10 @@ impl Engine {
             None,
             false,
         )?;
+        let trusted = self.trusted_set()?;
         self.cache
             .get(id)?
-            .map(|m| Self::to_dto(&m))
+            .map(|m| Self::to_dto(&m, &trusted))
             .ok_or_else(|| MailError::not_found("The draft"))
     }
 
@@ -1452,9 +1600,10 @@ impl Engine {
         )?;
         self.store_inspection(id, &outgoing.raw)?;
         self.events.mail_changed();
+        let trusted = self.trusted_set()?;
         self.cache
             .get(id)?
-            .map(|m| Self::to_dto(&m))
+            .map(|m| Self::to_dto(&m, &trusted))
             .ok_or_else(|| MailError::not_found("The message"))
     }
 
@@ -1705,6 +1854,43 @@ const MICROSOFT_AUTH_SERVERS: [&str; 3] =
 /// Whose Authentication-Results an IMAP account trusts: the preset's known stampers (Gmail:
 /// mx.google.com), else the registrable domain of the configured IMAP host (last two labels;
 /// a public-suffix list would be more exact). Loopback and IP hosts trust nobody.
+/// The trusted senders as normalized `(account id, address)` pairs.
+struct TrustedSet(HashSet<(String, String)>);
+
+impl TrustedSet {
+    /// Whether this From address (as received) is trusted for the account: exact match of the
+    /// normalized address, never the display name or the domain alone.
+    fn contains(&self, account_id: &str, from_email: &str) -> bool {
+        !self.0.is_empty()
+            && normalize_address(from_email)
+                .is_some_and(|a| self.0.contains(&(account_id.to_string(), a)))
+    }
+}
+
+/// Whether a stored result predates authentication reading (see [`Inspection::auth_checked`]).
+fn needs_auth_rescan(json: &str) -> bool {
+    serde_json::from_str::<Inspection>(json).is_ok_and(|i| !i.auth_checked)
+}
+
+/// The assessment the UI shows: the detector's, adjusted when the sender is trusted (unless the
+/// stored result predates authentication reading, in which case it stays as the detector made it).
+fn effective_security(
+    inspection: &Inspection,
+    m: &CachedMessage,
+    trusted_sender: bool,
+) -> Option<SecurityAssessment> {
+    if trusted_sender && inspection.auth_checked {
+        apply_trusted_sender(
+            inspection.assessment.as_ref(),
+            inspection.auth.as_ref(),
+            &m.from_name,
+            &m.from_email,
+        )
+    } else {
+        inspection.assessment.clone()
+    }
+}
+
 fn imap_auth_servers(settings: &ImapAccountSettings) -> Vec<String> {
     match settings.preset_id.as_deref() {
         Some("gmail") => return vec!["mx.google.com".into(), "google.com".into()],

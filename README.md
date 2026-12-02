@@ -60,7 +60,9 @@ The first run shows *Add your mail accounts*:
 - **Gmail and other IMAP/SMTP providers**: email, password and servers (prefilled for common providers). Gmail, Yahoo, iCloud, Fastmail and AOL need an **app password** (for Gmail: Google Account › Security › 2-Step Verification › App passwords). Encrypted connections only (TLS or STARTTLS); plain connections are accepted only to `localhost` test servers.
 - **Microsoft** (shown only in builds with `TABELLARIUS_GRAPH_CLIENT_ID`): use a Microsoft account already connected to Windows (work or school accounts are listed; a personal account is chosen in the Windows dialog), like Outlook, with no password to type and no token stored by Tabellarius; or *Use another account* to sign in in your browser (OAuth 2.0 + PKCE, loopback redirect `http://localhost:<port>/`, no client secret).
 
-Where things live (Windows): passwords and refresh tokens only in the **Windows Credential Manager** (`org.tabellarius.desktop`); account settings without secrets in `%LOCALAPPDATA%\org.tabellarius.desktop\accounts.json`; the mail cache in `mail-cache.sqlite3` next to it (safe to delete: it is rebuilt by the next sync). Details: "Mail engine" in docs/ARCHITECTURE.md.
+If Windows cannot sign an account in (for example the Windows dialog "Something went wrong" with error `0x80048820` for a personal account), Tabellarius says so and continues in your browser; see "Troubleshooting" in docs/ARCHITECTURE.md.
+
+Where things live (Windows): passwords and refresh tokens only in the **Windows Credential Manager** (`org.tabellarius.desktop`); account settings without secrets in `%LOCALAPPDATA%\org.tabellarius.desktop\accounts.json`; the mail cache in `mail-cache.sqlite3` next to it (safe to delete: it is rebuilt by the next sync); a size-capped diagnostic log (status and error codes only, no personal data, never sent) in `logs\tabellarius.log` next to it. Details: "Mail engine" in docs/ARCHITECTURE.md.
 
 Build-time settings of the desktop app (all optional):
 

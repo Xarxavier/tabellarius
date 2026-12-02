@@ -16,6 +16,7 @@ pub mod model;
 pub mod oauth;
 pub mod presets;
 pub mod smtp;
+pub mod trust;
 
 pub use broker::{AccountBroker, BrokerAccount, BrokerAccountKind, BrokerToken};
 pub use engine::{CalendarData, CapabilitiesDto, Engine, EngineConfig, EngineEvents, SyncOutcome};

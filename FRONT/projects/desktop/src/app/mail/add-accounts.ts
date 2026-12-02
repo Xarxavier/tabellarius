@@ -246,12 +246,22 @@ export class AddAccounts implements OnInit {
     if (this.pending()) return;
     this.form.set(null);
     this.pending.set({ kind: how.kind === 'browser' ? 'browser' : 'windows' });
+    // Windows may fail (e.g. error 0x80048820 for some personal accounts): the engine then
+    // continues in the browser, which the user can cancel like any browser sign-in.
+    const unlisten =
+      how.kind === 'browser'
+        ? null
+        : await this.service.onSignInFallback(() => {
+            this.pending.set({ kind: 'browser' });
+            this.toasts.show(this.i18n.t('mail.accounts.windows.fallback'));
+          });
     try {
       const account = await this.service.addMicrosoft(how);
       this.toasts.show(this.i18n.t('mail.accounts.connected', { email: account.email }));
     } catch (error) {
       this.toasts.show(this.i18n.error(error));
     } finally {
+      unlisten?.();
       this.pending.set(null);
     }
   }

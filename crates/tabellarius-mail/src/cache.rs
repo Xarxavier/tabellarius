@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::{MailError, MailResult};
 use crate::model::FolderRole;
+use crate::trust::normalize_address;
 
 pub const CACHE_FILE: &str = "mail-cache.sqlite3";
 
@@ -17,7 +18,9 @@ pub const MAX_RAW_BYTES: usize = 4 * 1024 * 1024;
 /// Total raw bytes kept; the oldest bodies are dropped beyond it (headers and results stay).
 pub const MAX_TOTAL_RAW_BYTES: i64 = 512 * 1024 * 1024;
 
-const SCHEMA_VERSION: i32 = 1;
+/// 1: first versioned schema. 2: `trusted_senders` (per-account trusted From addresses) replaces
+/// the per-message `messages.trusted` flag, which is migrated and no longer read.
+const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA: &str = "
 create table if not exists folders (
@@ -45,6 +48,7 @@ create table if not exists messages (
     size integer not null default 0,
     unread integer not null default 0,
     flagged integer not null default 0,
+    -- Schema 1 only (per-message trust); migrated into trusted_senders, never read since.
     trusted integer not null default 0,
     local_only integer not null default 0,
     pending integer not null default 0,
@@ -58,6 +62,12 @@ create index if not exists messages_list on messages (account_id, folder, date d
 create unique index if not exists messages_uid on messages (account_id, folder, uid) where uid is not null;
 create unique index if not exists messages_remote on messages (account_id, remote_id) where remote_id is not null;
 create index if not exists messages_message_id on messages (account_id, message_id);
+create table if not exists trusted_senders (
+    account_id text not null,
+    address text not null,
+    added_at integer not null,
+    primary key (account_id, address)
+);
 ";
 
 /// Sync state of one folder.
@@ -105,7 +115,6 @@ pub struct CachedMessage {
     pub subject: String,
     pub unread: bool,
     pub flagged: bool,
-    pub trusted: bool,
     pub local_only: bool,
     pub preview: String,
     /// JSON of `tabellarius_mail_security::Inspection`, once the body was scanned.
@@ -115,7 +124,7 @@ pub struct CachedMessage {
     pub size: u64,
 }
 
-const MESSAGE_COLUMNS: &str = "id, account_id, folder, uid, remote_id, message_id, date, from_name, from_email, to_text, cc_text, subject, unread, flagged, trusted, local_only, preview, inspection, draft_text, size";
+const MESSAGE_COLUMNS: &str = "id, account_id, folder, uid, remote_id, message_id, date, from_name, from_email, to_text, cc_text, subject, unread, flagged, local_only, preview, inspection, draft_text, size";
 
 fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<CachedMessage> {
     let folder: String = row.get(2)?;
@@ -134,13 +143,53 @@ fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<CachedMessage> {
         subject: row.get(11)?,
         unread: row.get(12)?,
         flagged: row.get(13)?,
-        trusted: row.get(14)?,
-        local_only: row.get(15)?,
-        preview: row.get(16)?,
-        inspection: row.get(17)?,
-        draft_text: row.get(18)?,
-        size: row.get::<_, i64>(19)?.max(0) as u64,
+        local_only: row.get(14)?,
+        preview: row.get(15)?,
+        inspection: row.get(16)?,
+        draft_text: row.get(17)?,
+        size: row.get::<_, i64>(18)?.max(0) as u64,
     })
+}
+
+/// A From address the user trusts for one account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedSender {
+    pub account_id: String,
+    /// Normalized ([`crate::trust::normalize_address`]).
+    pub address: String,
+    /// Unix seconds.
+    pub added_at: i64,
+}
+
+/// Schema 1 -> 2: every message the user had marked trusted makes its sender trusted for its
+/// account; the per-message flags are cleared.
+fn migrate_trusted_flags(conn: &Connection) -> rusqlite::Result<()> {
+    let has_flag: bool = conn.query_row(
+        "select count(*) > 0 from pragma_table_info('messages') where name = 'trusted'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_flag {
+        return Ok(());
+    }
+    let flagged: Vec<(String, String)> = {
+        let mut statement = conn
+            .prepare("select distinct account_id, from_email from messages where trusted <> 0")?;
+        statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let now = chrono::Utc::now().timestamp();
+    for (account, from) in flagged {
+        if let Some(address) = normalize_address(&from) {
+            conn.execute(
+                "insert or ignore into trusted_senders (account_id, address, added_at) values (?1, ?2, ?3)",
+                params![account, address, now],
+            )?;
+        }
+    }
+    conn.execute("update messages set trusted = 0 where trusted <> 0", [])
+        .map(drop)
 }
 
 pub struct Cache {
@@ -174,6 +223,9 @@ impl Cache {
             ));
         }
         conn.execute_batch(SCHEMA).map_err(MailError::storage)?;
+        if version < 2 {
+            migrate_trusted_flags(&conn).map_err(MailError::storage)?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(MailError::storage)?;
         Ok(Self {
@@ -528,13 +580,45 @@ impl Cache {
         })
     }
 
-    pub fn set_trusted(&self, id: i64, trusted: bool) -> MailResult<()> {
+    // ---- trusted senders ---------------------------------------------------------------------
+
+    /// Every trusted sender, by account then address.
+    pub fn trusted_senders(&self) -> MailResult<Vec<TrustedSender>> {
+        self.with(|c| {
+            let mut statement = c.prepare(
+                "select account_id, address, added_at from trusted_senders order by account_id, address",
+            )?;
+            statement
+                .query_map([], |r| {
+                    Ok(TrustedSender {
+                        account_id: r.get(0)?,
+                        address: r.get(1)?,
+                        added_at: r.get(2)?,
+                    })
+                })?
+                .collect()
+        })
+    }
+
+    /// Adds a normalized address; false when it was already trusted (its date is kept).
+    pub fn trust_sender(&self, account: &str, address: &str, added_at: i64) -> MailResult<bool> {
         self.with(|c| {
             c.execute(
-                "update messages set trusted = ?2 where id = ?1",
-                params![id, trusted],
+                "insert or ignore into trusted_senders (account_id, address, added_at) values (?1, ?2, ?3)",
+                params![account, address, added_at],
             )
-            .map(drop)
+            .map(|n| n > 0)
+        })
+    }
+
+    /// Removes a normalized address; false when it was not trusted.
+    pub fn untrust_sender(&self, account: &str, address: &str) -> MailResult<bool> {
+        self.with(|c| {
+            c.execute(
+                "delete from trusted_senders where account_id = ?1 and address = ?2",
+                params![account, address],
+            )
+            .map(|n| n > 0)
         })
     }
 
@@ -589,6 +673,10 @@ impl Cache {
             )?;
             c.execute(
                 "delete from folders where account_id = ?1",
+                params![account],
+            )?;
+            c.execute(
+                "delete from trusted_senders where account_id = ?1",
                 params![account],
             )?;
             // Remove the account's data from the WAL and free pages too, not only from the tables.
@@ -770,8 +858,88 @@ mod tests {
                 },
             )
             .unwrap();
+        cache.trust_sender("a", "x@example.com", 1).unwrap();
+        cache.trust_sender("b", "x@example.com", 1).unwrap();
         cache.delete_account("a").unwrap();
         assert!(cache.list().unwrap().iter().all(|m| m.account_id == "b"));
         assert_eq!(cache.folder_state("a", FolderRole::Inbox).unwrap(), None);
+        let left = cache.trusted_senders().unwrap();
+        assert_eq!(1, left.len());
+        assert_eq!("b", left[0].account_id);
+    }
+
+    #[test]
+    fn trusting_twice_keeps_one_entry_and_untrusting_removes_it() {
+        let cache = Cache::in_memory().unwrap();
+        assert!(cache.trust_sender("a", "x@example.com", 10).unwrap());
+        assert!(!cache.trust_sender("a", "x@example.com", 20).unwrap());
+        assert_eq!(
+            vec![TrustedSender {
+                account_id: "a".into(),
+                address: "x@example.com".into(),
+                added_at: 10,
+            }],
+            cache.trusted_senders().unwrap()
+        );
+        assert!(cache.untrust_sender("a", "x@example.com").unwrap());
+        assert!(!cache.untrust_sender("a", "x@example.com").unwrap());
+        assert!(cache.trusted_senders().unwrap().is_empty());
+    }
+
+    /// The messages table as schema 1 wrote it (with the per-message trust flag).
+    const SCHEMA_1_MESSAGES: &str = "
+    create table messages (
+        id integer primary key autoincrement, account_id text not null, folder text not null,
+        uid integer, remote_id text, message_id text, date integer not null,
+        from_name text not null default '', from_email text not null default '',
+        to_text text not null default '', cc_text text not null default '',
+        subject text not null default '', size integer not null default 0,
+        unread integer not null default 0, flagged integer not null default 0,
+        trusted integer not null default 0, local_only integer not null default 0,
+        pending integer not null default 0, preview text not null default '', inspection text,
+        draft_text text, raw blob, raw_size integer not null default 0
+    );
+    insert into messages (account_id, folder, date, from_email, trusted) values
+        ('a', 'inbox', 1, ' BILLING@example.com ', 1),
+        ('a', 'inbox', 2, 'billing@example.com', 1),
+        ('a', 'inbox', 3, 'other@example.com', 0),
+        ('b', 'inbox', 4, 'news@example.org', 1),
+        ('b', 'inbox', 5, 'not an address', 1);
+    pragma user_version = 1;
+    ";
+
+    #[test]
+    fn schema_1_trust_flags_become_trusted_senders() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_1_MESSAGES).unwrap();
+        let cache = Cache::from_connection(conn).unwrap();
+        let senders: Vec<(String, String)> = cache
+            .trusted_senders()
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.account_id, t.address))
+            .collect();
+        assert_eq!(
+            vec![
+                ("a".to_string(), "billing@example.com".to_string()),
+                ("b".to_string(), "news@example.org".to_string()),
+            ],
+            senders
+        );
+        let still_flagged: i64 = cache
+            .with(|c| {
+                c.query_row(
+                    "select count(*) from messages where trusted <> 0",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(0, still_flagged);
+        let version: i32 = cache
+            .with(|c| c.pragma_query_value(None, "user_version", |r| r.get(0)))
+            .unwrap();
+        assert_eq!(SCHEMA_VERSION, version);
+        assert_eq!(5, cache.list().unwrap().len());
     }
 }

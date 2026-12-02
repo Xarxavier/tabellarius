@@ -6,7 +6,12 @@
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use crate::error::MailResult;
+use crate::error::{MailError, MailResult, codes};
+
+/// True when a broker error is the user's explicit cancel (no browser fallback then).
+pub fn is_user_cancel(error: &MailError) -> bool {
+    error.code == codes::SIGN_IN_CANCELLED
+}
 
 /// Personal Microsoft account (Outlook.com, Hotmail) or work/school (Microsoft Entra ID).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -46,8 +51,10 @@ impl std::fmt::Debug for BrokerToken {
 }
 
 /// The operating system's account broker. Errors use the `tabMailSignIn*` codes:
-/// `SIGN_IN_REQUIRED` when the user must interact, `SIGN_IN_CANCELLED` when they closed the
-/// dialog, `SIGN_IN_UNAVAILABLE` when the broker cannot be used here.
+/// `SIGN_IN_CANCELLED` **only** when the user explicitly cancelled the broker's dialog (the
+/// engine then stops; see [`is_user_cancel`]); `SIGN_IN_REQUIRED` when the user must interact;
+/// `SIGN_IN_UNAVAILABLE` when the broker cannot be used here; `SIGN_IN_FAILED` for anything
+/// else. Every error but a cancel makes the engine continue in the browser.
 #[async_trait::async_trait]
 pub trait AccountBroker: Send + Sync {
     /// Accounts connected to the system that this app may use (empty when none or not allowed).
