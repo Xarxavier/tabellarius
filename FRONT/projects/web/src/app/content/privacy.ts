@@ -126,7 +126,13 @@ const en: PrivacyPolicyText = {
       heading: 'Data on your device',
       blocks: [
         {
-          p: 'Today the desktop app is an early preview: it does not connect to your mailboxes yet. The mail and calendar it shows are sample data built into the app, and the vault screen is a demonstration that stores no credentials.',
+          p: 'The desktop app connects directly to the mail accounts you add (IMAP/SMTP servers, or Microsoft accounts through Microsoft Graph). Mail and calendar events travel only between your mail provider and your device, never through Tabellarius servers, and the operator never receives them.',
+        },
+        {
+          p: 'Passwords and Microsoft sign-in tokens are stored only in the Windows Credential Manager of your Windows user account, never in files. Account settings without secrets (server names, ports, your address and the permissions Microsoft granted) are kept in a file in your local application data.',
+        },
+        {
+          p: 'To show your mail offline and quickly, the app keeps a local cache on your device: message headers and flags, a short preview, the result of the security check and the text it shows, and copies of recently opened or scanned messages (each up to 4 MB, about 512 MB in total, oldest dropped first). Drafts are kept on your device until you send them. Removing an account in Settings deletes its password or token and its cached mail from your device; nothing is deleted on your mail server. Remote images in messages are never downloaded, and attachments are saved only to your Downloads folder when you choose to.',
         },
         {
           p: 'The app keeps, in your Windows user profile (local application data): your statistics choice, the random install id, your display preferences, and the local storage of the embedded browser engine (Microsoft Edge WebView2). None of it is sent anywhere except the statistics described above. Uninstalling the Microsoft Store version removes it; the PowerShell installer’s uninstall asks before deleting it.',
@@ -137,8 +143,7 @@ const en: PrivacyPolicyText = {
         { p: 'Planned, not available yet (this policy will be updated before they ship):' },
         {
           list: [
-            'Read-only connection to IMAP and Microsoft mailboxes and calendars: mail and events will travel directly between your mail provider and your device, never through Tabellarius servers.',
-            'An encrypted credential vault: account passwords and tokens encrypted on your device with a passphrase only you know.',
+            'A vault passphrase that additionally encrypts the stored passwords and tokens.',
             'Signing in to the desktop app with your platform account, in your browser.',
             'Sharing sanitized mail with the Maiordomus assistant, only when you choose to.',
           ],
@@ -297,7 +302,13 @@ const es: PrivacyPolicyText = {
       heading: 'Datos en su dispositivo',
       blocks: [
         {
-          p: 'Hoy la aplicación de escritorio es una versión preliminar: todavía no se conecta a sus buzones. El correo y el calendario que muestra son datos de ejemplo incluidos en la aplicación, y la pantalla del almacén cifrado es una demostración que no guarda credenciales.',
+          p: 'La aplicación de escritorio se conecta directamente a las cuentas de correo que usted añade (servidores IMAP/SMTP, o cuentas de Microsoft mediante Microsoft Graph). El correo y los eventos del calendario viajan solo entre su proveedor de correo y su dispositivo, nunca a través de servidores de Tabellarius, y el operador nunca los recibe.',
+        },
+        {
+          p: 'Las contraseñas y los tokens de inicio de sesión de Microsoft se guardan solo en el Administrador de credenciales de Windows de su cuenta de usuario, nunca en archivos. La configuración de las cuentas sin secretos (nombres de servidor, puertos, su dirección y los permisos que concedió Microsoft) se guarda en un archivo en sus datos locales de aplicaciones.',
+        },
+        {
+          p: 'Para mostrar su correo sin conexión y con rapidez, la aplicación mantiene una caché local en su dispositivo: encabezados y marcas de los mensajes, una vista previa breve, el resultado de la comprobación de seguridad y el texto que muestra, y copias de los mensajes abiertos o analizados recientemente (hasta 4 MB cada uno, unos 512 MB en total; se descartan primero los más antiguos). Los borradores se guardan en su dispositivo hasta que los envía. Quitar una cuenta en Configuración borra de su dispositivo su contraseña o token y su correo en caché; no se borra nada en su servidor de correo. Las imágenes remotas de los mensajes nunca se descargan, y los adjuntos solo se guardan en su carpeta Descargas cuando usted lo decide.',
         },
         {
           p: 'La aplicación guarda, en su perfil de usuario de Windows (datos locales de aplicaciones): su elección sobre las estadísticas, el identificador de instalación aleatorio, sus preferencias de visualización y el almacenamiento local del motor de navegador integrado (Microsoft Edge WebView2). Nada de ello se envía a ninguna parte salvo las estadísticas descritas arriba. Desinstalar la versión de Microsoft Store lo elimina; la desinstalación del instalador de PowerShell pregunta antes de borrarlo.',
@@ -308,8 +319,7 @@ const es: PrivacyPolicyText = {
         { p: 'Previsto, todavía no disponible (esta política se actualizará antes de que llegue):' },
         {
           list: [
-            'Conexión de solo lectura a buzones y calendarios IMAP y Microsoft: el correo y los eventos viajarán directamente entre su proveedor de correo y su dispositivo, nunca a través de servidores de Tabellarius.',
-            'Un almacén de credenciales cifrado: contraseñas y tokens de sus cuentas cifrados en su dispositivo con una frase de contraseña que solo usted conoce.',
+            'Una frase de contraseña del almacén que cifre además las contraseñas y los tokens guardados.',
             'Inicio de sesión en la aplicación de escritorio con su cuenta de la plataforma, en su navegador.',
             'Compartir correo saneado con el asistente Maiordomus, solo cuando usted lo decida.',
           ],

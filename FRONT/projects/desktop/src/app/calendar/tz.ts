@@ -153,6 +153,3 @@ export function startOfLocalDay(date: string, tz: string): Date {
 export function addDaysToDate(date: string, days: number): string {
   return formatLocalDate(addDaysLocal(parseLocal(date), days));
 }
-
-/** Locale for calendar labels. The UI is English for now; follow the UI language when localized. */
-export const DATE_LOCALE = 'en-GB';

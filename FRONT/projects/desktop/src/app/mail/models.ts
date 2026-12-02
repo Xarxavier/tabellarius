@@ -1,3 +1,4 @@
+import type { MessageKey } from '../i18n';
 import type { SecurityAssessment } from './security';
 
 export type FolderId = 'inbox' | 'sent' | 'drafts' | 'archive' | 'spam' | 'trash';
@@ -11,9 +12,20 @@ export const FOLDERS: readonly { readonly id: FolderId; readonly label: string }
   { id: 'trash', label: 'Trash' },
 ];
 
+/** English folder name (fallback for code without `I18n`); the UI uses `FOLDER_KEYS`. */
 export function folderLabel(id: FolderId): string {
   return FOLDERS.find((f) => f.id === id)?.label ?? id;
 }
+
+/** Catalog key of each folder's name. */
+export const FOLDER_KEYS: Readonly<Record<FolderId, MessageKey>> = {
+  inbox: 'mail.folder.inbox',
+  sent: 'mail.folder.sent',
+  drafts: 'mail.folder.drafts',
+  archive: 'mail.folder.archive',
+  spam: 'mail.folder.spam',
+  trash: 'mail.folder.trash',
+};
 
 /** `all` is the unified view across accounts. */
 export type Scope = 'all' | string;
@@ -26,6 +38,28 @@ export interface Account {
   readonly kind: string;
   /** Identity color of the account orb. */
   readonly color: string;
+  readonly provider?: 'imap' | 'microsoft';
+  /** False when the account is connected read-only: no read/flag/move/delete. Default true. */
+  readonly canModify?: boolean;
+  /** False when the account has no way to send (for example no SMTP server). Default true. */
+  readonly canSend?: boolean;
+  /** Default 'connected'. */
+  readonly status?: AccountStatus;
+  readonly statusMessage?: string | null;
+}
+
+export type AccountStatus = 'connected' | 'error' | 'signInRequired';
+
+/** Why the account's messages can't be changed (English), or `null` when they can. See `mail.toast.readOnly`. */
+export function readOnlyReason(account: Account | undefined): string | null {
+  return account && account.canModify === false
+    ? `${account.email} is connected read-only: messages can’t be changed from Tabellarius`
+    : null;
+}
+
+/** Why the account can't send (English), or `null` when it can. See `mail.compose.cannotSend`. */
+export function cannotSendReason(account: Account | undefined): string | null {
+  return account && account.canSend === false ? 'This account can’t send (no outgoing server).' : null;
 }
 
 export interface Address {
@@ -34,6 +68,8 @@ export interface Address {
 }
 
 export interface Attachment {
+  /** Position in the message, used to save it. */
+  readonly index?: number;
   readonly name: string;
   readonly size: string;
   /** Set when the attachment is blocked; explains why. */
@@ -71,6 +107,11 @@ export interface Message {
   readonly cc: string;
   readonly subject: string;
   readonly body: MessageBody;
+  /**
+   * False while only the preview is known (the body shows the preview until the full body is
+   * fetched). Absent means loaded.
+   */
+  readonly bodyLoaded?: boolean;
   /** Original text of a draft, to reopen it in the editor. */
   readonly draftText?: string;
   readonly unread: boolean;

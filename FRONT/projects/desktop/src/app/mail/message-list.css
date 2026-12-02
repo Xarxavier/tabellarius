@@ -14,17 +14,23 @@
 }
 
 .lhead {
-  padding: 18px 16px 10px;
+  padding: 16px 14px 8px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .lhead-top {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
+}
+
+.dens-btn {
+  width: var(--hud-hit);
+  height: var(--hud-hit);
+  flex: none;
 }
 
 h1 {
@@ -55,8 +61,8 @@ h1 {
 
 .ftab {
   position: relative;
-  height: 34px;
-  min-width: 38px;
+  height: var(--hud-hit);
+  min-width: 34px;
   border: 0;
   border-radius: var(--hud-radius-pill);
   background: transparent;
@@ -65,10 +71,10 @@ h1 {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 0 9px;
+  gap: 6px;
+  padding: 0 8px;
   font-family: var(--hud-font-ui);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -107,10 +113,10 @@ h1 {
 
 .ftab .pip {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 6px;
-  height: 6px;
+  top: 5px;
+  right: 5px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--hud-accent-1);
   box-shadow: 0 0 6px var(--hud-accent-1);
@@ -128,8 +134,8 @@ h1 {
 .filter {
   display: flex;
   align-items: center;
-  gap: 9px;
-  height: 38px;
+  gap: 8px;
+  height: 34px;
   padding: 0 12px;
   border-radius: 12px;
   background: var(--hud-well);
@@ -144,7 +150,7 @@ h1 {
 .filter input {
   flex: 1;
   min-width: 0;
-  height: 36px;
+  height: 32px;
   border: 0;
   background: transparent;
   color: var(--hud-text);
@@ -163,7 +169,7 @@ h1 {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 40px;
+  min-height: 36px;
   margin: 0 10px;
   padding: 0 8px;
   border-radius: 12px;
@@ -217,9 +223,14 @@ h1 {
   height: 100%;
 }
 
+/* Bottom padding = the density's gap in ROW_HEIGHTS (message-list.ts). */
 .row {
   box-sizing: border-box;
-  padding: 0 10px 6px;
+  padding: 0 10px 4px;
+}
+
+:host-context([data-density='compact']) .row {
+  padding-bottom: 3px;
 }
 
 .grp {
@@ -246,10 +257,12 @@ h1 {
   position: relative;
   height: 100%;
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  gap: 0 12px;
-  padding: 11px 12px;
-  border-radius: 15px;
+  grid-template-columns: var(--hud-avatar) minmax(0, 1fr);
+  gap: 0 10px;
+  padding: 9px 10px;
+  border-radius: 13px;
+  --av-size: var(--hud-avatar);
+  --av-font: 11.5px;
   background: rgba(150, 180, 255, 0.03);
   border: 1px solid rgba(150, 180, 255, 0.07);
   transition:
@@ -301,17 +314,18 @@ h1 {
 
 .av-wrap {
   position: relative;
-  width: 40px;
-  height: 40px;
-  margin-top: 2px;
+  width: var(--hud-avatar);
+  height: var(--hud-avatar);
+  margin-top: 1px;
 }
 
+/* Invisible checkbox over the avatar: never smaller than the 32 px click target. */
 .row-check {
   position: absolute;
   inset: 0;
   margin: 0;
-  width: 40px;
-  height: 40px;
+  width: var(--hud-hit);
+  height: var(--hud-hit);
   opacity: 0;
   cursor: pointer;
   z-index: 1;
@@ -343,17 +357,17 @@ h1 {
 .card-main::after {
   content: '';
   position: absolute;
-  inset: 0 0 0 64px;
-  border-radius: 15px;
+  inset: 0 0 0 52px;
+  border-radius: 13px;
 }
 
 .c-from {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   font-family: var(--hud-font-ui);
-  font-size: 13.5px;
+  font-size: 13px;
   color: var(--hud-text-2);
   white-space: nowrap;
 }
@@ -369,8 +383,8 @@ h1 {
 }
 
 .udot {
-  width: 7px;
-  height: 7px;
+  width: var(--hud-unread-dot);
+  height: var(--hud-unread-dot);
   flex: none;
   border-radius: 50%;
   background: var(--hud-accent-1);
@@ -380,9 +394,9 @@ h1 {
 .c-time {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-family: var(--hud-font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--hud-text-3);
   white-space: nowrap;
 }
@@ -400,7 +414,7 @@ h1 {
 }
 
 .c-subj {
-  font-size: 13.5px;
+  font-size: 13px;
   color: var(--hud-text);
 }
 
@@ -409,7 +423,7 @@ h1 {
 }
 
 .c-snip {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--hud-text-3);
 }
 
@@ -417,13 +431,20 @@ h1 {
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 5px;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+/* Smaller badges inside list cards. */
+.c-meta tab-badge {
+  font-size: 9.5px;
+  padding: 3px 6px;
+  letter-spacing: 0.06em;
 }
 
 .acct-pip {
-  width: 8px;
-  height: 8px;
+  width: var(--hud-account-dot);
+  height: var(--hud-account-dot);
   border-radius: 50%;
   margin-left: auto;
   background: var(--c);
@@ -434,18 +455,22 @@ h1 {
   color: var(--hud-warn);
 }
 
+/* Compact: 28 px avatar; the invisible checkbox keeps a 32 px hit target. */
 :host-context([data-density='compact']) .card {
-  padding-top: 7px;
-  padding-bottom: 7px;
-  grid-template-columns: 30px minmax(0, 1fr);
-  --av-size: 30px;
-  --av-font: 11.5px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  grid-template-columns: var(--hud-avatar-compact) minmax(0, 1fr);
+  --av-size: var(--hud-avatar-compact);
+  --av-font: 10.5px;
 }
 
-:host-context([data-density='compact']) .av-wrap,
+:host-context([data-density='compact']) .av-wrap {
+  width: var(--hud-avatar-compact);
+  height: var(--hud-avatar-compact);
+}
+
 :host-context([data-density='compact']) .row-check {
-  width: 30px;
-  height: 30px;
+  inset: -2px;
 }
 
 :host-context([data-density='compact']) .c-snip {
@@ -457,5 +482,5 @@ h1 {
 }
 
 :host-context([data-density='compact']) .card-main::after {
-  left: 54px;
+  left: 48px;
 }

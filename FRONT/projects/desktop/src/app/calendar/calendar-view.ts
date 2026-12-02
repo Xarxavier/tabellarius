@@ -1,19 +1,24 @@
-import { computed, inject, Injectable, signal } from '@angular/core';
+import { computed, effect, inject, Injectable, signal, untracked } from '@angular/core';
 
+import { I18n, MessageKey } from '../i18n';
 import { CLOCK } from '../mail/mail-store';
-import { CalendarStore, visibleOccurrences } from './calendar-store';
-import { DISPLAY_TIME_ZONE } from './in-memory-calendar-store';
+import { CalendarStore, DISPLAY_TIME_ZONE, visibleOccurrences } from './calendar-store';
+import { capitalize } from './format';
 import { Occurrence } from './models';
-import { addDaysToDate, localDateOf, parseLocal, startOfLocalDay, weekdayIndex, wallTimeOf, DATE_LOCALE } from './tz';
+import { addDaysToDate, localDateOf, parseLocal, startOfLocalDay, weekdayIndex, wallTimeOf } from './tz';
 
 export type CalendarViewKind = 'day' | 'workweek' | 'week' | 'month' | 'agenda';
 
-export const VIEW_LABELS: Record<CalendarViewKind, string> = {
-  day: 'Day',
-  workweek: 'Work week',
-  week: 'Week',
-  month: 'Month',
-  agenda: 'Agenda',
+/** The views, in the order the view switch shows them. */
+export const CALENDAR_VIEWS: readonly CalendarViewKind[] = ['day', 'workweek', 'week', 'month', 'agenda'];
+
+/** Message key of each view's name ("Day", "Work week"…): `i18n.t(CALENDAR_VIEW_LABELS[view])`. */
+export const CALENDAR_VIEW_LABELS: Readonly<Record<CalendarViewKind, MessageKey>> = {
+  day: 'cal.view.day',
+  workweek: 'cal.view.workweek',
+  week: 'cal.view.week',
+  month: 'cal.view.month',
+  agenda: 'cal.view.agenda',
 };
 
 /** Days shown by the agenda view. */
@@ -24,9 +29,10 @@ export type EditorRequest =
   | { readonly mode: 'create'; readonly start: string; readonly end: string; readonly allDay: boolean }
   | { readonly mode: 'edit'; readonly occurrence: Occurrence };
 
-const MONTH_FORMAT = new Intl.DateTimeFormat(DATE_LOCALE, { month: 'long', year: 'numeric', timeZone: 'UTC' });
-const DAY_FORMAT = new Intl.DateTimeFormat(DATE_LOCALE, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-const SHORT_FORMAT = new Intl.DateTimeFormat(DATE_LOCALE, { day: 'numeric', month: 'short', timeZone: 'UTC' });
+/** Date formats of the calendar headings (local dates, so always formatted in UTC). */
+export const MONTH_FORMAT: Intl.DateTimeFormatOptions = { month: 'long', year: 'numeric', timeZone: 'UTC' };
+const DAY_FORMAT: Intl.DateTimeFormatOptions = { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' };
+const SHORT_FORMAT: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short', timeZone: 'UTC' };
 
 /** Formats a local date ("YYYY-MM-DD") without any zone shift. */
 export function formatDate(date: string, format: Intl.DateTimeFormat): string {
@@ -39,6 +45,7 @@ export function formatDate(date: string, format: Intl.DateTimeFormat): string {
 export class CalendarView {
   private readonly store = inject(CalendarStore);
   private readonly now = inject(CLOCK);
+  private readonly i18n = inject(I18n);
 
   readonly displayTz = signal(inject(DISPLAY_TIME_ZONE));
   readonly view = signal<CalendarViewKind>('week');
@@ -84,15 +91,27 @@ export class CalendarView {
 
   readonly title = computed(() => {
     const { start, end } = this.range();
+    const format = (options: Intl.DateTimeFormatOptions) => this.i18n.dateFormat(options);
     switch (this.view()) {
       case 'day':
-        return formatDate(start, DAY_FORMAT);
+        return capitalize(formatDate(start, format(DAY_FORMAT)));
       case 'month':
-        return formatDate(this.anchor(), MONTH_FORMAT);
-      default:
-        return `${formatDate(start, SHORT_FORMAT)} – ${formatDate(addDaysToDate(end, -1), SHORT_FORMAT)} ${parseLocal(start).year}`;
+        return capitalize(formatDate(this.anchor(), format(MONTH_FORMAT)));
+      default: {
+        const short = format(SHORT_FORMAT);
+        return `${formatDate(start, short)} – ${formatDate(addDaysToDate(end, -1), short)} ${parseLocal(start).year}`;
+      }
     }
   });
+
+  constructor() {
+    // Stores that load events by window fetch the visible range when it is not loaded yet.
+    effect(() => {
+      const { start, end } = this.range();
+      const tz = this.displayTz();
+      untracked(() => this.store.ensureRange(startOfLocalDay(start, tz), startOfLocalDay(end, tz)));
+    });
+  }
 
   setView(view: CalendarViewKind): void {
     this.view.set(view);

@@ -31,9 +31,9 @@ import { ChangeDetectionStrategy, Component, computed, input, output } from '@an
     :host(.is-active)::before {
       content: '';
       position: absolute;
-      left: -16px;
-      top: 11px;
-      bottom: 11px;
+      left: -14px;
+      top: 8px;
+      bottom: 8px;
       width: 3px;
       border-radius: 0 3px 3px 0;
       background: var(--c);
@@ -41,8 +41,8 @@ import { ChangeDetectionStrategy, Component, computed, input, output } from '@an
     }
     .orb {
       position: relative;
-      width: 46px;
-      height: 46px;
+      width: var(--hud-orb);
+      height: var(--hud-orb);
       border-radius: 50%;
       cursor: pointer;
       display: inline-flex;
@@ -51,7 +51,7 @@ import { ChangeDetectionStrategy, Component, computed, input, output } from '@an
       color: #fff;
       font-family: var(--hud-font-ui);
       font-weight: 600;
-      font-size: 16px;
+      font-size: 13.5px;
       border: 1.5px solid color-mix(in srgb, var(--c) 70%, transparent);
       background: radial-gradient(
         circle at 34% 28%,
@@ -76,19 +76,19 @@ import { ChangeDetectionStrategy, Component, computed, input, output } from '@an
     }
     .n {
       position: absolute;
-      top: -5px;
-      right: -7px;
-      min-width: 19px;
-      height: 19px;
-      padding: 0 5px;
-      border-radius: 10px;
+      top: -4px;
+      right: -6px;
+      min-width: var(--hud-count-badge);
+      height: var(--hud-count-badge);
+      padding: 0 4px;
+      border-radius: 8px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       background: var(--hud-accent-1);
       color: var(--hud-on-accent);
       font-family: var(--hud-font-mono);
-      font-size: 10.5px;
+      font-size: 9.5px;
       font-weight: 600;
       box-shadow: 0 0 0 2px #0b1228;
     }
@@ -101,10 +101,13 @@ export class Orb {
   readonly tip = input<string>('');
   readonly count = input(0);
   readonly current = input(false);
+  /** Spoken unread count ("3 unread"); the host passes it in its UI language. */
+  readonly countLabel = input<string>('');
   readonly pressed = output<void>();
 
   protected readonly ariaLabel = computed(() => {
     const n = this.count();
-    return n > 0 ? `${this.label()}, ${n} unread` : this.label();
+    if (n <= 0) return this.label();
+    return `${this.label()}, ${this.countLabel() || `${n} unread`}`;
   });
 }

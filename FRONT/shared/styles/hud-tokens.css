@@ -1,5 +1,6 @@
 /*
- * "Glass HUD" design tokens (approved desktop design, design/mockups/app-prototype-b.html).
+ * "Glass HUD" design tokens (approved desktop design, design/mockups/app-prototype-b.html with the
+ * B2 refinements of app-prototype-b2.html: smaller icons, denser list, Windows caption buttons).
  *
  * Loaded only by the desktop app. The website keeps its own tokens (tokens.css): the names are
  * prefixed with --hud- so both sets can coexist. Components must use these properties instead
@@ -52,10 +53,39 @@
   --hud-shadow-pop: 0 40px 100px rgba(0, 0, 0, 0.7);
 
   /* Shape */
+  --hud-radius-window: 8px;
+  --hud-radius-window-maximized: 0;
   --hud-radius-xl: 24px;
   --hud-radius-l: 18px;
   --hud-radius-m: 12px;
   --hud-radius-pill: 999px;
+
+  /* Sizes (B2: smaller icons, denser list; click targets stay at least --hud-hit) */
+  --hud-icon: 18px;
+  --hud-icon-sm: 14px;
+  --hud-icon-lg: 24px;
+  --hud-hit: 32px;
+  --hud-icon-button: 34px;
+  --hud-avatar: 32px;
+  --hud-avatar-compact: 28px;
+  --hud-avatar-reading: 36px;
+  --hud-orb: 36px;
+  --hud-orb-sm: 28px;
+  --hud-dock-width: 64px;
+  --hud-dock-icon: 36px;
+  --hud-compose-orb: 42px;
+  --hud-assistant-orb: 52px;
+  --hud-unread-dot: 6px;
+  --hud-account-dot: 6px;
+  --hud-count-badge: 16px;
+
+  /* Windows caption buttons (standard geometry and close colours) */
+  --hud-caption-width: 46px;
+  --hud-caption-height: 32px;
+  --hud-caption-glyph: 10px;
+  --hud-caption-close: #c42b1c;
+  --hud-caption-close-pressed: #b3271a;
+  --hud-caption-pressed: rgba(150, 180, 255, 0.06);
 
   /* Typography (self-hosted via @fontsource, see angular.json) */
   --hud-font-ui: 'Sora', system-ui, sans-serif;

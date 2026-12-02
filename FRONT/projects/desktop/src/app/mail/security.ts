@@ -3,10 +3,32 @@
 
 import type { TextSegment } from '@tab/ui';
 
+import type { I18n, MessageKey } from '../i18n';
+
 export type Severity = 'warning' | 'critical';
 
 /** How the sender hid content from view. */
-export type HidingTechnique = 'zeroFontSize' | 'whiteOnWhite' | 'zeroWidthCharacters' | 'offscreen';
+export type HidingTechnique =
+  | 'zeroFontSize'
+  | 'whiteOnWhite'
+  | 'zeroWidthCharacters'
+  | 'offscreen'
+  | 'notDisplayed'
+  | 'transparent'
+  | 'clipped'
+  | 'htmlComment';
+
+/** Invisible or direction-changing Unicode found in the message. */
+export type UnicodeCategory = 'bidi' | 'zeroWidth' | 'unicodeTags' | 'controls' | 'variationSelectors' | 'blankLookalike';
+
+/** Parts of a message the detector could not check (shown, never hidden). */
+export type UncheckedReason =
+  | 'unparsedHtml'
+  | 'uncheckedCss'
+  | 'linksTruncated'
+  | 'manyAttachments'
+  | 'archiveNotScanned'
+  | 'tooLarge';
 
 export interface CharacterSubstitution {
   /** The look-alike character found, for example the Cyrillic "а". */
@@ -52,6 +74,30 @@ export type Finding =
       readonly actualType: string;
       /** What the name pretends to be ("PDF"). */
       readonly disguisedAs: string;
+    }
+  | {
+      readonly kind: 'invisibleUnicode';
+      readonly severity: Severity;
+      readonly category: UnicodeCategory;
+      readonly count: number;
+    }
+  | {
+      readonly kind: 'alternativeMismatch';
+      readonly severity: Severity;
+      /** Words only in the plain-text part (at most 25). */
+      readonly missingWords: readonly string[];
+    }
+  | {
+      readonly kind: 'senderMismatch';
+      readonly severity: Severity;
+      readonly reason: 'displayNameSpoof' | 'replyToMismatch';
+      readonly shown: string;
+      readonly actual: string;
+    }
+  | {
+      readonly kind: 'unchecked';
+      readonly severity: Severity;
+      readonly reason: UncheckedReason;
     };
 
 export type FindingKind = Finding['kind'];
@@ -77,21 +123,119 @@ export interface SecurityAssessment {
   readonly hiddenLayers: readonly HiddenLayer[];
 }
 
-export const FINDING_TITLES: Record<FindingKind, string> = {
-  lookalikeDomain: 'Look-alike domain',
-  linkMismatch: 'Link goes somewhere else',
-  hiddenText: 'Hidden text',
-  riskyAttachment: 'Risky attachment',
+/** Title of each finding kind. */
+export const FINDING_TITLES: Record<FindingKind, MessageKey> = {
+  lookalikeDomain: 'mail.finding.title.lookalikeDomain',
+  linkMismatch: 'mail.finding.title.linkMismatch',
+  hiddenText: 'mail.finding.title.hiddenText',
+  riskyAttachment: 'mail.finding.title.riskyAttachment',
+  invisibleUnicode: 'mail.finding.title.invisibleUnicode',
+  alternativeMismatch: 'mail.finding.title.alternativeMismatch',
+  senderMismatch: 'mail.finding.title.senderMismatch',
+  unchecked: 'mail.finding.title.unchecked',
 };
 
-export const TECHNIQUE_LABELS: Record<HidingTechnique, string> = {
-  zeroFontSize: 'font-size 0',
-  whiteOnWhite: 'white on white',
-  zeroWidthCharacters: 'zero-width characters',
-  offscreen: 'positioned off-screen',
+/** Short label of a hiding technique (HUD layer tags). */
+export const TECHNIQUE_LABELS: Record<HidingTechnique, MessageKey> = {
+  zeroFontSize: 'mail.technique.zeroFontSize',
+  whiteOnWhite: 'mail.technique.whiteOnWhite',
+  zeroWidthCharacters: 'mail.technique.zeroWidthCharacters',
+  offscreen: 'mail.technique.offscreen',
+  notDisplayed: 'mail.technique.notDisplayed',
+  transparent: 'mail.technique.transparent',
+  clipped: 'mail.technique.clipped',
+  htmlComment: 'mail.technique.htmlComment',
 };
 
-const SCRIPTS: readonly { name: string; from: number; to: number }[] = [
+/** "{words} set to a 0 px font": what a hiding technique did to the words. */
+export const HIDDEN_TEXT: Record<HidingTechnique, MessageKey> = {
+  zeroFontSize: 'mail.finding.hidden.zeroFontSize',
+  whiteOnWhite: 'mail.finding.hidden.whiteOnWhite',
+  zeroWidthCharacters: 'mail.finding.hidden.zeroWidthCharacters',
+  offscreen: 'mail.finding.hidden.offscreen',
+  notDisplayed: 'mail.finding.hidden.notDisplayed',
+  transparent: 'mail.finding.hidden.transparent',
+  clipped: 'mail.finding.hidden.clipped',
+  htmlComment: 'mail.finding.hidden.htmlComment',
+};
+
+/** Plural entries ("{n} text-direction controls") for each invisible Unicode category. */
+export const UNICODE_LABELS: Record<UnicodeCategory, MessageKey> = {
+  bidi: 'mail.unicode.bidi',
+  zeroWidth: 'mail.unicode.zeroWidth',
+  unicodeTags: 'mail.unicode.unicodeTags',
+  controls: 'mail.unicode.controls',
+  variationSelectors: 'mail.unicode.variationSelectors',
+  blankLookalike: 'mail.unicode.blankLookalike',
+};
+
+export const UNCHECKED_TEXT: Record<UncheckedReason, MessageKey> = {
+  unparsedHtml: 'mail.finding.unchecked.unparsedHtml',
+  uncheckedCss: 'mail.finding.unchecked.uncheckedCss',
+  linksTruncated: 'mail.finding.unchecked.linksTruncated',
+  manyAttachments: 'mail.finding.unchecked.manyAttachments',
+  archiveNotScanned: 'mail.finding.unchecked.archiveNotScanned',
+  tooLarge: 'mail.finding.unchecked.tooLarge',
+};
+
+/** Script names the detector reports (`CharacterSubstitution.script`), localized. */
+export const SCRIPT_NAMES: Readonly<Record<string, MessageKey>> = {
+  Cyrillic: 'mail.script.cyrillic',
+  Greek: 'mail.script.greek',
+};
+
+/**
+ * Real types the detector reports for risky attachments (`actualType`, English from Rust),
+ * mapped to localized descriptions with their article. Unknown types use `mail.fileType.other`.
+ */
+export const FILE_TYPES: Readonly<Record<string, MessageKey>> = {
+  'Windows program': 'mail.fileType.windowsProgram',
+  'Windows screen saver (a program)': 'mail.fileType.screenSaver',
+  'Windows installer': 'mail.fileType.installer',
+  'Control panel extension (a program)': 'mail.fileType.controlPanel',
+  Script: 'mail.fileType.script',
+  'PowerShell script': 'mail.fileType.powerShell',
+  'HTML application (a program)': 'mail.fileType.htmlApplication',
+  'Registry file': 'mail.fileType.registry',
+  Shortcut: 'mail.fileType.shortcut',
+  'Disk image': 'mail.fileType.diskImage',
+  'Java program': 'mail.fileType.java',
+  'Web page': 'mail.fileType.webPage',
+  'Image that can run scripts': 'mail.fileType.scriptableImage',
+  'Word document with macros': 'mail.fileType.wordMacros',
+  'Excel workbook with macros': 'mail.fileType.excelMacros',
+  'PowerPoint presentation with macros': 'mail.fileType.powerPointMacros',
+  'Excel add-in with macros': 'mail.fileType.excelAddIn',
+  'OneNote notebook': 'mail.fileType.oneNote',
+  'Compiled help file': 'mail.fileType.compiledHelp',
+  'File with a disguised name': 'mail.fileType.disguisedName',
+  'Windows program library': 'mail.fileType.programLibrary',
+  'Windows app installer': 'mail.fileType.appInstaller',
+  'Windows installer patch': 'mail.fileType.installerPatch',
+  'ClickOnce application (a program)': 'mail.fileType.clickOnce',
+  'Windows gadget (a program)': 'mail.fileType.gadget',
+  'Internet shortcut': 'mail.fileType.internetShortcut',
+  'Windows Explorer command file': 'mail.fileType.explorerCommand',
+  'Windows location file': 'mail.fileType.locationFile',
+  'Setup information file (can run programs)': 'mail.fileType.setupInformation',
+  'Script component': 'mail.fileType.scriptComponent',
+  'Excel add-in (a program)': 'mail.fileType.excelProgramAddIn',
+  'Word template with macros': 'mail.fileType.wordTemplateMacros',
+  'Excel template with macros': 'mail.fileType.excelTemplateMacros',
+  'PowerPoint template with macros': 'mail.fileType.powerPointTemplateMacros',
+  'PowerPoint slide show with macros': 'mail.fileType.powerPointShowMacros',
+  'PowerPoint slide with macros': 'mail.fileType.powerPointSlideMacros',
+  'PowerPoint add-in with macros': 'mail.fileType.powerPointAddIn',
+  'Access database (can run code)': 'mail.fileType.accessDatabase',
+  'Web archive': 'mail.fileType.webArchive',
+  'Excel web query': 'mail.fileType.excelWebQuery',
+  'Spreadsheet file that can run commands': 'mail.fileType.commandSpreadsheet',
+};
+
+/** Scripts commonly used to imitate Latin letters. */
+export type ConfusableScript = 'Cyrillic' | 'Greek';
+
+const SCRIPTS: readonly { name: ConfusableScript; from: number; to: number }[] = [
   { name: 'Cyrillic', from: 0x0400, to: 0x04ff },
   { name: 'Greek', from: 0x0370, to: 0x03ff },
 ];
@@ -100,11 +244,23 @@ export function codePointLabel(char: string): string {
   return 'U+' + (char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0');
 }
 
+/** Explanation of a marked character ("Cyrillic letter, U+0430"). */
+export type ConfusableLabel = (script: ConfusableScript, codePoint: string) => string;
+
+const ENGLISH_LABEL: ConfusableLabel = (script, codePoint) => `${script} letter, ${codePoint}`;
+
+/** The explanation in the active language ("Letra cirílica, U+0430"); read inside a `computed`. */
+export function confusableLabel(i18n: I18n): ConfusableLabel {
+  return (script, codePoint) =>
+    i18n.t('mail.confusable.mark', { script: i18n.t(SCRIPT_NAMES[script]!), code: codePoint });
+}
+
 /**
  * Splits text so characters from scripts commonly used to imitate Latin letters are marked
- * (rendered highlighted, with an explanation). Pure text in, text segments out.
+ * (rendered highlighted, with an explanation). Pure text in, text segments out. `label` words
+ * the explanation (localized by the caller); English by default.
  */
-export function markConfusables(text: string): TextSegment[] {
+export function markConfusables(text: string, label: ConfusableLabel = ENGLISH_LABEL): TextSegment[] {
   const segments: TextSegment[] = [];
   let plain = '';
   for (const char of text) {
@@ -113,7 +269,7 @@ export function markConfusables(text: string): TextSegment[] {
     if (script) {
       if (plain) segments.push({ text: plain });
       plain = '';
-      segments.push({ text: char, mark: `${script.name} letter, ${codePointLabel(char)}` });
+      segments.push({ text: char, mark: label(script.name, codePointLabel(char)) });
     } else {
       plain += char;
     }

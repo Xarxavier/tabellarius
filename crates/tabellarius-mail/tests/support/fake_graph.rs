@@ -1,0 +1,275 @@
+//! A mocked Microsoft identity platform + Graph (axum on loopback) for tests.
+
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use base64::Engine as _;
+use serde_json::{Value, json};
+use sha2::Digest;
+
+#[derive(Default)]
+pub struct GraphState {
+    pub base: String,
+    /// PKCE challenge the "browser" saw; the token endpoint checks the verifier against it.
+    pub challenge: Option<String>,
+    pub access_token: String,
+    pub refresh_count: usize,
+    pub scope: String,
+    pub delta_round: usize,
+    pub events: Vec<Value>,
+    pub requests: Vec<String>,
+}
+
+pub type Shared = Arc<Mutex<GraphState>>;
+
+pub const RAW_INBOX_1: &str = "From: Ana <ana@example.org>\r\nTo: you@example.com\r\nSubject: Graph hello\r\nMessage-ID: <g1@example.org>\r\nContent-Type: text/plain\r\n\r\nHello from Graph.\r\n";
+
+fn authorized(state: &Shared, headers: &HeaderMap) -> bool {
+    let expected = format!("Bearer {}", state.lock().unwrap().access_token);
+    headers.get("authorization").and_then(|v| v.to_str().ok()) == Some(expected.as_str())
+}
+
+async fn token(State(state): State<Shared>, body: String) -> Response {
+    let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+        .into_owned()
+        .collect();
+    let mut s = state.lock().unwrap();
+    assert!(
+        !form.contains_key("client_secret"),
+        "public client: no secret"
+    );
+    match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") => {
+            let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+            let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(sha2::Sha256::digest(verifier.as_bytes()));
+            if form.get("code").map(String::as_str) != Some("test-code")
+                || s.challenge.as_deref() != Some(challenge.as_str())
+            {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({ "error": "invalid_grant" })),
+                )
+                    .into_response();
+            }
+            s.access_token = "at-1".into();
+            axum::Json(json!({ "access_token": "at-1", "refresh_token": "rt-1", "expires_in": 3600, "scope": s.scope })).into_response()
+        }
+        Some("refresh_token") => {
+            s.refresh_count += 1;
+            s.access_token = format!("at-r{}", s.refresh_count);
+            axum::Json(json!({ "access_token": s.access_token, "refresh_token": format!("rt-r{}", s.refresh_count), "expires_in": 3600, "scope": s.scope })).into_response()
+        }
+        _ => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({ "error": "unsupported_grant_type" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn me(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    axum::Json(json!({ "displayName": "You", "mail": "you@example.com", "userPrincipalName": "you@example.com" })).into_response()
+}
+
+async fn folder(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match name.as_str() {
+        "inbox" | "sentitems" | "deleteditems" | "archive" | "drafts" => {
+            axum::Json(json!({ "id": format!("f-{name}") })).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn message(id: &str, subject: &str, read: bool) -> Value {
+    json!({
+        "id": id, "subject": subject,
+        "from": { "emailAddress": { "name": "Ana", "address": "ana@example.org" } },
+        "toRecipients": [{ "emailAddress": { "address": "you@example.com" } }],
+        "ccRecipients": [], "receivedDateTime": "2026-12-01T09:00:00Z", "isRead": read,
+        "flag": { "flagStatus": "notFlagged" }, "internetMessageId": format!("<{id}@example.org>"), "bodyPreview": "Hello from Graph."
+    })
+}
+
+async fn delta(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(folder): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    let base = s.base.clone();
+    s.requests.push(format!("delta {folder} {q:?}"));
+    if folder != "f-inbox" {
+        return axum::Json(json!({ "value": [], "@odata.deltaLink": format!("{base}/me/mailFolders/{folder}/messages/delta?$deltatoken=0") })).into_response();
+    }
+    if q.contains_key("$skiptoken") {
+        return axum::Json(json!({ "value": [message("m2", "Second", true)], "@odata.deltaLink": format!("{base}/me/mailFolders/f-inbox/messages/delta?$deltatoken=1") })).into_response();
+    }
+    if q.contains_key("$deltatoken") {
+        s.delta_round += 1;
+        let value = if s.delta_round == 1 {
+            json!([message("m3", "Third", false), { "id": "m2", "@removed": { "reason": "deleted" } }])
+        } else {
+            json!([])
+        };
+        return axum::Json(json!({ "value": value, "@odata.deltaLink": format!("{base}/me/mailFolders/f-inbox/messages/delta?$deltatoken=2") })).into_response();
+    }
+    assert!(
+        q.get("$filter")
+            .is_some_and(|f| f.starts_with("receivedDateTime ge ")),
+        "first round is time-bounded: {q:?}"
+    );
+    axum::Json(json!({ "value": [message("m1", "Graph hello", false)], "@odata.nextLink": format!("{base}/me/mailFolders/f-inbox/messages/delta?$skiptoken=1") })).into_response()
+}
+
+async fn mime(State(state): State<Shared>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let id = id.trim_end_matches("/$value").to_string();
+    let _ = id;
+    RAW_INBOX_1.into_response()
+}
+
+async fn calendars(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    axum::Json(json!({ "value": [{ "id": "cal1", "name": "Calendar", "hexColor": "#7aa2ff", "isDefaultCalendar": true, "canEdit": true }] })).into_response()
+}
+
+async fn calendar_view(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(_cal): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    assert!(q.contains_key("startDateTime") && q.contains_key("endDateTime"));
+    assert!(
+        headers
+            .get("prefer")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|p| p.contains("outlook.timezone=\"UTC\""))
+    );
+    let s = state.lock().unwrap();
+    axum::Json(json!({ "value": s.events })).into_response()
+}
+
+async fn create_event(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(_cal): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    let id = format!("ev{}", s.events.len() + 1);
+    let mut event = body.clone();
+    event["id"] = json!(id);
+    event["start"] = json!({ "dateTime": format!("{}.0000000", body["start"]["dateTime"].as_str().unwrap()), "timeZone": "UTC" });
+    event["end"] = json!({ "dateTime": format!("{}.0000000", body["end"]["dateTime"].as_str().unwrap()), "timeZone": "UTC" });
+    event["isOrganizer"] = json!(true);
+    s.events.push(event.clone());
+    (StatusCode::CREATED, axum::Json(event)).into_response()
+}
+
+async fn update_event(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    axum::Json(patch): axum::Json<Value>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    let Some(event) = s.events.iter_mut().find(|e| e["id"] == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    for (k, v) in patch.as_object().unwrap() {
+        event[k] = v.clone();
+    }
+    axum::Json(event.clone()).into_response()
+}
+
+async fn delete_event(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    state.lock().unwrap().events.retain(|e| e["id"] != id);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn patch_message(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // The registration has Mail.Read only.
+    StatusCode::FORBIDDEN.into_response()
+}
+
+pub struct FakeGraph {
+    pub origin: String,
+    pub state: Shared,
+}
+
+impl FakeGraph {
+    pub async fn start(scope: &str) -> FakeGraph {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let state: Shared = Arc::new(Mutex::new(GraphState {
+            base: format!("{origin}/v1.0"),
+            scope: scope.into(),
+            ..GraphState::default()
+        }));
+        let app = Router::new()
+            .route("/oauth2/v2.0/token", post(token))
+            .route("/v1.0/me", get(me))
+            .route("/v1.0/me/mailFolders/{name}", get(folder))
+            .route("/v1.0/me/mailFolders/{folder}/messages/delta", get(delta))
+            .route("/v1.0/me/messages/{id}/$value", get(mime))
+            .route("/v1.0/me/messages/{id}", patch(patch_message))
+            .route("/v1.0/me/calendars", get(calendars))
+            .route("/v1.0/me/calendars/{cal}/calendarView", get(calendar_view))
+            .route("/v1.0/me/calendars/{cal}/events", post(create_event))
+            .route(
+                "/v1.0/me/events/{id}",
+                patch(update_event).delete(delete_event),
+            )
+            .with_state(state.clone());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        FakeGraph { origin, state }
+    }
+}

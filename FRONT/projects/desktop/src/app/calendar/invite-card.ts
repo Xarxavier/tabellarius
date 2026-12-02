@@ -1,21 +1,48 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { Badge, Icon, ToastService } from '@tab/ui';
 
+import { I18n, MessageKey, TPipe } from '../i18n';
 import { Message, isFlaggedBySecurity } from '../mail/models';
 import { CalendarStore, findConflicts } from './calendar-store';
 import { CalendarView } from './calendar-view';
 import { formatRange } from './format';
-import { parseInvite } from './ics';
+import { InviteError, parseInvite } from './ics';
 import { Occurrence, PartStat } from './models';
 import { describeRule, expandEvent } from './recurrence';
 import { instantOf, parseLocal } from './tz';
 
 type Reply = Exclude<PartStat, 'NEEDS-ACTION'>;
 
-const REPLY_TEXT: Record<Reply, string> = {
-  ACCEPTED: 'Accepted',
-  TENTATIVE: 'Tentatively accepted',
-  DECLINED: 'Declined',
+/** Label of the user's answer to an invitation. */
+export const REPLY_LABELS: Readonly<Record<PartStat, MessageKey>> = {
+  ACCEPTED: 'cal.reply.accepted',
+  TENTATIVE: 'cal.reply.tentative',
+  DECLINED: 'cal.reply.declined',
+  'NEEDS-ACTION': 'cal.reply.none',
+};
+
+/** Translation of each reason an invitation could not be read. */
+const INVITE_ERRORS: Readonly<Record<InviteError, MessageKey>> = {
+  'not text': 'cal.ics.notText',
+  'too large': 'cal.ics.tooLarge',
+  'too many lines': 'cal.ics.tooManyLines',
+  'line too long': 'cal.ics.lineTooLong',
+  'malformed line': 'cal.ics.malformedLine',
+  'nesting too deep': 'cal.ics.nestingTooDeep',
+  'more than one event': 'cal.ics.moreThanOneEvent',
+  'unbalanced components': 'cal.ics.unbalanced',
+  'unterminated component': 'cal.ics.unterminated',
+  'not a meeting request': 'cal.ics.notRequest',
+  'no event': 'cal.ics.noEvent',
+  'missing or invalid UID': 'cal.ics.badUid',
+  'missing or unsupported DTSTART': 'cal.ics.badStart',
+  'invalid DTSTART': 'cal.ics.invalidStart',
+  'unsupported DTEND': 'cal.ics.unsupportedEnd',
+  'invalid DURATION': 'cal.ics.invalidDuration',
+  'end before start': 'cal.ics.endBeforeStart',
+  'invalid DTEND': 'cal.ics.invalidEnd',
+  'unsupported RRULE': 'cal.ics.unsupportedRule',
+  'too many attendees': 'cal.ics.tooManyAttendees',
 };
 
 /**
@@ -25,7 +52,7 @@ const REPLY_TEXT: Record<Reply, string> = {
 @Component({
   selector: 'tab-invite-card',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Badge, Icon],
+  imports: [Badge, Icon, TPipe],
   template: `
     @let result = parsed();
     @if (result.ok) {
@@ -34,62 +61,61 @@ const REPLY_TEXT: Record<Reply, string> = {
         <div class="inv-head">
           <span class="inv-ic" aria-hidden="true"><tab-icon name="calendar" /></span>
           <div class="grow">
-            <span class="kick mono">MEETING INVITATION{{ invite.rrule ? ' · SERIES' : '' }}</span>
+            <span class="kick mono">{{ 'cal.invite.kicker' | t }}{{ invite.rrule ? ' · ' + ('cal.invite.series' | t) : '' }}</span>
             <h3 id="inv-title">{{ invite.title }}</h3>
           </div>
           @if (response(); as current) {
-            <tab-badge [tone]="current === 'DECLINED' ? 'neutral' : 'ok'">{{ replyText(current).toUpperCase() }}</tab-badge>
+            <tab-badge [tone]="current === 'DECLINED' ? 'neutral' : 'ok'">{{ replyText(current) }}</tab-badge>
           }
         </div>
         <dl>
-          <dt>When</dt>
+          <dt>{{ 'cal.invite.when' | t }}</dt>
           <dd>
             {{ when() }}
             @if (invite.tzid && invite.tzid !== view.displayTz()) {
-              <span class="dim"> · organizer’s zone {{ invite.tzid }}</span>
+              <span class="dim"> · {{ 'cal.invite.organizerZone' | t: { tz: invite.tzid } }}</span>
             }
           </dd>
           @if (invite.rrule) {
-            <dt>Repeats</dt>
+            <dt>{{ 'cal.invite.repeats' | t }}</dt>
             <dd>{{ rule() }}</dd>
           }
           @if (invite.location) {
-            <dt>Where</dt>
+            <dt>{{ 'cal.invite.where' | t }}</dt>
             <dd>{{ invite.location }}</dd>
           }
           @if (invite.organizer; as organizer) {
-            <dt>Organizer</dt>
+            <dt>{{ 'cal.invite.organizer' | t }}</dt>
             <dd class="mono small">{{ organizer.name ? organizer.name + ' · ' : '' }}{{ organizer.email }}</dd>
           }
           @if (invite.attendees.length) {
-            <dt>Attendees</dt>
+            <dt>{{ 'cal.invite.attendees' | t }}</dt>
             <dd>{{ invite.attendees.length }}</dd>
           }
         </dl>
         @if (conflicts().length) {
-          <p class="conflict"><tab-icon name="warning" size="ico-sm" />Conflicts with {{ conflicts().join(', ') }}</p>
+          <p class="conflict"><tab-icon name="warning" size="ico-sm" />{{ 'cal.invite.conflicts' | t: { x: conflicts().join(', ') } }}</p>
         }
         @if (flagged()) {
           <p class="locked-note">
             <tab-icon name="spam" size="ico-sm" />
-            This invitation came in a message flagged by security. It was not added to your calendar and can’t be
-            answered from here. If you trust the sender, use “I trust this sender” above.
+            {{ 'cal.invite.locked' | t }}
           </p>
         } @else {
-          <div class="rsvp" role="group" aria-label="Reply to the invitation">
+          <div class="rsvp" role="group" [attr.aria-label]="'cal.invite.replyGroup' | t">
             <button class="btn btn-primary" type="button" (click)="reply('ACCEPTED')" [attr.aria-pressed]="response() === 'ACCEPTED'">
-              <tab-icon name="check" />Accept
+              <tab-icon name="check" />{{ 'cal.invite.accept' | t }}
             </button>
-            <button class="btn btn-ghost" type="button" (click)="reply('TENTATIVE')" [attr.aria-pressed]="response() === 'TENTATIVE'">Tentative</button>
+            <button class="btn btn-ghost" type="button" (click)="reply('TENTATIVE')" [attr.aria-pressed]="response() === 'TENTATIVE'">{{ 'cal.invite.tentative' | t }}</button>
             <button class="btn btn-quiet" type="button" (click)="reply('DECLINED')" [attr.aria-pressed]="response() === 'DECLINED'">
-              <tab-icon name="x" />Decline
+              <tab-icon name="x" />{{ 'cal.invite.decline' | t }}
             </button>
           </div>
         }
       </section>
     } @else {
       <p class="unreadable" role="status">
-        <tab-icon name="warning" size="ico-sm" />This message has a calendar invitation that could not be read safely ({{ result.error }}).
+        <tab-icon name="warning" size="ico-sm" />{{ 'cal.invite.unreadable' | t: { reason: errorReason(result.error) } }}
       </p>
     }
   `,
@@ -100,6 +126,7 @@ export class InviteCard {
   protected readonly view = inject(CalendarView);
   private readonly store = inject(CalendarStore);
   private readonly toasts = inject(ToastService);
+  private readonly i18n = inject(I18n);
 
   protected readonly parsed = computed(() => parseInvite(this.message().invite ?? ''));
   protected readonly flagged = computed(() => isFlaggedBySecurity(this.message()));
@@ -124,12 +151,12 @@ export class InviteCard {
 
   protected readonly when = computed(() => {
     const o = this.first();
-    return o ? formatRange(o, this.view.displayTz()) : '';
+    return o ? formatRange(o, this.view.displayTz(), this.i18n) : '';
   });
 
   protected readonly rule = computed(() => {
     const r = this.parsed();
-    return r.ok ? describeRule(r.invite.rrule) : '';
+    return r.ok ? describeRule(r.invite.rrule, this.i18n) : '';
   });
 
   protected readonly response = computed(() => {
@@ -143,8 +170,13 @@ export class InviteCard {
     return findConflicts(this.store.events(), o.start, o.end, this.view.displayTz(), o.uid).map((c) => c.event.title);
   });
 
+  /** Badge text of the current answer ("ACCEPTED"). */
   protected replyText(reply: PartStat): string {
-    return reply === 'NEEDS-ACTION' ? 'No answer' : REPLY_TEXT[reply];
+    return this.i18n.t(REPLY_LABELS[reply]).toLocaleUpperCase(this.i18n.locale());
+  }
+
+  protected errorReason(error: InviteError): string {
+    return this.i18n.t(INVITE_ERRORS[error]);
   }
 
   protected reply(reply: Reply): void {
@@ -152,8 +184,11 @@ export class InviteCard {
     if (!r.ok || this.flagged()) return;
     const undo = this.store.respond(r.invite, reply, this.message().accountId);
     const calendar = this.store.calendars().find((c) => c.id === this.store.events().find((e) => e.uid === r.invite.uid)?.calendarId);
+    const name = calendar?.name ?? this.i18n.t('cal.toast.yourCalendar');
     this.toasts.show(
-      reply === 'DECLINED' ? 'Declined — kept off your calendar' : `${REPLY_TEXT[reply]} — in ${calendar?.name ?? 'your calendar'}`,
+      reply === 'DECLINED'
+        ? this.i18n.t('cal.toast.declined')
+        : this.i18n.t(reply === 'ACCEPTED' ? 'cal.toast.accepted' : 'cal.toast.tentative', { calendar: name }),
       undo,
     );
   }

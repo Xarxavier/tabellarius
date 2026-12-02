@@ -1,11 +1,15 @@
 //! Tabellarius desktop app: a Tauri shell around the Angular desktop UI.
 //!
-//! Mail access (IMAP / Microsoft, read-only, encrypted credential vault) and the real sign-in
-//! come later; see "Desktop app" in docs/ARCHITECTURE.md.
+//! Mail and calendar run in the mail engine (`tabellarius-mail`, see `mail.rs`); see "Desktop
+//! app" and "Mail engine" in docs/ARCHITECTURE.md.
 
 pub mod auth;
+pub mod locale;
+pub mod mail;
 pub mod privacy;
 pub mod stats;
+pub mod wam;
+pub mod window_snap;
 
 use std::sync::Arc;
 
@@ -23,6 +27,63 @@ fn stats_set_enabled(enabled: bool, stats: State<'_, stats::Stats>) -> stats::St
     stats.set_enabled(enabled)
 }
 
+/// Opens the mail engine in the local data folder with the Windows Credential Manager and the
+/// Windows account broker (`wam.rs`); starts the inbox watchers. Failure is kept and reported by every mail command.
+fn open_mail_engine(
+    app: &tauri::AppHandle,
+    dir: std::path::PathBuf,
+) -> Result<Arc<tabellarius_mail::Engine>, tabellarius_mail::MailError> {
+    let secrets = tabellarius_mail::credentials::platform_store()?;
+    let oauth = tabellarius_mail::oauth::OAuthConfig::compiled();
+    let broker = wam::platform_broker(app, oauth.as_ref());
+    let engine = tabellarius_mail::Engine::new(
+        tabellarius_mail::EngineConfig {
+            data_dir: dir,
+            graph_base: tabellarius_mail::graph::GRAPH_BASE.to_string(),
+            oauth,
+            broker,
+            open_browser: Arc::new(|url: &str| {
+                // Only the identity provider's https authorization endpoint is ever opened.
+                if !is_sign_in_url(url) {
+                    return Err(tabellarius_mail::MailError::invalid(
+                        "Unexpected sign-in URL.",
+                    ));
+                }
+                privacy::open_in_browser(url).map_err(|e| {
+                    tabellarius_mail::MailError::new(
+                        tabellarius_mail::codes::SIGN_IN_FAILED,
+                        format!("Could not open the browser: {e}"),
+                    )
+                })
+            }),
+        },
+        secrets,
+        Arc::new(mail::TauriEvents(app.clone())),
+    )?;
+    tauri::async_runtime::spawn({
+        let engine = engine.clone();
+        async move { engine.start_watchers() }
+    });
+    Ok(engine)
+}
+
+/// True only for `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/authorize?…` (parsed,
+/// scheme/host/port/path compared exactly; no credentials).
+fn is_sign_in_url(candidate: &str) -> bool {
+    let (Ok(url), Ok(authority)) = (
+        url::Url::parse(candidate),
+        url::Url::parse(tabellarius_mail::oauth::MICROSOFT_AUTHORITY),
+    ) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host() == authority.host()
+        && url.port_or_known_default() == Some(443)
+        && url.path() == format!("{}/oauth2/v2.0/authorize", authority.path())
+}
+
 /// Starts the desktop app.
 pub fn run() {
     let app = tauri::Builder::default()
@@ -36,23 +97,76 @@ pub fn run() {
                 .map(|t| Arc::new(t) as Arc<dyn stats::Transport>);
             let runtime =
                 tauri::async_runtime::block_on(async { tokio::runtime::Handle::current() });
-            let usage = stats::Stats::new(dir, transport, runtime);
+            let usage = stats::Stats::new(dir.clone(), transport, runtime);
             usage.start_if_enabled();
             app.manage(usage);
+            app.manage(mail::MailState(open_mail_engine(app.handle(), dir)));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             auth::sign_in,
+            locale::app_locale,
             privacy::privacy_policy_url,
             privacy::open_privacy_policy,
             stats_info,
-            stats_set_enabled
+            stats_set_enabled,
+            mail::mail_capabilities,
+            mail::mail_accounts,
+            mail::mail_add_imap_account,
+            mail::mail_add_microsoft_account,
+            mail::mail_windows_accounts,
+            mail::mail_cancel_sign_in,
+            mail::mail_remove_account,
+            mail::mail_sync,
+            mail::mail_messages,
+            mail::mail_message_body,
+            mail::mail_mark_read,
+            mail::mail_set_flag,
+            mail::mail_move,
+            mail::mail_delete_permanently,
+            mail::mail_set_trusted,
+            mail::mail_save_draft,
+            mail::mail_discard_draft,
+            mail::mail_send,
+            mail::mail_save_attachment,
+            mail::calendar_load,
+            mail::calendar_create,
+            mail::calendar_update,
+            mail::calendar_delete,
+            mail::calendar_move,
+            mail::calendar_respond,
+            window_snap::window_caption_layout
         ])
         .build(tauri::generate_context!())
         .expect("error while building the Tabellarius desktop app");
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             handle.state::<stats::Stats>().shutdown();
+            if let Ok(engine) = &handle.state::<mail::MailState>().0 {
+                engine.shutdown();
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_sign_in_url;
+
+    #[test]
+    fn only_the_microsoft_authorize_endpoint_is_opened() {
+        assert!(is_sign_in_url(
+            "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x"
+        ));
+        for bad in [
+            "https://login.microsoftonline.com.example.com/common/oauth2/v2.0/authorize",
+            "https://login.microsoftonline.com@example.com/common/oauth2/v2.0/authorize",
+            "http://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            "https://login.microsoftonline.com:8443/common/oauth2/v2.0/authorize",
+            "https://login.microsoftonline.com/common/oauth2/v2.0/logout",
+            "file:///c:/x",
+        ] {
+            assert!(!is_sign_in_url(bad), "{bad}");
+        }
+    }
 }

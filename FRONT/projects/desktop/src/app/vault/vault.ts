@@ -3,24 +3,25 @@ import { Injectable, Signal, signal } from '@angular/core';
 export type VaultState = 'locked' | 'unlocked';
 
 /**
- * Encrypted credential vault port. The real implementation lives on the Rust side (passphrase
- * derived key, OS-protected storage) and is reached through Tauri commands.
+ * App lock port: while locked the shell hides Tabellarius behind the lock screen. It protects no
+ * data by itself; account passwords and sign-in tokens live in the Windows Credential Manager of
+ * the signed-in Windows user, handled on the Rust side.
  */
 export abstract class Vault {
   abstract readonly state: Signal<VaultState>;
-  /** Resolves `false` when the passphrase is wrong. */
-  abstract unlock(passphrase: string): Promise<boolean>;
+  /** Resolves `false` when the password is wrong. */
+  abstract unlock(password: string): Promise<boolean>;
   abstract lock(): void;
 }
 
-/** Demo vault: starts unlocked, accepts any non-empty passphrase. */
+/** In-memory app lock: starts unlocked, accepts any non-empty password. */
 @Injectable()
 export class InMemoryVault extends Vault {
   private readonly current = signal<VaultState>('unlocked');
   readonly state = this.current.asReadonly();
 
-  async unlock(passphrase: string): Promise<boolean> {
-    if (!passphrase) return false;
+  async unlock(password: string): Promise<boolean> {
+    if (!password) return false;
     this.current.set('unlocked');
     return true;
   }

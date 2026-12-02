@@ -1,6 +1,7 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { ToastService } from '@tab/ui';
 
+import { I18n } from '../i18n';
 import { Vault } from '../vault/vault';
 import { AccountSyncProgress, CLOCK, MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
@@ -14,6 +15,7 @@ export class SyncService {
   private readonly view = inject(MailboxView);
   private readonly toasts = inject(ToastService);
   private readonly now = inject(CLOCK);
+  private readonly i18n = inject(I18n);
   private firstSyncDone = false;
 
   readonly syncing = signal(false);
@@ -27,7 +29,11 @@ export class SyncService {
   async start(): Promise<void> {
     if (this.syncing()) return;
     if (this.vault.state() === 'locked') {
-      this.toasts.show('Unlock the vault to sync');
+      this.toasts.show(this.i18n.t('mail.toast.unlockToSync'));
+      return;
+    }
+    if (!this.store.accounts().length) {
+      this.toasts.show(this.i18n.t('mail.toast.addAccountToSync'));
       return;
     }
     this.syncing.set(true);
@@ -40,8 +46,10 @@ export class SyncService {
         this.openMostUrgent();
       }
       this.toasts.show(
-        added ? `${added} ${added === 1 ? 'new message' : 'new messages'}` : 'You’re up to date',
+        added ? this.i18n.t('mail.toast.newMessages', { n: added }) : this.i18n.t('mail.toast.upToDate'),
       );
+    } catch (error) {
+      this.toasts.show(this.i18n.t('mail.toast.syncFailed', { error: this.i18n.error(error) }));
     } finally {
       this.syncing.set(false);
     }

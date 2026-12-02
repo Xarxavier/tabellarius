@@ -1,16 +1,16 @@
-<p class="sr-only" id="tg-keys">Enter opens the event. Alt plus arrow keys move it by 15 minutes or one day; Alt plus Shift plus Up or Down changes its length; Delete removes it.</p>
+<p class="sr-only" id="tg-keys">{{ 'cal.keysHelp' | t }}</p>
 
 <div class="tg-head" [style.grid-template-columns]="columns()">
   <span class="gutter"></span>
   @for (day of view.days(); track day) {
-    <button class="day-h" type="button" [class.today]="day === view.today()" [attr.aria-label]="'Open day ' + day" (click)="openDay(day)">
+    <button class="day-h" type="button" [class.today]="day === view.today()" [attr.aria-label]="openDayLabel(day)" (click)="openDay(day)">
       <span class="wd">{{ weekday(day) }}</span><span class="dn">{{ dayNumber(day) }}</span>
     </button>
   }
 </div>
 
 <div class="allday" [style.grid-template-columns]="columns()">
-  <span class="gutter mono">ALL DAY</span>
+  <span class="gutter mono">{{ 'cal.allDayCaps' | t }}</span>
   @for (day of view.days(); track day) {
     <div class="allday-cell" (dblclick)="view.createAt(day, 0, true)">
       @for (o of allDay().get(day); track o.key) {

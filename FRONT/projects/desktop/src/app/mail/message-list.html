@@ -2,8 +2,18 @@
   <div class="lhead-top">
     <h1>{{ title() }}</h1>
     <span class="scope">{{ scopeLabel() }}</span>
+    <button
+      class="icon-btn dens-btn"
+      type="button"
+      [attr.aria-pressed]="appearance.density() === 'compact'"
+      [attr.aria-label]="'mail.list.compactList' | t"
+      [title]="'mail.list.compactList' | t"
+      (click)="appearance.toggleDensity()"
+    >
+      <tab-icon name="rows" size="ico-sm" />
+    </button>
   </div>
-  <nav class="ftabs" aria-label="Folders">
+  <nav class="ftabs" [attr.aria-label]="'mail.list.folders' | t">
     @for (folder of folders; track folder.id) {
       @let n = view.badge(view.scope(), folder.id);
       @let active = view.folder() === folder.id;
@@ -11,12 +21,12 @@
         class="ftab"
         type="button"
         [attr.aria-current]="active ? 'page' : null"
-        [attr.title]="active ? null : folder.label"
-        [attr.aria-label]="folder.label + (n ? ', ' + n + (folder.id === 'drafts' ? ' drafts' : ' unread') : '')"
+        [attr.title]="active ? null : (folderKeys[folder.id] | t)"
+        [attr.aria-label]="folderAria(folder.id, n)"
         (click)="openFolder(folder.id)"
       >
         <tab-icon [name]="folder.id" size="ico-sm" />
-        <span class="lbl">{{ folder.label }}</span>
+        <span class="lbl">{{ folderKeys[folder.id] | t }}</span>
         @if (n) {
           <span class="cnt">{{ n }}</span>
           <span class="pip" [class.warn]="folder.id === 'spam'"></span>
@@ -26,8 +36,8 @@
   </nav>
   <label class="filter">
     <tab-icon name="filter" size="ico-sm" />
-    <span class="sr-only">Filter this folder</span>
-    <input type="search" placeholder="Filter this folder" autocomplete="off" [value]="view.query()" (input)="onFilter($event)" />
+    <span class="sr-only">{{ 'mail.list.filter' | t }}</span>
+    <input type="search" [placeholder]="'mail.list.filter' | t" autocomplete="off" [value]="view.query()" (input)="onFilter($event)" />
   </label>
 </div>
 
@@ -36,42 +46,48 @@
   <input
     class="chk"
     type="checkbox"
-    aria-label="Select all"
+    [attr.aria-label]="'mail.list.selectAll' | t"
     [checked]="allChecked()"
     [indeterminate]="checkedCount > 0 && !allChecked()"
     [disabled]="!view.visibleIds().length"
     (change)="view.setAllChecked(!allChecked())"
   />
   @if (checkedCount) {
-    <strong>{{ checkedCount }} selected</strong>
-    <div class="bulk-actions" role="toolbar" aria-label="Bulk actions">
-      <button class="icon-btn" type="button" aria-label="Mark as read" title="Mark as read" (click)="bulk('read')">
+    <strong>{{ 'mail.list.selected' | t: { n: checkedCount } }}</strong>
+    <div class="bulk-actions" role="toolbar" [attr.aria-label]="'mail.list.bulkActions' | t">
+      <button class="icon-btn" type="button" [attr.aria-label]="'mail.action.markRead' | t" [title]="'mail.action.markRead' | t" (click)="bulk('read')">
         <tab-icon name="check" />
       </button>
-      <button class="icon-btn" type="button" aria-label="Archive" title="Archive" (click)="bulk('archive')">
+      <button class="icon-btn" type="button" [attr.aria-label]="'mail.action.archive' | t" [title]="'mail.action.archive' | t" (click)="bulk('archive')">
         <tab-icon name="archive" />
       </button>
-      <button class="icon-btn" type="button" aria-label="Delete" title="Delete" (click)="bulk('delete')">
+      <button class="icon-btn" type="button" [attr.aria-label]="'mail.action.delete' | t" [title]="'mail.action.delete' | t" (click)="bulk('delete')">
         <tab-icon name="trash" />
       </button>
-      <button class="icon-btn" type="button" aria-label="Clear selection" title="Clear selection" (click)="bulk('clear')">
+      <button
+        class="icon-btn"
+        type="button"
+        [attr.aria-label]="'mail.list.clearSelection' | t"
+        [title]="'mail.list.clearSelection' | t"
+        (click)="bulk('clear')"
+      >
         <tab-icon name="x" />
       </button>
     </div>
   } @else {
     <span>
-      {{ view.visible().length }} messages
+      {{ 'mail.list.count' | t: { n: view.visible().length } }}
       @if (view.unreadVisible(); as unread) {
-        · <span class="accent">{{ unread }} unread</span>
+        · <span class="accent">{{ 'mail.list.unread' | t: { n: unread } }}</span>
       }
     </span>
-    <span class="mono hint">↑↓ move · X select</span>
+    <span class="mono hint">{{ 'mail.list.keysHint' | t }}</span>
   }
 </div>
 
 <div class="lbody">
   @if (view.rows().length) {
-    <cdk-virtual-scroll-viewport class="cards" role="list" aria-label="Message list">
+    <cdk-virtual-scroll-viewport class="cards" role="list" [attr.aria-label]="'mail.list.messageList' | t">
       <div
         *cdkVirtualFor="let row of view.rows(); trackBy: trackRow; let i = index"
         class="row"
@@ -80,7 +96,7 @@
         [attr.role]="row.kind === 'group' ? 'presentation' : 'listitem'"
       >
         @if (row.kind === 'group') {
-          <div class="grp">{{ row.label }}</div>
+          <div class="grp">{{ groupKey(row.label) | t }}</div>
         } @else {
           @let m = row.message;
           @let checked = view.isChecked(m.id);
@@ -100,7 +116,7 @@
                 type="checkbox"
                 tabindex="-1"
                 [checked]="checked"
-                [attr.aria-label]="'Select: ' + m.subject"
+                [attr.aria-label]="'mail.list.select' | t: { subject: m.subject }"
                 (change)="view.toggleChecked(m.id)"
                 (keydown)="onCardKeydown($event, m.id)"
               />
@@ -137,14 +153,18 @@
                 <span class="c-meta">
                   @if (sec) {
                     <tab-badge tone="warn">
-                      {{ m.security!.verdict === 'suspicious' ? 'SUSPICIOUS · ' + m.security!.findings.length : 'CAUTION' }}
+                      @if (m.security!.verdict === 'suspicious') {
+                        {{ 'mail.badge.suspicious' | t }} · {{ m.security!.findings.length }}
+                      } @else {
+                        {{ 'mail.badge.caution' | t }}
+                      }
                     </tab-badge>
                   }
                   @if (m.verified && !sec) {
-                    <tab-badge tone="ok">VERIFIED</tab-badge>
+                    <tab-badge tone="ok">{{ 'mail.badge.verified' | t }}</tab-badge>
                   }
                   @if (m.folder === 'drafts') {
-                    <tab-badge>DRAFT</tab-badge>
+                    <tab-badge>{{ 'mail.badge.draft' | t }}</tab-badge>
                   }
                   @if (view.scope() === 'all') {
                     <span class="acct-pip" [style.--c]="accountColor(m)" [attr.title]="accountLabel(m)" aria-hidden="true"></span>

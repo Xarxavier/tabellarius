@@ -63,8 +63,13 @@
   border-radius: var(--hud-radius-pill);
 }
 
+.tools .icon-btn {
+  width: var(--hud-hit);
+  height: var(--hud-hit);
+}
+
 .tools .btn {
-  min-height: 34px;
+  min-height: var(--hud-hit);
 }
 
 .tools .sep {
@@ -99,8 +104,8 @@
   display: flex;
   align-items: center;
   gap: 14px;
-  --av-size: 48px;
-  --av-font: 16px;
+  --av-size: var(--hud-avatar-reading);
+  --av-font: 13px;
 }
 
 .who {

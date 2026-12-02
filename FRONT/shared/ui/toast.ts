@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, inject, Injectable, signal } from '@angular/core';
 
 import { Icon } from './icon';
+import { UI_TEXT } from './ui-text';
 
 export interface Toast {
   readonly id: number;
@@ -57,9 +58,9 @@ export class ToastService {
       <div class="toast">
         <span>{{ toast.message }}</span>
         @if (toast.undo) {
-          <button class="btn btn-quiet undo" type="button" (click)="service.undo(toast.id)">Undo</button>
+          <button class="btn btn-quiet undo" type="button" (click)="service.undo(toast.id)">{{ text().undo }}</button>
         }
-        <button class="icon-btn" type="button" aria-label="Dismiss" (click)="service.dismiss(toast.id)">
+        <button class="icon-btn" type="button" [attr.aria-label]="text().dismiss" (click)="service.dismiss(toast.id)">
           <tab-icon name="x" size="ico-sm" />
         </button>
       </div>
@@ -120,6 +121,7 @@ export class ToastService {
 })
 export class ToastHost {
   protected readonly service = inject(ToastService);
+  protected readonly text = inject(UI_TEXT);
 
   constructor() {
     inject(DestroyRef).onDestroy(() => this.service.clear());

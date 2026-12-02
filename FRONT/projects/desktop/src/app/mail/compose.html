@@ -1,15 +1,15 @@
 <div class="c-head">
-  <h2 id="c-title">{{ request().title }}</h2>
-  <button class="icon-btn" type="button" aria-label="Close and save draft" (click)="close()"><tab-icon name="x" /></button>
+  <h2 id="c-title">{{ title() }}</h2>
+  <button class="icon-btn" type="button" [attr.aria-label]="'mail.compose.close' | t" (click)="close()"><tab-icon name="x" /></button>
 </div>
 @if (request().flagged) {
   <div class="c-warn">
     <tab-icon name="warning" size="ico-sm" />
-    <span>You're replying to a sender flagged as suspicious.</span>
+    <span>{{ 'mail.compose.flaggedWarning' | t }}</span>
   </div>
 }
 <div class="cf">
-  <label for="c-from">From</label>
+  <label for="c-from">{{ 'mail.compose.from' | t }}</label>
   <select id="c-from" [value]="accountId()" (change)="accountId.set(value($event))">
     @for (account of store.accounts(); track account.id) {
       <option [value]="account.id" [selected]="account.id === accountId()">{{ account.label }} &lt;{{ account.email }}&gt;</option>
@@ -17,7 +17,7 @@
   </select>
 </div>
 <div class="cf">
-  <label for="c-to">To</label>
+  <label for="c-to">{{ 'mail.compose.to' | t }}</label>
   <input
     #toInput
     id="c-to"
@@ -30,25 +30,31 @@
   />
 </div>
 <div class="cf">
-  <label for="c-cc">Cc</label>
+  <label for="c-cc">{{ 'mail.compose.cc' | t }}</label>
   <input id="c-cc" type="text" autocomplete="off" [value]="cc()" (input)="cc.set(value($event))" />
 </div>
 <div class="cf">
-  <label for="c-subj">Subject</label>
+  <label for="c-subj">{{ 'mail.compose.subject' | t }}</label>
   <input id="c-subj" type="text" autocomplete="off" [value]="subject()" (input)="subject.set(value($event))" />
 </div>
-<label class="sr-only" for="c-body">Message</label>
+<label class="sr-only" for="c-body">{{ 'mail.compose.message' | t }}</label>
 <textarea
   #bodyInput
   class="c-body"
   id="c-body"
-  placeholder="Write your message…"
+  [placeholder]="'mail.compose.placeholder' | t"
   [value]="text()"
   (input)="text.set(value($event))"
 ></textarea>
 <div class="c-foot">
-  <button class="btn btn-primary" type="button" (click)="send()"><tab-icon name="sent" />Send</button>
-  <span class="dim shortcut"><kbd>Ctrl</kbd>&ngsp;<kbd>Enter</kbd></span>
-  <span class="c-err" id="c-err" [hidden]="!error()">Add at least one recipient.</span>
-  <button class="btn btn-quiet discard" type="button" (click)="discard()"><tab-icon name="trash" />Discard</button>
+  <button class="btn btn-primary" type="button" [disabled]="!!sendBlocked()" [attr.aria-describedby]="sendBlocked() ? 'c-nosend' : null" (click)="send()">
+    <tab-icon name="sent" />{{ 'mail.compose.send' | t }}
+  </button>
+  @if (sendBlocked(); as reason) {
+    <span class="dim shortcut" id="c-nosend">{{ reason }}</span>
+  } @else {
+    <span class="dim shortcut"><kbd>Ctrl</kbd>&ngsp;<kbd>Enter</kbd></span>
+  }
+  <span class="c-err" id="c-err" [hidden]="!error()">{{ 'mail.compose.noRecipient' | t }}</span>
+  <button class="btn btn-quiet discard" type="button" (click)="discard()"><tab-icon name="trash" />{{ 'mail.compose.discard' | t }}</button>
 </div>

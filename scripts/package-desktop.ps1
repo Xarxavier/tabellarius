@@ -38,7 +38,7 @@ $version = [string]((Get-Content (Join-Path $desktop 'src-tauri\tauri.conf.json'
 if ($version -notmatch '^[0-9A-Za-z.+-]+$') { Fail "unexpected version '$version' in tauri.conf.json" }
 
 # Unset Azure Pipelines variables arrive as the literal "$(NAME)": never compile those in.
-foreach ($name in 'TABELLARIUS_STATS_URL', 'TABELLARIUS_PRIVACY_URL', 'TABELLARIUS_GRAPH_CLIENT_ID') {
+foreach ($name in 'TABELLARIUS_STATS_URL', 'TABELLARIUS_PRIVACY_URL', 'TABELLARIUS_GRAPH_CLIENT_ID', 'TABELLARIUS_GRAPH_SCOPES') {
     $value = [Environment]::GetEnvironmentVariable($name)
     if ($null -ne $value -and $value.Trim() -match '^\$\(.*\)$') {
         [Environment]::SetEnvironmentVariable($name, $null)

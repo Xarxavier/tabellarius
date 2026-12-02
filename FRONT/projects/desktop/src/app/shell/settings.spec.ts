@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 
 import { DesktopBridge } from '../desktop-bridge';
+import { I18n, LANGUAGE_STORAGE_KEY, OS_LOCALE } from '../i18n';
 import { testProviders } from '../testing';
 import { Settings } from './settings';
 
@@ -48,5 +49,45 @@ describe('Settings › Privacy & statistics', () => {
     const { section } = await render(null);
     expect([...section.querySelectorAll('button')].some((b) => b.textContent?.includes('Privacy policy'))).toBe(false);
     expect(section.textContent).toContain('/privacy on the Tabellarius website');
+  });
+});
+
+describe('Settings › Language', () => {
+  beforeEach(() => localStorage.removeItem(LANGUAGE_STORAGE_KEY));
+  afterEach(() => {
+    localStorage.removeItem(LANGUAGE_STORAGE_KEY);
+    document.documentElement.lang = 'en';
+  });
+
+  it('follows the system by default and switches the whole page to Spanish at runtime', async () => {
+    TestBed.configureTestingModule({
+      imports: [Settings],
+      providers: [
+        ...testProviders(),
+        { provide: OS_LOCALE, useValue: async () => 'en-US' },
+        { provide: DesktopBridge, useValue: { available: false, statsInfo: async () => null, privacyPolicyUrl: async () => null } },
+      ],
+    });
+    const fixture = TestBed.createComponent(Settings);
+    fixture.detectChanges();
+    await settle();
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    const section = () => root.querySelector('[aria-labelledby="s-lang"]')!;
+    const radio = (value: string) => section().querySelector<HTMLInputElement>(`input[value="${value}"]`)!;
+
+    expect(radio('system').checked).toBe(true);
+    expect(section().textContent).toContain('Currently English, from your system language.');
+    // Each option is named in its own language, with a date sample in its locale.
+    expect(section().querySelector('[lang=es]')?.textContent).toContain('Fechas como jue, 5 mar');
+
+    radio('es').click();
+    await fixture.whenStable();
+    expect(root.querySelector('h1')?.textContent).toBe('Configuración');
+    expect(section().querySelector('h2')?.textContent).toBe('Idioma');
+    expect(root.getAttribute('aria-label')).toBe('Configuración');
+    expect(document.documentElement.lang).toBe('es');
+    expect(TestBed.inject(I18n).preference()).toBe('es');
+    expect(JSON.parse(localStorage.getItem(LANGUAGE_STORAGE_KEY)!).preference).toBe('es');
   });
 });

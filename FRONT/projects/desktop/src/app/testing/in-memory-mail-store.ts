@@ -10,9 +10,9 @@ import {
   SyncResult,
   SyncStage,
   Undo,
-} from './mail-store';
+} from '../mail/mail-store';
 import { createMessage, MOCK_ACCOUNTS, mockMailbox } from './mock-data';
-import { Account, bodyFromText, FolderId, Message } from './models';
+import { Account, bodyFromText, FolderId, Message } from '../mail/models';
 
 /** Extra archived messages generated for the demo (exercises the virtualized list). */
 export const MOCK_ARCHIVE_SIZE = new InjectionToken<number>('MOCK_ARCHIVE_SIZE', {

@@ -1,15 +1,15 @@
 # Tabellarius
 
-Free, open-source desktop mail client for Windows that reads your mailboxes **safely**: read-only access to IMAP and Microsoft accounts, phishing and hidden-content detection, an encrypted credential vault, and sanitized mail for Maiordomus, the open-source personal assistant.
+Free, open-source desktop mail client for Windows that handles your mailboxes **safely**: IMAP/SMTP and Microsoft accounts, phishing and hidden-content detection, account passwords and sign-in tokens kept in the Windows Credential Manager (never in Tabellarius files), an optional app lock, and sanitized mail for Maiordomus, the open-source personal assistant.
 
-> Status: early development. This repository currently holds the foundation: the website (landing page, download page, sign-in) and the desktop app scaffold.
+> Status: early development. The website (landing page, download page, sign-in) and the desktop mail client (IMAP/SMTP and Microsoft accounts, local cache, security pipeline) work; see docs/ARCHITECTURE.md for what is still planned.
 
 The name: in a Roman household the *tabellarius* was the slave who carried the letters — a sibling of the *maiordomus* who ran the house.
 
 ## How it is built
 
 - **Website** (`apps/web`) — a Rust (axum + tokio) host serving the Angular site (`FRONT/projects/web`) from the same origin, sign-in through the platform's OpenID Connect provider (no passwords stored here), `/api/**` and health endpoints. PostgreSQL in production, in-memory for local development.
-- **Desktop app** (`apps/desktop`) — a Tauri 2 app with an Angular UI (`FRONT/projects/desktop`), distributed as a Windows installer. Scaffold only for now.
+- **Desktop app** (`apps/desktop`) — a Tauri 2 app with an Angular UI (`FRONT/projects/desktop`), distributed as a Windows installer. It connects to your own IMAP/SMTP and Microsoft (Outlook.com, Hotmail, Microsoft 365) accounts through the mail engine (`crates/tabellarius-mail`); every message goes through the security pipeline (`crates/tabellarius-mail-security`) before it is shown, as text only.
 - **Shared core** (`crates/`) — hexagonal: `tabellarius-application` holds entities, ports and use cases; adapters live in `tabellarius-infrastructure-*` crates; the apps are composition roots.
 
 Contracts: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Self-hosting: [infra/README.md](infra/README.md).
@@ -54,6 +54,23 @@ cd apps/desktop && npm ci
 npm run dev        # Angular dev server (port 4221) + Tauri window
 npm run build      # Windows NSIS installer in target/release/bundle/nsis (unsigned)
 ```
+
+The first run shows *Add your mail accounts*:
+
+- **Gmail and other IMAP/SMTP providers**: email, password and servers (prefilled for common providers). Gmail, Yahoo, iCloud, Fastmail and AOL need an **app password** (for Gmail: Google Account › Security › 2-Step Verification › App passwords). Encrypted connections only (TLS or STARTTLS); plain connections are accepted only to `localhost` test servers.
+- **Microsoft** (shown only in builds with `TABELLARIUS_GRAPH_CLIENT_ID`): use a Microsoft account already connected to Windows (work or school accounts are listed; a personal account is chosen in the Windows dialog), like Outlook, with no password to type and no token stored by Tabellarius; or *Use another account* to sign in in your browser (OAuth 2.0 + PKCE, loopback redirect `http://localhost:<port>/`, no client secret).
+
+Where things live (Windows): passwords and refresh tokens only in the **Windows Credential Manager** (`org.tabellarius.desktop`); account settings without secrets in `%LOCALAPPDATA%\org.tabellarius.desktop\accounts.json`; the mail cache in `mail-cache.sqlite3` next to it (safe to delete: it is rebuilt by the next sync). Details: "Mail engine" in docs/ARCHITECTURE.md.
+
+Build-time settings of the desktop app (all optional):
+
+| Variable | Effect |
+|---|---|
+| `TABELLARIUS_GRAPH_CLIENT_ID` | Application (client) id of the Microsoft Entra app registration (public client; redirect URIs `http://localhost` and `ms-appx-web://microsoft.aad.brokerplugin/<client id>` for accounts connected to Windows; see "Mail engine › Accounts" in docs/ARCHITECTURE.md). Without it the Microsoft option is hidden. |
+| `TABELLARIUS_GRAPH_SCOPES` | Space-separated delegated scopes; default `offline_access User.Read Mail.Read Calendars.ReadWrite`. Add `Mail.ReadWrite` (mark read, move, delete) and `Mail.Send` (send) once the registration grants them. |
+| `TABELLARIUS_STATS_URL`, `TABELLARIUS_PRIVACY_URL` | See "Privacy & statistics". |
+
+Local end-to-end test against a real IMAP/SMTP server (GreenMail in Docker): see the header of `crates/tabellarius-mail/tests/greenmail.rs`.
 
 ### Install for users (one line, no administrator rights)
 

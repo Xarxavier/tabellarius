@@ -1,24 +1,24 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { Icon } from '@tab/ui';
 
-import { CalendarView, formatDate } from './calendar-view';
-import { addDaysToDate, parseLocal, weekdayIndex, DATE_LOCALE } from './tz';
-
-const MONTH = new Intl.DateTimeFormat(DATE_LOCALE, { month: 'long', year: 'numeric', timeZone: 'UTC' });
+import { I18n, TPipe } from '../i18n';
+import { CalendarView, formatDate, MONTH_FORMAT } from './calendar-view';
+import { capitalize } from './format';
+import { addDaysToDate, parseLocal, weekdayIndex } from './tz';
 
 /** Small month navigator: picks the date the main view shows. Arrow keys move by day/week. */
 @Component({
   selector: 'tab-mini-month',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Icon],
+  imports: [Icon, TPipe],
   template: `
     <div class="mm-head">
       <span class="mm-title">{{ title() }}</span>
-      <button class="icon-btn" type="button" aria-label="Previous month" (click)="shift(-1)"><tab-icon name="chevLeft" size="ico-sm" /></button>
-      <button class="icon-btn" type="button" aria-label="Next month" (click)="shift(1)"><tab-icon name="chevRight" size="ico-sm" /></button>
+      <button class="icon-btn" type="button" [attr.aria-label]="'cal.previousMonth' | t" (click)="shift(-1)"><tab-icon name="chevLeft" size="ico-sm" /></button>
+      <button class="icon-btn" type="button" [attr.aria-label]="'cal.nextMonth' | t" (click)="shift(1)"><tab-icon name="chevRight" size="ico-sm" /></button>
     </div>
     <div class="mm-grid" role="grid" [attr.aria-label]="title()" (keydown)="onKey($event)">
-      @for (w of weekdays; track $index) {
+      @for (w of weekdays(); track $index) {
         <span class="wd" aria-hidden="true">{{ w }}</span>
       }
       @for (day of days(); track day) {
@@ -99,7 +99,12 @@ const MONTH = new Intl.DateTimeFormat(DATE_LOCALE, { month: 'long', year: 'numer
 })
 export class MiniMonth {
   protected readonly view = inject(CalendarView);
-  protected readonly weekdays = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  private readonly i18n = inject(I18n);
+  /** Narrow weekday names from Monday ("M T W…", "L M X…"). 2024-01-01 was a Monday. */
+  protected readonly weekdays = computed(() => {
+    const format = this.i18n.dateFormat({ weekday: 'narrow', timeZone: 'UTC' });
+    return Array.from({ length: 7 }, (_, i) => format.format(new Date(Date.UTC(2024, 0, 1 + i, 12))));
+  });
   private readonly offset = signal(0);
 
   protected readonly month = computed(() => {
@@ -110,7 +115,7 @@ export class MiniMonth {
     return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
   });
 
-  protected readonly title = computed(() => formatDate(this.month() + '-01', MONTH));
+  protected readonly title = computed(() => capitalize(formatDate(this.month() + '-01', this.i18n.dateFormat(MONTH_FORMAT))));
 
   protected readonly days = computed(() => {
     const first = this.month() + '-01';

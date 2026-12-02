@@ -4,18 +4,21 @@ import { Badge, Icon, ToastService } from '@tab/ui';
 import { CalendarView } from '../calendar/calendar-view';
 import { isValidTimeZone, systemTimeZone } from '../calendar/tz';
 import { DesktopBridge, StatsInfo } from '../desktop-bridge';
+import { I18n, Language, LANGUAGE_NAMES, LanguagePreference, LANGUAGES, LOCALES, MessageKey, TPipe } from '../i18n';
+import { accountBadge } from '../mail/account-status';
+import { MailAccounts } from '../mail/mail-accounts';
 import { MailStore } from '../mail/mail-store';
-import { isFlaggedBySecurity } from '../mail/models';
+import { Account, isFlaggedBySecurity } from '../mail/models';
 import { Vault } from '../vault/vault';
 import { Accent, ACCENTS, Appearance, Density } from './appearance';
 import { SecurityLevel, ShellState } from './shell-state';
 
-/** Settings page: accounts, vault, security level and appearance. */
+/** Settings page: accounts, app lock, security level and appearance. */
 @Component({
   selector: 'tab-settings',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Badge, Icon],
-  host: { class: 'glass', role: 'region', 'aria-label': 'Settings' },
+  imports: [Badge, Icon, TPipe],
+  host: { class: 'glass', role: 'region', '[attr.aria-label]': 'regionLabel()' },
   templateUrl: './settings.html',
   styleUrl: './settings.css',
 })
@@ -25,6 +28,10 @@ export class Settings implements OnInit {
   protected readonly privacyUrl = signal<string | null>(null);
 
   protected readonly store = inject(MailStore);
+  private readonly mailAccounts = inject(MailAccounts);
+  protected readonly badge = accountBadge;
+  /** Account whose remove button was clicked once ("Remove?"). */
+  protected readonly confirmRemove = signal<string | null>(null);
   protected readonly vault = inject(Vault);
   protected readonly appearance = inject(Appearance);
   protected readonly shell = inject(ShellState);
@@ -37,15 +44,19 @@ export class Settings implements OnInit {
   readonly lock = output<void>();
 
   protected readonly accents = ACCENTS;
-  protected readonly levels: { id: SecurityLevel; title: string; text: string }[] = [
-    { id: 'relaxed', title: 'Relaxed', text: 'Load images from verified senders automatically.' },
-    { id: 'balanced', title: 'Balanced', text: 'Block images and risky links; you decide per message.' },
-    { id: 'strict', title: 'Strict', text: 'Images always blocked; suspicious mail goes straight to Spam.' },
+  protected readonly levels: { id: SecurityLevel; title: MessageKey; text: MessageKey }[] = [
+    { id: 'relaxed', title: 'settings.level.relaxed', text: 'settings.level.relaxedText' },
+    { id: 'balanced', title: 'settings.level.balanced', text: 'settings.level.balancedText' },
+    { id: 'strict', title: 'settings.level.strict', text: 'settings.level.strictText' },
   ];
-  protected readonly densities: { id: Density; title: string; text: string }[] = [
-    { id: 'comfortable', title: 'Comfortable', text: 'Avatar, sender, subject and preview.' },
-    { id: 'compact', title: 'Compact', text: 'Sender and subject only — more cards on screen.' },
+  protected readonly densities: { id: Density; title: MessageKey; text: MessageKey }[] = [
+    { id: 'comfortable', title: 'settings.density.comfortable', text: 'settings.density.comfortableText' },
+    { id: 'compact', title: 'settings.density.compact', text: 'settings.density.compactText' },
   ];
+  protected readonly i18n = inject(I18n);
+  protected readonly regionLabel = computed(() => this.i18n.t('settings.title'));
+  protected readonly languages = LANGUAGES;
+  protected readonly languageNames = LANGUAGE_NAMES;
 
   protected setLevel(level: SecurityLevel): void {
     this.shell.securityLevel.set(level);
@@ -56,7 +67,7 @@ export class Settings implements OnInit {
         .map((m) => m.id);
       if (suspicious.length) this.store.move(suspicious, 'spam');
     }
-    this.toasts.show(`Security level: ${level}`);
+    this.toasts.show(this.i18n.t('toast.securityLevel', { l: this.i18n.t(`settings.level.${level}`) }));
   }
 
   protected setAccent(accent: Accent): void {
@@ -65,7 +76,7 @@ export class Settings implements OnInit {
 
   protected setDensity(density: Density): void {
     this.appearance.density.set(density);
-    this.toasts.show(`Density: ${density}`);
+    this.toasts.show(this.i18n.t('toast.density', { d: this.i18n.t(`settings.density.${density}`) }));
   }
 
   protected setGlow(event: Event): void {
@@ -93,18 +104,18 @@ export class Settings implements OnInit {
     try {
       await this.bridge.openPrivacyPolicy();
     } catch {
-      this.toasts.show('Could not open the browser');
+      this.toasts.show(this.i18n.t('toast.browserFailed'));
     }
   }
 
   protected statsTooltip(fields: readonly string[]): string {
-    return 'Sent: ' + fields.join('; ');
+    return this.i18n.t('settings.statsSent', { f: fields.join('; ') });
   }
 
   protected async setStats(event: Event): Promise<void> {
     const enabled = (event.target as HTMLInputElement).checked;
     this.stats.set(await this.bridge.setStatsEnabled(enabled));
-    this.toasts.show(enabled ? 'Usage statistics on' : 'Usage statistics off — nothing more is sent');
+    this.toasts.show(this.i18n.t(enabled ? 'toast.statsOn' : 'toast.statsOff'));
   }
 
   protected setTimeZone(event: Event): void {
@@ -113,7 +124,47 @@ export class Settings implements OnInit {
   }
 
   protected addAccount(): void {
-    this.toasts.show('Adding accounts arrives with the sync engine');
+    this.shell.settingsOpen.set(false);
+    this.shell.addingAccount.set(true);
+  }
+
+  /** First click asks ("Remove?"), the second removes. */
+  protected async removeAccount(account: Account): Promise<void> {
+    if (this.confirmRemove() !== account.id) {
+      this.confirmRemove.set(account.id);
+      return;
+    }
+    this.confirmRemove.set(null);
+    try {
+      await this.mailAccounts.remove(account.id);
+      this.toasts.show(this.i18n.t('toast.accountRemoved', { a: account.email }));
+    } catch (error) {
+      this.toasts.show(this.i18n.t('toast.accountRemoveFailed', { a: account.email, e: this.i18n.error(error) }));
+    }
+  }
+
+  protected cancelRemove(id: string): void {
+    if (this.confirmRemove() === id) this.confirmRemove.set(null);
+  }
+
+  protected setLanguage(preference: LanguagePreference): void {
+    this.i18n.setPreference(preference);
+  }
+
+  /** The sample of each option ("Dates like Thu 5 Mar, 14:30") is in that option's own language. */
+  protected languageSample(language: Language): string {
+    const sample = new Date(2026, 2, 5, 14, 30).toLocaleString(LOCALES[language], {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return language === 'es' ? `Fechas como ${sample}` : `Dates like ${sample}`;
+  }
+
+  protected accentLabel(accent: Accent): MessageKey {
+    return `settings.accent.${accent}`;
   }
 
   protected swatch(colors: readonly [string, string]): string {

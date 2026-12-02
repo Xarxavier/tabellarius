@@ -1,14 +1,18 @@
 import { TestBed } from '@angular/core/testing';
 import { CommandPalette, matchesQuery, PaletteItem } from '@tab/ui';
 
+import { I18n, LANGUAGE_STORAGE_KEY, provideUiText } from '../i18n';
 import { setUp, TEST_NOW } from '../testing';
 import { buildPaletteEntries, PaletteContext } from './palette-items';
 
 describe('palette filtering', () => {
   let ctx: PaletteContext;
+  let i18n: I18n;
 
   beforeEach(() => {
+    localStorage.removeItem(LANGUAGE_STORAGE_KEY);
     const store = setUp();
+    i18n = TestBed.inject(I18n);
     ctx = {
       accounts: store.accounts(),
       messages: store.messages(),
@@ -19,8 +23,11 @@ describe('palette filtering', () => {
       module: 'mail',
       upcoming: [],
       displayTz: 'Europe/Madrid',
+      i18n,
     };
   });
+
+  afterEach(() => localStorage.removeItem(LANGUAGE_STORAGE_KEY));
 
   it('matches case-insensitively over all fields', () => {
     expect(matchesQuery('', 'anything')).toBe(true);
@@ -31,7 +38,7 @@ describe('palette filtering', () => {
   it('without a query: actions, unified folders and four recent messages', () => {
     const entries = buildPaletteEntries('', ctx);
     const groups = entries.map((e) => e.item.group);
-    expect(groups.filter((g) => g === 'Actions')).toHaveLength(9);
+    expect(groups.filter((g) => g === 'Actions')).toHaveLength(10);
     expect(groups.filter((g) => g === 'Folders')).toHaveLength(6);
     expect(groups.filter((g) => g === 'Recent messages')).toHaveLength(4);
     expect(entries.find((e) => e.item.id === 'folder:all:inbox')?.item.hint).toBe('7 unread');
@@ -57,6 +64,24 @@ describe('palette filtering', () => {
   it('labels toggles by current state', () => {
     const open = buildPaletteEntries('assistant', { ...ctx, assistantOpen: true });
     expect(open[0]!.item.label).toBe('Collapse the assistant');
+  });
+
+  it('offers the other language, named in that language, and follows the active one', () => {
+    const [english] = buildPaletteEntries('español', ctx);
+    expect(english!.item.label).toBe('Language: Español');
+    expect(english!.item.sub).toBe('Now English');
+    expect(english!.command).toEqual({ type: 'language', language: 'es' });
+
+    i18n.setPreference('es');
+    const entries = buildPaletteEntries('', ctx);
+    expect(entries[0]!.item).toMatchObject({ group: 'Acciones', label: 'Mensaje nuevo', hint: 'Redactar' });
+    expect(entries.find((e) => e.item.id === 'folder:all:inbox')?.item).toMatchObject({
+      label: 'Ir a Recibidos',
+      hint: '7 sin leer',
+    });
+    const back = buildPaletteEntries('english', ctx);
+    expect(back[0]!.item.label).toBe('Idioma: English');
+    expect(back[0]!.command).toEqual({ type: 'language', language: 'en' });
   });
 });
 
@@ -100,5 +125,20 @@ describe('CommandPalette component', () => {
     fixture.componentRef.setInput('query', 'zzz');
     await fixture.whenStable();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('No results for “zzz”');
+  });
+
+  it('shows its chrome in the UI language', async () => {
+    localStorage.removeItem(LANGUAGE_STORAGE_KEY);
+    TestBed.configureTestingModule({ providers: [provideUiText()] });
+    TestBed.inject(I18n).setPreference('es');
+    const fixture = TestBed.createComponent(CommandPalette);
+    fixture.componentRef.setInput('items', []);
+    fixture.componentRef.setInput('query', 'zzz');
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.textContent).toContain('No hay resultados para «zzz»');
+    expect(root.querySelector('[role=dialog]')?.getAttribute('aria-label')).toBe('Paleta de comandos');
+    expect(root.querySelector('input')?.getAttribute('placeholder')).toBe('Escriba un comando, una carpeta o un mensaje…');
+    localStorage.removeItem(LANGUAGE_STORAGE_KEY);
   });
 });

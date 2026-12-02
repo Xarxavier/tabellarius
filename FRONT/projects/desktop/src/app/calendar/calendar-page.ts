@@ -1,10 +1,11 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { Icon } from '@tab/ui';
 
+import { TPipe } from '../i18n';
 import { MailStore } from '../mail/mail-store';
 import { AgendaList } from './agenda-list';
 import { CalendarStore } from './calendar-store';
-import { CalendarView, CalendarViewKind, VIEW_LABELS } from './calendar-view';
+import { CALENDAR_VIEW_LABELS, CALENDAR_VIEWS, CalendarView } from './calendar-view';
 import { MiniMonth } from './mini-month';
 import { MonthGrid } from './month-grid';
 import { TimeGrid } from './time-grid';
@@ -14,10 +15,10 @@ import { offsetMinutes } from './tz';
 @Component({
   selector: 'tab-calendar-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [AgendaList, Icon, MiniMonth, MonthGrid, TimeGrid],
+  imports: [AgendaList, Icon, MiniMonth, MonthGrid, TimeGrid, TPipe],
   template: `
-    <aside class="rail glass" aria-label="Calendars">
-      <button class="btn btn-primary new" type="button" (click)="newEvent()"><tab-icon name="plus" />New event</button>
+    <aside class="rail glass" [attr.aria-label]="'cal.calendars' | t">
+      <button class="btn btn-primary new" type="button" (click)="newEvent()"><tab-icon name="plus" />{{ 'cal.newEvent' | t }}</button>
       <tab-mini-month />
       <div class="cals">
         @for (group of groups(); track group.account.id) {
@@ -41,16 +42,16 @@ import { offsetMinutes } from './tz';
     <section class="main glass" aria-labelledby="cal-title">
       <header class="cal-head">
         <div class="nav">
-          <button class="btn btn-ghost" type="button" (click)="view.goToday()">Today</button>
-          <button class="icon-btn" type="button" aria-label="Previous" (click)="view.page(-1)"><tab-icon name="chevLeft" /></button>
-          <button class="icon-btn" type="button" aria-label="Next" (click)="view.page(1)"><tab-icon name="chevRight" /></button>
+          <button class="btn btn-ghost" type="button" (click)="view.goToday()">{{ 'cal.today' | t }}</button>
+          <button class="icon-btn" type="button" [attr.aria-label]="'cal.previous' | t" (click)="view.page(-1)"><tab-icon name="chevLeft" /></button>
+          <button class="icon-btn" type="button" [attr.aria-label]="'cal.next' | t" (click)="view.page(1)"><tab-icon name="chevRight" /></button>
           <h1 id="cal-title" aria-live="polite">{{ view.title() }}</h1>
         </div>
-        <span class="tz mono" [title]="'Times shown in ' + view.displayTz()">{{ tzLabel() }}</span>
-        <nav class="ftabs" aria-label="Calendar views">
+        <span class="tz mono" [title]="'cal.timesShownIn' | t: { tz: view.displayTz() }">{{ tzLabel() }}</span>
+        <nav class="ftabs" [attr.aria-label]="'cal.views' | t">
           @for (kind of kinds; track kind) {
             <button class="ftab" type="button" [attr.aria-current]="view.view() === kind ? 'page' : null" (click)="view.setView(kind)">
-              {{ labels[kind] }}
+              {{ labels[kind] | t }}
             </button>
           }
         </nav>
@@ -74,8 +75,8 @@ export class CalendarPage {
   protected readonly view = inject(CalendarView);
   private readonly store = inject(CalendarStore);
   private readonly mail = inject(MailStore);
-  protected readonly kinds: CalendarViewKind[] = ['day', 'workweek', 'week', 'month', 'agenda'];
-  protected readonly labels = VIEW_LABELS;
+  protected readonly kinds = CALENDAR_VIEWS;
+  protected readonly labels = CALENDAR_VIEW_LABELS;
 
   protected readonly groups = computed(() =>
     this.mail.accounts().map((account) => ({

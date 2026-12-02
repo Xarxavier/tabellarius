@@ -193,9 +193,9 @@ a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
+  width: var(--hud-icon-button);
+  height: var(--hud-icon-button);
+  border-radius: 10px;
   border: 0;
   background: transparent;
   color: var(--hud-text-2);
@@ -250,8 +250,8 @@ kbd {
 
 /* ---------- Icons ---------- */
 .ico {
-  width: 20px;
-  height: 20px;
+  width: var(--hud-icon);
+  height: var(--hud-icon);
   flex: none;
   fill: none;
   stroke: currentColor;
@@ -261,13 +261,13 @@ kbd {
 }
 
 .ico-sm {
-  width: 16px;
-  height: 16px;
+  width: var(--hud-icon-sm);
+  height: var(--hud-icon-sm);
 }
 
 .ico-lg {
-  width: 28px;
-  height: 28px;
+  width: var(--hud-icon-lg);
+  height: var(--hud-icon-lg);
 }
 
 /* ---------- Progress bar ---------- */

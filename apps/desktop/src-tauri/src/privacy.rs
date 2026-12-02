@@ -46,7 +46,7 @@ pub fn open_privacy_policy() -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn open_in_browser(url: &str) -> std::io::Result<()> {
+pub(crate) fn open_in_browser(url: &str) -> std::io::Result<()> {
     // `url` is a parsed https URL compiled into the app, never user input.
     std::process::Command::new("explorer.exe")
         .arg(url)
@@ -55,7 +55,7 @@ fn open_in_browser(url: &str) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn open_in_browser(url: &str) -> std::io::Result<()> {
+pub(crate) fn open_in_browser(url: &str) -> std::io::Result<()> {
     std::process::Command::new("open")
         .arg(url)
         .spawn()
@@ -63,7 +63,7 @@ fn open_in_browser(url: &str) -> std::io::Result<()> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn open_in_browser(url: &str) -> std::io::Result<()> {
+pub(crate) fn open_in_browser(url: &str) -> std::io::Result<()> {
     std::process::Command::new("xdg-open")
         .arg(url)
         .spawn()

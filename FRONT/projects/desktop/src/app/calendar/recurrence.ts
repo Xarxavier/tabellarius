@@ -1,6 +1,7 @@
 // RRULE parsing and occurrence expansion. Recurrence is computed on wall-clock time in the
 // event's zone (a 09:00 weekly meeting stays at 09:00 across DST), then converted to instants.
 
+import type { CalendarText } from './format';
 import { CalendarEvent, Frequency, Occurrence, RecurrenceRule, Weekday, WEEKDAYS } from './models';
 import {
   addDaysLocal,
@@ -70,33 +71,48 @@ export function formatRRule(rule: RecurrenceRule): string {
   return parts.join(';');
 }
 
-/** Plain-language summary for the editor and the event sheet. */
-export function describeRule(rule: RecurrenceRule | null): string {
-  if (!rule) return 'Does not repeat';
-  const every = (unit: string) => (rule.interval === 1 ? `Every ${unit}` : `Every ${rule.interval} ${unit}s`);
-  let text: string;
+/** Weekday name ("Mon", "lun") of an RRULE day in the active language. */
+function weekdayName(day: Weekday, text: CalendarText): string {
+  // 2024-01-01 was a Monday; WEEKDAYS runs Monday to Sunday.
+  const date = new Date(Date.UTC(2024, 0, 1 + WEEKDAYS.indexOf(day), 12));
+  return text.dateFormat({ weekday: 'short', timeZone: 'UTC' }).format(date);
+}
+
+/** Plain-language summary for the editor and the event sheet, in the active language. */
+export function describeRule(rule: RecurrenceRule | null, text: CalendarText): string {
+  if (!rule) return text.t('cal.rule.none');
+  const n = rule.interval;
+  let summary: string;
   switch (rule.freq) {
     case 'DAILY':
-      text = every('day');
+      summary = text.t('cal.rule.daily', { n });
       break;
     case 'WEEKLY': {
       const days = rule.byDay ?? [];
-      text =
+      summary =
         days.length === 5 && ['MO', 'TU', 'WE', 'TH', 'FR'].every((d) => days.includes(d as Weekday))
-          ? 'Every weekday'
-          : every('week') + (days.length ? ` on ${days.join(', ')}` : '');
+          ? text.t('cal.rule.weekdays')
+          : days.length
+            ? text.t('cal.rule.onDays', {
+                rule: text.t('cal.rule.weekly', { n }),
+                days: days.map((d) => weekdayName(d, text)).join(', '),
+              })
+            : text.t('cal.rule.weekly', { n });
       break;
     }
     case 'MONTHLY':
-      text = every('month');
+      summary = text.t('cal.rule.monthly', { n });
       break;
     case 'YEARLY':
-      text = every('year');
+      summary = text.t('cal.rule.yearly', { n });
       break;
   }
-  if (rule.count) text += `, ${rule.count} times`;
-  if (rule.until) text += `, until ${rule.until.slice(0, 10)}`;
-  return text;
+  if (rule.count) summary = text.t('cal.rule.count', { rule: summary, n: rule.count });
+  if (rule.until) {
+    const date = text.dateFormat({ day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(rule.until));
+    summary = text.t('cal.rule.until', { rule: summary, date });
+  }
+  return summary;
 }
 
 /** Candidate occurrence starts (wall clock) of a rule, in order, from DTSTART. */

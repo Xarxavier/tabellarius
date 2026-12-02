@@ -1,0 +1,434 @@
+//! MIME parsing (mail-parser) down to what the inspection needs: headers, the body parts as
+//! bounded text, attachments, a calendar invitation and the sender authentication verdict.
+
+use mail_parser::{Encoding, Message, MessageParser, MessagePart, PartKind};
+
+use crate::deception::Sender;
+use crate::model::InspectLimits;
+use crate::text;
+
+/// Largest calendar part kept as an invitation.
+pub(crate) const MAX_INVITE_BYTES: usize = 256 * 1024;
+
+/// Nesting and part limits for hostile messages.
+const MAX_MIME_DEPTH: usize = 16;
+const MAX_MIME_PARTS: usize = 1000;
+
+/// Bytes of an attachment's decoded content kept for file type sniffing.
+const HEAD_BYTES: usize = 16;
+
+/// Encoded bytes of an attachment decoded at most to read its head.
+const HEAD_ENCODED_BYTES: usize = 64 * 1024;
+
+pub(crate) struct RawAttachment {
+    pub name: String,
+    pub content_type: String,
+    pub size: u64,
+    /// The first bytes of the decoded content (file type sniffing).
+    pub head: Vec<u8>,
+}
+
+#[derive(Default)]
+pub(crate) struct ParsedMail {
+    pub subject: String,
+    pub from: Option<Sender>,
+    /// "Name <address>", for the Unicode checks.
+    pub from_display: String,
+    pub reply_to: Vec<String>,
+    /// The HTML body and whether it was cut at the limit.
+    pub html: Option<(String, bool)>,
+    pub plain: Option<String>,
+    pub attachments: Vec<RawAttachment>,
+    pub invite: Option<String>,
+    pub verified: bool,
+}
+
+fn parser() -> MessageParser {
+    MessageParser::new()
+        .max_depth(MAX_MIME_DEPTH)
+        .max_parts(MAX_MIME_PARTS)
+}
+
+pub(crate) fn parse(raw: &[u8], limits: &InspectLimits) -> ParsedMail {
+    let Some(message) = parser().parse(raw) else {
+        return ParsedMail::default();
+    };
+    let mut mail = ParsedMail {
+        subject: message.subject().unwrap_or_default().to_string(),
+        ..ParsedMail::default()
+    };
+    if let Some(sender) = message.from().and_then(|list| list.first()) {
+        let name = sender.name().unwrap_or_default().to_string();
+        let address = sender.address().unwrap_or_default().to_string();
+        mail.from_display = format!("{name} <{address}>");
+        mail.from = Some(Sender { name, address });
+    }
+    if let Some(list) = message.reply_to() {
+        mail.reply_to = list
+            .mailboxes()
+            .filter_map(|m| m.address().map(str::to_string))
+            .take(20)
+            .collect();
+    }
+
+    let mut html = String::new();
+    let mut html_cut = false;
+    let mut has_html = false;
+    for part in message.html_body() {
+        if matches!(part.kind(), PartKind::Html) {
+            has_html = true;
+            html_cut |= append_text(&mut html, &part, limits.max_html_bytes);
+        }
+    }
+    if has_html {
+        mail.html = Some((html, html_cut));
+    }
+
+    let mut plain = String::new();
+    let mut has_plain = false;
+    for part in message.text_body() {
+        let declared_plain = part.content_type().is_none() || part.is_content_type("text", "plain");
+        if matches!(part.kind(), PartKind::Text) && declared_plain {
+            has_plain = true;
+            append_text(&mut plain, &part, limits.max_text_bytes);
+        }
+    }
+    if has_plain {
+        mail.plain = Some(plain);
+    }
+
+    mail.attachments = message.attachments().map(|part| describe(&part)).collect();
+    mail.invite = invite(&message);
+    mail.verified = verified(&message, limits);
+    mail
+}
+
+/// Appends the part's text, bounded; whether it was cut.
+fn append_text(out: &mut String, part: &MessagePart<'_>, max: usize) -> bool {
+    let room = max.saturating_sub(out.len());
+    if room == 0 {
+        return true;
+    }
+    let Some(text) = part.text_prefix_bytes(room + 1) else {
+        return false;
+    };
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    let kept = text::floor_boundary(&text, room);
+    out.push_str(kept);
+    kept.len() < text.len()
+}
+
+fn content_type(part: &MessagePart<'_>) -> String {
+    part.content_type()
+        .map(|ct| {
+            format!("{}/{}", ct.ctype(), ct.subtype().unwrap_or("octet-stream"))
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_else(|| "application/octet-stream".to_string())
+}
+
+fn attachment_name(part: &MessagePart<'_>) -> String {
+    if let Some(name) = part.attachment_name() {
+        return name.to_string();
+    }
+    if let PartKind::Message(nested) = part.kind() {
+        let subject = nested.subject().unwrap_or("message");
+        return format!("{subject}.eml");
+    }
+    "attachment".to_string()
+}
+
+/// Name, type, estimated size and head of an attachment, without decoding the whole of it.
+fn describe(part: &MessagePart<'_>) -> RawAttachment {
+    RawAttachment {
+        name: attachment_name(part),
+        content_type: content_type(part),
+        size: estimated_size(part.encoding(), part.raw_body()),
+        head: head(part.encoding(), part.raw_body()),
+    }
+}
+
+/// The decoded size of a body estimated from its encoded form: base64 counts its alphabet
+/// characters (line breaks, padding and stray bytes excluded) times 3/4; quoted-printable and
+/// unencoded bodies count as their encoded length.
+pub(crate) fn estimated_size(encoding: Encoding, raw: &[u8]) -> u64 {
+    match encoding {
+        Encoding::Base64 => {
+            let symbols = raw
+                .iter()
+                .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+                .count() as u64;
+            symbols * 3 / 4
+        }
+        Encoding::QuotedPrintable | Encoding::None => raw.len() as u64,
+    }
+}
+
+/// The first decoded bytes of a body, decoding at most [`HEAD_ENCODED_BYTES`] of it.
+pub(crate) fn head(encoding: Encoding, raw: &[u8]) -> Vec<u8> {
+    let mut slice = &raw[..raw.len().min(HEAD_ENCODED_BYTES)];
+    if encoding == Encoding::QuotedPrintable && slice.len() < raw.len() {
+        // Never cut an escape ("=4D") in half.
+        let tail = slice.len().saturating_sub(2);
+        if let Some(at) = slice[tail..].iter().position(|&b| b == b'=') {
+            slice = &slice[..tail + at];
+        }
+    }
+    encoding
+        .decode(slice)
+        .iter()
+        .take(HEAD_BYTES)
+        .copied()
+        .collect()
+}
+
+/// The raw text/calendar part of a meeting request (`METHOD:REQUEST`), at most 256 KiB.
+fn invite(message: &Message<'_>) -> Option<String> {
+    message.root().parts().find_map(|part| {
+        let calendar = part.is_content_type("text", "calendar")
+            || part.is_content_type("application", "ics")
+            || part
+                .attachment_name()
+                .is_some_and(|n| n.to_ascii_lowercase().ends_with(".ics"));
+        if !calendar || estimated_size(part.encoding(), part.raw_body()) > MAX_INVITE_BYTES as u64 {
+            return None;
+        }
+        let bytes = part.decoded();
+        if bytes.len() > MAX_INVITE_BYTES {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let request = text.lines().any(|line| {
+            let line = line.trim().to_ascii_uppercase();
+            line == "METHOD:REQUEST"
+        });
+        request.then_some(text)
+    })
+}
+
+/// True only when the topmost `Authentication-Results` header was written by a trusted
+/// authentication server and reports `dmarc=pass`. Receiving servers prepend their verdict, so
+/// the first header is the one written by the server that delivered the message to this mailbox;
+/// any further one may have been written by the sender itself and proves nothing. The topmost one
+/// only counts when its authserv-id names a trusted server (anyone can write a header that claims
+/// `dmarc=pass`), or when it has no authserv-id and the caller trusts unnamed results (Microsoft
+/// Exchange Online stamps them that way).
+fn verified(message: &Message<'_>, limits: &InspectLimits) -> bool {
+    let Some(header) = message.headers().all("Authentication-Results").next() else {
+        return false;
+    };
+    let value = String::from_utf8_lossy(header.raw_value()).to_ascii_lowercase();
+    trusted_results(&value, limits) && dmarc_passes(&value)
+}
+
+/// Whether an `Authentication-Results` value (lower-cased) comes from a trusted server.
+fn trusted_results(value: &str, limits: &InspectLimits) -> bool {
+    match authserv_id(value) {
+        Some(id) => limits.trusted_auth_servers.iter().any(|entry| {
+            let suffix = entry.trim().trim_matches('.').to_ascii_lowercase();
+            !suffix.is_empty() && (id == suffix || id.ends_with(&format!(".{suffix}")))
+        }),
+        None => limits.trust_unnamed_auth_results,
+    }
+}
+
+/// The authserv-id of an `Authentication-Results` value (RFC 8601): the first token before the
+/// first ';', unless that token is already a result ("spf=pass"), as Exchange Online writes it.
+fn authserv_id(value: &str) -> Option<String> {
+    let first = value.split(';').next().unwrap_or_default();
+    let token = first.split_whitespace().next()?;
+    let token = token.trim_end_matches('.');
+    (!token.is_empty() && !token.contains('=')).then(|| token.to_string())
+}
+
+fn dmarc_passes(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut from = 0;
+    while let Some(offset) = value[from..].find("dmarc=") {
+        let at = from + offset;
+        let starts_token = at == 0 || matches!(bytes[at - 1], b' ' | b'\t' | b';' | b'\r' | b'\n');
+        let rest = &value[at + 6..];
+        let ends_token = rest
+            .strip_prefix("pass")
+            .is_some_and(|after| after.is_empty() || !after.as_bytes()[0].is_ascii_alphanumeric());
+        if starts_token && ends_token {
+            return true;
+        }
+        from = at + 6;
+    }
+    false
+}
+
+/// A name safe to save the attachment under: no invisible or direction characters, no path or
+/// reserved characters, bounded.
+pub(crate) fn safe_file_name(name: &str) -> String {
+    let cleaned: String = text::strip_invisible(name)
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches(['.', ' ']);
+    let mut result = text::truncate_chars(trimmed, 120);
+    let stem = result
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        result.insert(0, '_');
+    }
+    if result.is_empty() {
+        "attachment".to_string()
+    } else {
+        result
+    }
+}
+
+pub(crate) fn attachment_bytes(raw: &[u8], index: usize) -> Option<(String, Vec<u8>)> {
+    let message = parser().parse(raw)?;
+    let part = message.attachments().nth(index)?;
+    Some((
+        safe_file_name(&attachment_name(&part)),
+        part.decoded().into_owned(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_passing_dmarc_token_verifies() {
+        assert!(dmarc_passes(
+            "mx.example.com; spf=pass; dmarc=pass (p=reject) header.from=example.com"
+        ));
+        assert!(!dmarc_passes("mx.example.com; dmarc=fail; x-dmarc=pass"));
+        assert!(!dmarc_passes("mx.example.com; dmarc=passed"));
+    }
+
+    fn trusting(servers: &[&str], unnamed: bool) -> InspectLimits {
+        InspectLimits {
+            trusted_auth_servers: servers.iter().map(|s| s.to_string()).collect(),
+            trust_unnamed_auth_results: unnamed,
+            ..InspectLimits::default()
+        }
+    }
+
+    fn verified_with(headers: &[&str], limits: &InspectLimits) -> bool {
+        let mut raw = String::from("From: a@example.com\r\nSubject: s\r\n");
+        for header in headers {
+            raw.push_str(&format!("Authentication-Results: {header}\r\n"));
+        }
+        raw.push_str("\r\nbody\r\n");
+        let message = parser().parse(raw.as_bytes()).expect("a message");
+        verified(&message, limits)
+    }
+
+    const GMAIL_PASS: &str = "mx.google.com;\r\n       dkim=pass header.i=@example.com;\r\n       spf=pass smtp.mailfrom=example.com;\r\n       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=example.com";
+
+    #[test]
+    fn a_trusted_server_reporting_dmarc_pass_verifies() {
+        assert!(verified_with(
+            &[GMAIL_PASS],
+            &trusting(&["google.com"], false)
+        ));
+        assert!(verified_with(
+            &[GMAIL_PASS],
+            &trusting(&["mx.google.com"], false)
+        ));
+        assert!(verified_with(
+            &["mx.google.com 1; dmarc=pass"],
+            &trusting(&["MX.Google.com"], false)
+        ));
+    }
+
+    #[test]
+    fn nothing_verifies_without_trusted_servers() {
+        assert!(!verified_with(&[GMAIL_PASS], &InspectLimits::default()));
+        assert!(!verified_with(
+            &["spf=pass smtp.mailfrom=example.com; dmarc=pass action=none"],
+            &InspectLimits::default()
+        ));
+    }
+
+    #[test]
+    fn a_forged_authserv_id_does_not_verify() {
+        let limits = trusting(&["mx.google.com", "google.com"], false);
+        assert!(!verified_with(
+            &["mx.google.com.attacker.example; dmarc=pass"],
+            &limits
+        ));
+        assert!(!verified_with(&["evilgoogle.com; dmarc=pass"], &limits));
+    }
+
+    #[test]
+    fn only_the_topmost_header_counts() {
+        let limits = trusting(&["google.com"], false);
+        assert!(!verified_with(
+            &["mx.google.com; dmarc=fail", "mx.google.com; dmarc=pass"],
+            &limits
+        ));
+        assert!(!verified_with(
+            &["mx.google.com; dmarc=fail", "attacker.example; dmarc=pass"],
+            &limits
+        ));
+        assert!(!verified_with(
+            &["mx.google.com; spf=pass; dkim=pass; dmarc=fail (p=NONE)"],
+            &limits
+        ));
+    }
+
+    #[test]
+    fn unnamed_results_verify_only_when_trusted() {
+        let exchange = "spf=pass smtp.mailfrom=example.com; dkim=pass (signature was verified) header.d=example.com;dmarc=pass action=none header.from=example.com;compauth=pass reason=100";
+        assert!(verified_with(&[exchange], &trusting(&[], true)));
+        assert!(!verified_with(
+            &[exchange],
+            &trusting(&["protection.outlook.com"], false)
+        ));
+        assert!(!verified_with(
+            &["spf=pass; dmarc=fail action=none"],
+            &trusting(&[], true)
+        ));
+        // A named server is judged by its name, never by the unnamed flag.
+        assert!(!verified_with(
+            &["attacker.example; dmarc=pass"],
+            &trusting(&[], true)
+        ));
+    }
+
+    #[test]
+    fn attachment_sizes_are_estimated_without_decoding() {
+        assert_eq!(6, estimated_size(Encoding::Base64, b"TVqQ\r\nAAMA"));
+        assert_eq!(4, estimated_size(Encoding::Base64, b"TVqQAA==\r\n"));
+        assert_eq!(5, estimated_size(Encoding::QuotedPrintable, b"a=3Db"));
+        assert_eq!(3, estimated_size(Encoding::None, b"abc"));
+    }
+
+    #[test]
+    fn the_head_is_decoded_from_a_bounded_prefix() {
+        assert!(head(Encoding::Base64, b"TVqQAA==").starts_with(b"MZ\x90\x00"));
+        let big = "TVqQ".repeat(100_000);
+        assert_eq!(HEAD_BYTES, head(Encoding::Base64, big.as_bytes()).len());
+        let qp = format!("{}=4D", "a".repeat(HEAD_ENCODED_BYTES - 1));
+        let decoded = head(Encoding::QuotedPrintable, qp.as_bytes());
+        assert!(decoded.iter().all(|&b| b == b'a'));
+    }
+
+    #[test]
+    fn file_names_are_made_safe() {
+        assert_eq!("invoicefdp.exe", safe_file_name("invoice\u{202E}fdp.exe"));
+        assert_eq!("_.._etc_passwd", safe_file_name("/../etc/passwd"));
+        assert_eq!("_CON.txt", safe_file_name("CON.txt"));
+        assert_eq!("attachment", safe_file_name(" .. "));
+    }
+}

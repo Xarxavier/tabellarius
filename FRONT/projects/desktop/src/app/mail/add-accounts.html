@@ -1,0 +1,150 @@
+<div class="aa-wrap">
+  <h1 id="aa-title">{{ 'mail.accounts.title' | t }}</h1>
+  <p class="muted">{{ 'mail.accounts.intro' | t }}</p>
+
+  <div class="providers">
+    @if (caps().microsoftAvailable) {
+      <button class="provider" type="button" [disabled]="!!pending()" [attr.aria-expanded]="caps().windowsAccountsAvailable ? form() === 'microsoft' : null" (click)="openMicrosoft()">
+        <tab-icon name="inbox" />
+        <strong>Microsoft</strong><span>Outlook.com, Hotmail, Microsoft 365</span>
+      </button>
+    }
+    @if (gmail()) {
+      <button class="provider" type="button" [disabled]="!!pending()" [attr.aria-expanded]="form() === 'gmail'" (click)="open('gmail')">
+        <tab-icon name="mail" />
+        <strong>Google</strong><span>{{ 'mail.accounts.google.hint' | t }}</span>
+      </button>
+    }
+    <button class="provider" type="button" [disabled]="!!pending()" [attr.aria-expanded]="form() === 'other'" (click)="open('other')">
+      <tab-icon name="rows" />
+      <strong>{{ 'mail.accounts.other' | t }}</strong><span>{{ 'mail.accounts.other.hint' | t }}</span>
+    </button>
+  </div>
+
+  @if (form() === 'microsoft') {
+    <div class="aa-form ms-choices" role="group" [attr.aria-label]="'mail.accounts.microsoftAccount' | t">
+      @for (account of windowsAccounts(); track account.id) {
+        <button class="btn ms-choice" type="button" (click)="addMicrosoft({ kind: 'windows', accountId: account.id })">
+          <tab-icon name="check" />
+          <span class="grow">{{ 'mail.accounts.windows.use' | t: { email: account.email } }}</span>
+          <span class="dim small">{{ (account.kind === 'personal' ? 'mail.accounts.windows.personal' : 'mail.accounts.windows.work') | t }}</span>
+        </button>
+      }
+      <button class="btn ms-choice" type="button" (click)="addMicrosoft({ kind: 'windowsPicker' })">
+        <tab-icon name="inbox" />
+        <span class="grow">{{ 'mail.accounts.windows.personalPicker' | t }}</span>
+      </button>
+      <button class="btn ms-choice" type="button" (click)="addMicrosoft({ kind: 'browser' })">
+        <tab-icon name="mail" />
+        <span class="grow">{{ 'mail.accounts.windows.another' | t }}</span>
+      </button>
+      <div class="aa-actions">
+        <button class="btn btn-quiet" type="button" (click)="closeForm()">{{ 'mail.accounts.cancel' | t }}</button>
+      </div>
+    </div>
+  } @else if (form(); as kind) {
+    <form class="aa-form" novalidate [attr.aria-label]="(kind === 'gmail' ? 'mail.accounts.form.gmail' : 'mail.accounts.form.imap') | t" (submit)="$event.preventDefault(); connect()">
+      @if (note(); as note) {
+        <div class="note" role="note"><tab-icon name="warning" /><span>{{ note }}</span></div>
+      }
+      <div class="field">
+        <label for="aa-email">{{ 'mail.accounts.email' | t }}</label>
+        <div class="input">
+          <input id="aa-email" type="email" autocomplete="off" [placeholder]="'mail.accounts.emailPlaceholder' | t" [value]="email()" (input)="setEmail(value($event))" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="aa-pass">{{ (kind === 'gmail' ? 'mail.accounts.appPassword' : 'mail.accounts.password') | t }}</label>
+        <div class="input">
+          <input id="aa-pass" type="password" autocomplete="off" [value]="password()" (input)="password.set(value($event)); error.set('')" />
+        </div>
+      </div>
+      <div class="pair">
+        <div class="field">
+          <label for="aa-name">{{ 'mail.accounts.yourName' | t }} <span class="dim">{{ 'mail.accounts.optional' | t }}</span></label>
+          <div class="input"><input id="aa-name" type="text" autocomplete="off" [value]="displayName()" (input)="displayName.set(value($event))" /></div>
+        </div>
+        <div class="field">
+          <label for="aa-label">{{ 'mail.accounts.label' | t }} <span class="dim">{{ 'mail.accounts.optional' | t }}</span></label>
+          <div class="input"><input id="aa-label" type="text" autocomplete="off" [placeholder]="labelPlaceholder()" [value]="label()" (input)="label.set(value($event))" /></div>
+        </div>
+      </div>
+      @if (kind === 'other') {
+        <div class="field">
+          <label for="aa-user">{{ 'mail.accounts.username' | t }} <span class="dim">{{ 'mail.accounts.usernameHint' | t }}</span></label>
+          <div class="input"><input id="aa-user" type="text" autocomplete="off" [placeholder]="email()" [value]="username()" (input)="username.set(value($event))" /></div>
+        </div>
+        @for (srv of servers(); track srv.id) {
+          <fieldset class="field">
+            <legend>{{ srv.title | t }}</legend>
+            <div class="srv">
+              <div class="input">
+                <input type="text" autocomplete="off" placeholder="mail.example.com" [attr.aria-label]="srv.server | t" [value]="srv.value.host" (input)="setServer($any(srv.id), 'host', value($event))" />
+              </div>
+              <div class="input port">
+                <input type="number" min="1" max="65535" [attr.aria-label]="srv.port | t" [value]="srv.value.port" (input)="setServer($any(srv.id), 'port', value($event))" />
+              </div>
+              <select class="input" [attr.aria-label]="srv.security | t" (change)="setServer($any(srv.id), 'security', value($event))">
+                @for (option of securityOptions; track option.id) {
+                  <option [value]="option.id" [selected]="option.id === srv.value.security">{{ option.id === 'none' ? ('mail.accounts.security.none' | t) : option.label }}</option>
+                }
+              </select>
+            </div>
+          </fieldset>
+        }
+        <p class="dim small">{{ 'mail.accounts.readOnlyHint' | t }}</p>
+      }
+      <div class="aa-actions">
+        <button class="btn btn-primary" type="submit"><tab-icon name="check" />{{ 'mail.accounts.connect' | t }}</button>
+        <button class="btn btn-quiet" type="button" (click)="closeForm()">{{ 'mail.accounts.cancel' | t }}</button>
+        <span class="err" role="alert">{{ error() }}</span>
+      </div>
+    </form>
+  }
+
+  @if (store.accounts().length || pending()) {
+    <div class="added-wrap">
+      <span class="dim mono kicker">{{ 'mail.accounts.added' | t }}</span>
+      <ul class="added">
+        @for (account of store.accounts(); track account.id) {
+          <li>
+            <span class="acct-dot" [style.background]="account.color" aria-hidden="true"></span>
+            <span class="grow">{{ account.email }} <span class="dim">· {{ account.kind }}</span></span>
+            <tab-badge [tone]="badge(account).tone" [attr.title]="account.statusMessage ?? null">
+              @if (badge(account).tone === 'ok') {
+                <tab-icon name="check" size="ico-sm" />
+              }
+              {{ badge(account).text }}
+            </tab-badge>
+            @if (confirmRemove() === account.id) {
+              <button class="btn btn-quiet confirm" type="button" (click)="remove(account)" (blur)="cancelRemove(account.id)">{{ 'mail.accounts.removeConfirm' | t }}</button>
+            } @else {
+              <button class="icon-btn" type="button" [attr.aria-label]="'mail.accounts.remove' | t: { email: account.email }" (click)="remove(account)">
+                <tab-icon name="x" size="ico-sm" />
+              </button>
+            }
+          </li>
+        }
+        @if (pending(); as p) {
+          <li>
+            @if (p.kind === 'testing') {
+              <span class="grow">{{ p.email }}</span>
+              <span class="wait" role="status"><span class="spin-sm" aria-hidden="true"></span>{{ 'mail.accounts.testing' | t }}</span>
+            } @else if (p.kind === 'windows') {
+              <span class="grow">{{ 'mail.accounts.microsoftAccount' | t }}</span>
+              <span class="wait" role="status"><span class="spin-sm" aria-hidden="true"></span>{{ 'mail.accounts.waitingWindows' | t }}</span>
+            } @else {
+              <span class="grow">{{ 'mail.accounts.microsoftAccount' | t }}</span>
+              <span class="wait" role="status"><span class="spin-sm" aria-hidden="true"></span>{{ 'mail.accounts.waitingBrowser' | t }}</span>
+              <button class="btn btn-quiet" type="button" (click)="cancelSignIn()">{{ 'mail.accounts.cancel' | t }}</button>
+            }
+          </li>
+        }
+      </ul>
+    </div>
+  }
+
+  <div class="aa-foot">
+    <button class="btn btn-primary" type="button" [disabled]="!store.accounts().length || !!pending()" (click)="done.emit()">{{ 'mail.accounts.continue' | t }}</button>
+  </div>
+</div>

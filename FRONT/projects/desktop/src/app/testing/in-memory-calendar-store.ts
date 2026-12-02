@@ -1,28 +1,13 @@
-import { inject, Injectable, InjectionToken, signal } from '@angular/core';
+import { inject, Injectable, signal } from '@angular/core';
 
+import { CalendarStore, DISPLAY_TIME_ZONE, MoveScope, newUid } from '../calendar/calendar-store';
+import { Invite } from '../calendar/ics';
+import { Calendar, CalendarEvent, EventDraft, PartStat } from '../calendar/models';
+import { addMinutesLocal, diffMinutesLocal, formatLocal, parseLocal } from '../calendar/tz';
 import { CLOCK, Undo } from '../mail/mail-store';
-import { CalendarStore, MoveScope } from './calendar-store';
-import { Invite } from './ics';
 import { mockCalendars, mockEvents } from './mock-calendar';
-import { Calendar, CalendarEvent, EventDraft, PartStat } from './models';
-import { diffMinutesLocal, formatLocal, parseLocal, systemTimeZone, addMinutesLocal } from './tz';
 
-/** The zone the user sees the calendar in. Settings can change it at runtime. */
-export const DISPLAY_TIME_ZONE = new InjectionToken<string>('DISPLAY_TIME_ZONE', {
-  providedIn: 'root',
-  factory: () => systemTimeZone(),
-});
-
-let uidSequence = 0;
-
-/** New iCalendar UID (random, globally unique, no host name). */
-export function newUid(): string {
-  const random =
-    typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${++uidSequence}`;
-  return `${random}@tabellarius`;
-}
-
-/** Demo calendars and events. Nothing leaves the process. */
+/** Demo calendars and events for tests. Nothing leaves the process. */
 @Injectable()
 export class InMemoryCalendarStore extends CalendarStore {
   private readonly now = inject(CLOCK);

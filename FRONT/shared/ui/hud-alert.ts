@@ -91,8 +91,8 @@ import { Icon, IconName } from './icon';
       padding: 22px 24px 14px;
     }
     .hud-ic {
-      width: 46px;
-      height: 46px;
+      width: 40px;
+      height: 40px;
       flex: none;
       display: inline-flex;
       align-items: center;
@@ -102,8 +102,8 @@ import { Icon, IconName } from './icon';
       clip-path: polygon(25% 4%, 75% 4%, 100% 50%, 75% 96%, 25% 96%, 0 50%);
     }
     .hud-ic ::ng-deep .ico {
-      width: 22px;
-      height: 22px;
+      width: var(--hud-icon);
+      height: var(--hud-icon);
     }
     .hud-kick {
       display: inline-flex;

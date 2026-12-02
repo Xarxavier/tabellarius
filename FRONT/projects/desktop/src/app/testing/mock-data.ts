@@ -1,8 +1,8 @@
 // Demo mailbox used by the in-memory store until the real sync engine exists.
 // Example domains only (RFC 2606). Same content as the approved prototype.
 
-import { Account, BodyInline, BodyParagraph, Message } from './models';
-import { SecurityAssessment } from './security';
+import { Account, BodyInline, BodyParagraph, Message } from '../mail/models';
+import { SecurityAssessment } from '../mail/security';
 
 export const MOCK_ACCOUNTS: readonly Account[] = [
   { id: 'work', label: 'Work', email: 'you@example.com', kind: 'Microsoft 365', color: '#7aa2ff' },

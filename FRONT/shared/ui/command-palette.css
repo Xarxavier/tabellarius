@@ -116,8 +116,8 @@
 }
 
 .pal-ic {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   flex: none;
   border-radius: 10px;
   display: inline-flex;
@@ -128,8 +128,8 @@
 }
 
 .pal-ic ::ng-deep .ico {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 
 .pal-opt[aria-selected='true'] .pal-ic {

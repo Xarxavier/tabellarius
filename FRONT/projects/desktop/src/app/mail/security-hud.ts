@@ -1,20 +1,21 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { Badge, HudAlert, Icon } from '@tab/ui';
 
+import { I18n, TPipe } from '../i18n';
 import { FindingView } from './finding-view';
 import { MailActions } from './mail-actions';
 import { MailboxView } from './mailbox-view';
 import { Message } from './models';
-import { TECHNIQUE_LABELS } from './security';
+import { HidingTechnique, TECHNIQUE_LABELS } from './security';
 
 /** Threat-scan panel of a flagged message: findings, actions and the hidden-layer reveal. */
 @Component({
   selector: 'tab-security-hud',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Badge, FindingView, HudAlert, Icon],
+  imports: [Badge, FindingView, HudAlert, Icon, TPipe],
   template: `
     @let a = assessment();
-    <tab-hud-alert role="region" titleId="sec-title" [kicker]="kicker()" [heading]="a.headline" [summary]="a.summary">
+    <tab-hud-alert role="region" titleId="sec-title" [kicker]="kicker()" [heading]="heading()" [summary]="summary()">
       <ol class="findings">
         @for (finding of a.findings; track $index) {
           <li><tab-finding [finding]="finding" [index]="$index" /></li>
@@ -23,29 +24,29 @@ import { TECHNIQUE_LABELS } from './security';
       <div class="hud-actions">
         @if (message().folder !== 'spam') {
           <button class="btn btn-warn" type="button" (click)="actions.move([message().id], 'spam')">
-            <tab-icon name="spam" />Move to Spam
+            <tab-icon name="spam" />{{ 'mail.hud.moveToSpam' | t }}
           </button>
         }
-        <button class="btn btn-ghost" type="button" (click)="actions.report()">Report phishing</button>
-        <button class="btn btn-quiet" type="button" (click)="actions.trust(message().id)">I trust this sender</button>
+        <button class="btn btn-ghost" type="button" (click)="actions.report()">{{ 'mail.hud.report' | t }}</button>
+        <button class="btn btn-quiet" type="button" (click)="actions.trust(message().id)">{{ 'mail.hud.trust' | t }}</button>
       </div>
       @if (a.hiddenLayers.length) {
         <details class="scan" [class.fresh]="fresh()" [open]="view.revealedId() === message().id" (toggle)="onToggle($event)">
           <summary>
             <tab-icon name="eye" />
-            <span class="t">Show what was hidden<small>Decode the layers the sender hid from view</small></span>
+            <span class="t">{{ 'mail.hud.reveal' | t }}<small>{{ 'mail.hud.revealHint' | t }}</small></span>
             <tab-badge class="scan-count" tone="warn">
-              {{ a.hiddenLayers.length }} {{ a.hiddenLayers.length === 1 ? 'LAYER' : 'LAYERS' }}
+              {{ 'mail.hud.layers' | t: { n: a.hiddenLayers.length } }}
             </tab-badge>
             <tab-icon class="chev" name="chev" />
           </summary>
           <div class="scan-body">
-            <div class="scan-meta"><span>REVEAL SCAN · DECODED</span><span>RENDERED AS INERT TEXT</span></div>
+            <div class="scan-meta"><span>{{ 'mail.hud.scanDecoded' | t }}</span><span>{{ 'mail.hud.inertText' | t }}</span></div>
             @for (layer of a.hiddenLayers; track $index) {
               <div class="xray">
                 <span class="xray-n">L{{ ($index + 1).toString().padStart(2, '0') }}</span>
                 <div>
-                  <span class="tag">[hidden · {{ techniqueLabel(layer.technique) }}{{ layer.wordCount ? ' · ' + layer.wordCount + ' words' : '' }}]</span>
+                  <span class="tag">[{{ 'mail.hud.hidden' | t }} · {{ techniqueLabel(layer.technique) }}{{ layer.wordCount ? ' · ' + ('mail.hud.words' | t: { n: layer.wordCount }) : '' }}]</span>
                   @for (s of layer.segments; track $index) {
                     @if (s.kind === 'text') {
                       {{ s.text }}
@@ -56,7 +57,7 @@ import { TECHNIQUE_LABELS } from './security';
                 </div>
               </div>
             }
-            <p>Hidden content is shown as plain text. Nothing in it can run.</p>
+            <p>{{ 'mail.hud.inertNote' | t }}</p>
           </div>
         </details>
       }
@@ -67,18 +68,28 @@ import { TECHNIQUE_LABELS } from './security';
 export class SecurityHud {
   readonly message = input.required<Message>();
   protected readonly view = inject(MailboxView);
+  private readonly i18n = inject(I18n);
   protected readonly actions = inject(MailActions);
   protected readonly fresh = signal(false);
 
   protected readonly assessment = computed(() => this.message().security!);
   protected readonly kicker = computed(() => {
     const a = this.assessment();
-    const n = a.findings.length;
-    return `THREAT SCAN · ${a.verdict === 'suspicious' ? 'SUSPICIOUS' : 'CAUTION'} · ${n} ${n === 1 ? 'SIGNAL' : 'SIGNALS'}`;
+    return this.i18n.t('mail.hud.kicker', {
+      verdict: this.i18n.t(a.verdict === 'suspicious' ? 'mail.badge.suspicious' : 'mail.badge.caution'),
+      signals: this.i18n.t('mail.hud.signals', { n: a.findings.length }),
+    });
   });
+  // Built from the verdict: the assessment's own headline and summary are English from Rust.
+  protected readonly heading = computed(() =>
+    this.i18n.t(this.assessment().verdict === 'suspicious' ? 'mail.hud.heading.suspicious' : 'mail.hud.heading.caution'),
+  );
+  protected readonly summary = computed(() =>
+    this.i18n.t(this.assessment().verdict === 'suspicious' ? 'mail.hud.summary.suspicious' : 'mail.hud.summary.caution'),
+  );
 
-  protected techniqueLabel(technique: keyof typeof TECHNIQUE_LABELS): string {
-    return TECHNIQUE_LABELS[technique];
+  protected techniqueLabel(technique: HidingTechnique): string {
+    return this.i18n.t(TECHNIQUE_LABELS[technique]);
   }
 
   protected onToggle(event: Event): void {

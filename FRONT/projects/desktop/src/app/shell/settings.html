@@ -1,123 +1,153 @@
 <div class="set-wrap">
   <div class="set-top">
-    <button class="btn btn-quiet" type="button" (click)="back.emit()"><tab-icon name="back" />Back to mail</button>
-    <h1>Settings</h1>
+    <button class="btn btn-quiet" type="button" (click)="back.emit()"><tab-icon name="back" />{{ 'settings.back' | t }}</button>
+    <h1>{{ 'settings.title' | t }}</h1>
   </div>
 
   <section class="set-sec" aria-labelledby="s-acc">
-    <h2 id="s-acc">Accounts</h2>
+    <h2 id="s-acc">{{ 'settings.accounts' | t }}</h2>
     @for (account of store.accounts(); track account.id) {
       <div class="acct-row">
         <span class="orb" [style.--c]="account.color" aria-hidden="true">{{ account.label.charAt(0) }}</span>
         <span class="grow">{{ account.label }} · {{ account.email }} <span class="dim">· {{ account.kind }}</span></span>
-        <tab-badge tone="ok">CONNECTED</tab-badge>
+        <tab-badge [tone]="badge(account).tone" [attr.title]="account.statusMessage ?? null">{{ badge(account).key | t }}</tab-badge>
+        @if (confirmRemove() === account.id) {
+          <button class="btn btn-quiet confirm" type="button" (click)="removeAccount(account)" (blur)="cancelRemove(account.id)">{{ 'settings.removeConfirm' | t }}</button>
+        } @else {
+          <button class="icon-btn" type="button" [attr.aria-label]="'settings.remove' | t: { a: account.email }" (click)="removeAccount(account)">
+            <tab-icon name="x" size="ico-sm" />
+          </button>
+        }
       </div>
     }
-    <button class="btn btn-ghost start" type="button" (click)="addAccount()"><tab-icon name="plus" />Add account</button>
+    <button class="btn btn-ghost start" type="button" (click)="addAccount()"><tab-icon name="plus" />{{ 'settings.addAccount' | t }}</button>
   </section>
 
   <section class="set-sec" aria-labelledby="s-vault">
-    <h2 id="s-vault">Vault</h2>
+    <h2 id="s-vault">{{ 'settings.vault' | t }}</h2>
     <div class="vault-row">
       <tab-icon class="accent" [name]="vault.state() === 'locked' ? 'lock' : 'unlock'" size="ico-lg" />
       <div class="grow">
-        <strong>{{ vault.state() === 'locked' ? 'Locked' : 'Unlocked' }}</strong>
-        <p class="muted">Account passwords and tokens are encrypted on this PC with your passphrase. We can’t recover it.</p>
+        <strong>{{ (vault.state() === 'locked' ? 'settings.locked' : 'settings.unlocked') | t }}</strong>
+        <p class="muted">{{ 'settings.vaultText' | t }}</p>
       </div>
-      <button class="btn btn-ghost" type="button" (click)="lock.emit()"><tab-icon name="lock" />Lock now</button>
+      <button class="btn btn-ghost" type="button" (click)="lock.emit()"><tab-icon name="lock" />{{ 'settings.lockNow' | t }}</button>
     </div>
   </section>
 
   <section class="set-sec" aria-labelledby="s-sec">
-    <h2 id="s-sec">Security level</h2>
+    <h2 id="s-sec">{{ 'settings.securityLevel' | t }}</h2>
     <fieldset>
-      <legend class="sr-only">Security level</legend>
+      <legend class="sr-only">{{ 'settings.securityLevel' | t }}</legend>
       <div class="opts">
         @for (level of levels; track level.id) {
           <label class="opt">
             <input type="radio" name="level" [value]="level.id" [checked]="shell.securityLevel() === level.id" (change)="setLevel(level.id)" />
-            <span>{{ level.title }}<small>{{ level.text }}</small></span>
+            <span>{{ level.title | t }}<small>{{ level.text | t }}</small></span>
           </label>
         }
       </div>
     </fieldset>
   </section>
 
+  <section class="set-sec" aria-labelledby="s-lang">
+    <h2 id="s-lang">{{ 'settings.language' | t }}</h2>
+    <fieldset>
+      <legend class="sr-only">{{ 'settings.language' | t }}</legend>
+      <div class="opts">
+        <label class="opt">
+          <input type="radio" name="language" value="system" [checked]="i18n.preference() === 'system'" (change)="setLanguage('system')" />
+          <span
+            >{{ 'settings.languageSystem' | t
+            }}<small>{{ 'settings.languageSystemText' | t: { l: languageNames[i18n.systemLanguage()] } }}</small></span
+          >
+        </label>
+        @for (language of languages; track language) {
+          <label class="opt" [lang]="language">
+            <input type="radio" name="language" [value]="language" [checked]="i18n.preference() === language" (change)="setLanguage(language)" />
+            <span>{{ languageNames[language] }}<small>{{ languageSample(language) }}</small></span>
+          </label>
+        }
+      </div>
+    </fieldset>
+    <p class="muted small">{{ 'settings.languageNote' | t }}</p>
+  </section>
+
   <section class="set-sec" aria-labelledby="s-privacy">
-    <h2 id="s-privacy">Privacy &amp; statistics</h2>
+    <h2 id="s-privacy">{{ 'settings.privacy' | t }}</h2>
     @if (stats(); as info) {
       @if (info.available) {
         <label class="set-line" [attr.title]="statsTooltip(info.fields)">
           <input type="checkbox" [checked]="info.enabled" (change)="setStats($event)" aria-describedby="stats-what" />
-          Send anonymous usage statistics
+          {{ 'settings.statsSwitch' | t }}
         </label>
         <div id="stats-what" class="muted small">
-          <p>Helps us know how many people use Tabellarius and which versions are still running. Only this is sent:</p>
+          <p>{{ 'settings.statsWhy' | t }}</p>
           <ul class="fields">
             @for (field of info.fields; track field) {
               <li>{{ field }}</li>
             }
           </ul>
-          <p>Never your name, accounts, addresses, mail, IP-based location or computer name. Turning it off stops sending immediately.</p>
+          <p>{{ 'settings.statsNever' | t }}</p>
         </div>
       } @else {
-        <p class="muted small">This build does not include usage statistics: nothing is ever sent.</p>
+        <p class="muted small">{{ 'settings.statsNotInBuild' | t }}</p>
       }
     } @else {
-      <p class="muted small">Usage statistics are only sent by the desktop app.</p>
+      <p class="muted small">{{ 'settings.statsDesktopOnly' | t }}</p>
     }
     <p class="muted small">
-      Your mail and calendar stay on this PC.
+      {{ 'settings.staysLocal' | t }}
       @if (privacyUrl(); as url) {
-        <button class="btn btn-quiet start" type="button" [attr.title]="url" (click)="openPrivacyPolicy()"><tab-icon name="shieldOk" />Privacy policy</button>
+        <button class="btn btn-quiet start" type="button" [attr.title]="url" (click)="openPrivacyPolicy()"><tab-icon name="shieldOk" />{{ 'settings.privacyPolicy' | t }}</button>
       } @else {
-        The privacy policy is published at /privacy on the Tabellarius website.
+        {{ 'settings.privacyPolicyWhere' | t }}
       }
     </p>
   </section>
 
   <section class="set-sec" aria-labelledby="s-cal">
-    <h2 id="s-cal">Calendar</h2>
+    <h2 id="s-cal">{{ 'settings.calendar' | t }}</h2>
     <label class="set-line">
-      Show times in
+      {{ 'settings.showTimesIn' | t }}
       <select class="tz" (change)="setTimeZone($event)">
         @for (zone of zones(); track zone) {
           <option [value]="zone" [selected]="zone === calendar.displayTz()">{{ zone }}</option>
         }
       </select>
     </label>
-    <p class="muted small">Events keep their own time zone; they are shown converted to this one. Weeks start on Monday.</p>
+    <p class="muted small">{{ 'settings.calendarNote' | t }}</p>
   </section>
 
   <section class="set-sec" aria-labelledby="s-look">
-    <h2 id="s-look">Appearance</h2>
+    <h2 id="s-look">{{ 'settings.appearance' | t }}</h2>
     <fieldset>
-      <legend>Edge light</legend>
+      <legend>{{ 'settings.edgeLight' | t }}</legend>
       <div class="swatches">
         @for (accent of accents; track accent.id) {
           <label class="sw">
             <input class="sr-only" type="radio" name="accent" [value]="accent.id" [checked]="appearance.accent() === accent.id" (change)="setAccent(accent.id)" />
             <span class="dotc" [style.background]="swatch(accent.colors)"></span>
-            {{ accent.label }}
+            {{ accentLabel(accent.id) | t }}
           </label>
         }
       </div>
     </fieldset>
     <label class="set-line">
-      Glow intensity
+      {{ 'settings.glow' | t }}
       <input type="range" min="0" max="1" step="0.05" [value]="appearance.glow()" (input)="setGlow($event)" />
     </label>
     <label class="set-line">
       <input type="checkbox" [checked]="appearance.starDrift()" (change)="setDrift($event)" />
-      Drifting star field in the background
+      {{ 'settings.starDrift' | t }}
     </label>
     <fieldset>
-      <legend>Density</legend>
+      <legend>{{ 'settings.density' | t }}</legend>
       <div class="opts two">
         @for (density of densities; track density.id) {
           <label class="opt">
             <input type="radio" name="density" [value]="density.id" [checked]="appearance.density() === density.id" (change)="setDensity(density.id)" />
-            <span>{{ density.title }}<small>{{ density.text }}</small></span>
+            <span>{{ density.title | t }}<small>{{ density.text | t }}</small></span>
           </label>
         }
       </div>

@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Tabellarius is a free, open-source (MIT) desktop mail client for Windows that replaces Outlook with a security-first design: read-only access to IMAP and Microsoft mailboxes, phishing and hidden-content detection, an encrypted credential vault, and sanitized mail exposed to the Maiordomus assistant. Sibling project of Maiordomus; same conventions where they apply.
+Tabellarius is a free, open-source (MIT) desktop mail client for Windows that replaces Outlook with a security-first design: IMAP/SMTP and Microsoft (Graph) accounts, every message passed through a phishing and hidden-content detector and shown as text only, secrets only in the Windows Credential Manager, and sanitized mail exposed to the Maiordomus assistant (read-only). Sibling project of Maiordomus; same conventions where they apply.
 
-Status: foundation only — the website (landing, download page, OIDC sign-in) and the desktop app scaffold. No pricing or plans anywhere: the product is free. Contracts between website, frontend, desktop app and the identity provider live in `docs/ARCHITECTURE.md`; self-hosting in `infra/README.md`.
+Status: early development — the website (landing, download page, OIDC sign-in) and a working desktop mail client (real IMAP/SMTP and Microsoft accounts through the mail engine in `crates/tabellarius-mail`, detector in `crates/tabellarius-mail-security`, local SQLite cache, Microsoft calendar). Desktop platform sign-in is still a stub. No pricing or plans anywhere: the product is free. Contracts between website, frontend, desktop app and the identity provider live in `docs/ARCHITECTURE.md`; self-hosting in `infra/README.md`.
 
 ## System shape
 
@@ -34,7 +34,7 @@ Hexagonal, feature-sliced:
 
 ## Feature notes
 
-- **Calendar** (desktop, `FRONT/projects/desktop/src/app/calendar`): RFC 5545 model (UID, TZID, RRULE, EXDATE, RECURRENCE-ID overrides), `CalendarStore` port mirroring `MailStore` (in-memory now; CalDAV / Microsoft Graph later). Recurrence expands on the event's wall clock in its zone. Invitations (`Message.invite`, text/calendar) are parsed defensively in `calendar/ics.ts` (size/line/field limits, errors as values) and never auto-added; flagged messages cannot be answered.
+- **Calendar** (desktop, `FRONT/projects/desktop/src/app/calendar`): RFC 5545 model (UID, TZID, RRULE, EXDATE, RECURRENCE-ID overrides), `CalendarStore` port mirroring `MailStore` (Microsoft Graph through the mail engine; CalDAV later; in-memory only in tests). Recurrence expands on the event's wall clock in its zone. Invitations (`Message.invite`, text/calendar) are parsed defensively in `calendar/ics.ts` (size/line/field limits, errors as values) and never auto-added; flagged messages cannot be answered.
 - **Usage statistics**: on by default, one switch to turn off (desktop Settings › Privacy & statistics); exactly five fields; endpoint compiled in only with `TABELLARIUS_STATS_URL`. Server: `POST /api/telemetry/events`, admin page `/admin/stats` for `ADMIN_EMAILS`. Contract in docs/ARCHITECTURE.md; disclosure in README "Privacy & statistics" — keep both in sync with any change to what is sent. Switching to opt-in = `DEFAULT_USAGE_STATS = false` (`stats/settings.rs`) + mount `tab-stats-prompt`.
 - **Privacy policy**: `/privacy` + `/es/privacy` (text in `FRONT/projects/web/src/app/content/privacy.ts`), operator details only from `SITE_OPERATOR_*` via `GET /api/legal/operator`. Must match what the code does; update it (both languages) with any change to collected or kept data.
 - **Microsoft Store**: MSIX via `scripts/package-msix.ps1` (manifest template + assets in `apps/desktop/msix`); package identity only from `TABELLARIUS_MSIX_*` env vars, never committed; Store builds unsigned (the Store signs). The desktop app writes only to its local data folder (`app_local_data_dir`), never the install dir.

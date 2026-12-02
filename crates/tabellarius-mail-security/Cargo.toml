@@ -1,0 +1,20 @@
+[package]
+name = "tabellarius-mail-security"
+description = "Mail security pipeline: MIME parsing, sanitized text bodies and the hidden-content / phishing detector."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ego-tree = "0.11"
+mail-parser = "1.0.3"
+scraper = { version = "0.29", default-features = false }
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

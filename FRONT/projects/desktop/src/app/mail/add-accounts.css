@@ -1,0 +1,275 @@
+/* Step 2 of design/mockups/app-signin.html, in the Glass HUD tokens. */
+:host {
+  flex: 1;
+  min-width: 0;
+  border-radius: var(--hud-radius-xl);
+  overflow-y: auto;
+  padding: 48px 36px 32px;
+}
+
+.aa-wrap {
+  max-width: 560px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+h1 {
+  font-size: 28px;
+  letter-spacing: -0.02em;
+}
+
+.providers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.provider {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 18px;
+  min-height: 120px;
+  border-radius: var(--hud-radius-l);
+  border: 1px solid var(--hud-line-2);
+  background: var(--hud-tint);
+  color: var(--hud-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.provider:hover:not(:disabled),
+.provider[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--hud-accent-1) 55%, transparent);
+  background: var(--hud-tint-hover);
+}
+
+.provider:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.provider tab-icon {
+  color: var(--hud-accent-1);
+}
+
+.provider strong {
+  font-family: var(--hud-font-ui);
+  font-weight: 600;
+}
+
+.provider span {
+  font-size: 12.5px;
+  color: var(--hud-text-3);
+}
+
+.aa-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Microsoft sign-in choices: accounts connected to Windows, then the browser. */
+.ms-choices {
+  gap: 8px;
+}
+
+.ms-choice {
+  justify-content: flex-start;
+  text-align: left;
+  min-width: 0;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+fieldset.field {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.field label,
+.field legend {
+  padding: 0;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.field legend {
+  margin-bottom: 8px;
+}
+
+.input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 6px 0 14px;
+  border-radius: var(--hud-radius-m);
+  background: var(--hud-well);
+  border: 1px solid var(--hud-line-2);
+  min-width: 0;
+}
+
+.input:focus-within,
+select.input:focus {
+  border-color: var(--hud-accent-1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--hud-accent-1) 18%, transparent);
+  outline: none;
+}
+
+.input input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  color: var(--hud-text);
+  font-size: 15px;
+}
+
+.input input:focus {
+  outline: none;
+}
+
+.input input::placeholder {
+  color: var(--hud-text-3);
+}
+
+select.input {
+  color: var(--hud-text);
+  cursor: pointer;
+}
+
+select.input option {
+  background: var(--hud-popover);
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.srv {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px 120px;
+  gap: 8px;
+}
+
+.small {
+  font-size: 13px;
+}
+
+.note {
+  display: flex;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--hud-radius-m);
+  border: 1px solid var(--hud-warn-line);
+  background: var(--hud-warn-bg);
+  color: var(--hud-warn-text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.note tab-icon {
+  color: var(--hud-warn);
+  margin-top: 1px;
+}
+
+.aa-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.err {
+  color: var(--hud-risk);
+  font-size: 13px;
+}
+
+.added-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kicker {
+  font-size: 12px;
+  letter-spacing: 0.06em;
+}
+
+.added {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.added li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 50px;
+  padding: 6px 8px 6px 14px;
+  border-radius: var(--hud-radius-m);
+  background: var(--hud-well);
+  border: 1px solid var(--hud-line);
+  font-size: 14px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acct-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.confirm {
+  color: var(--hud-risk);
+}
+
+.wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--hud-font-mono);
+  font-size: 12px;
+  color: var(--hud-text-2);
+}
+
+.spin-sm {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid var(--hud-line-2);
+  border-top-color: var(--hud-accent-1);
+  animation: hud-spin 0.9s linear infinite;
+}
+
+.aa-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 16px;
+  border-top: 1px solid var(--hud-line);
+}

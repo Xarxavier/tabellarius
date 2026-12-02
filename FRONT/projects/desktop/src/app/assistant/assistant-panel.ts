@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import { Badge, Icon } from '@tab/ui';
 
+import { I18n, TPipe } from '../i18n';
 import { ConfusableText } from '../mail/confusable-text';
 import { formatListTime } from '../mail/mail-queries';
 import { CLOCK, MailStore } from '../mail/mail-store';
@@ -23,8 +24,13 @@ import { AssistantService } from './assistant.service';
 @Component({
   selector: 'tab-assistant-panel',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Badge, ConfusableText, Icon],
-  host: { class: 'glass edge', role: 'complementary', 'aria-label': 'Assistant', '(keydown.escape)': 'onEscape($event)' },
+  imports: [Badge, ConfusableText, Icon, TPipe],
+  host: {
+    class: 'glass edge',
+    role: 'complementary',
+    '[attr.aria-label]': 'regionLabel()',
+    '(keydown.escape)': 'onEscape($event)',
+  },
   templateUrl: './assistant-panel.html',
   styleUrl: './assistant-panel.css',
 })
@@ -34,6 +40,8 @@ export class AssistantPanel {
   private readonly view = inject(MailboxView);
   private readonly now = inject(CLOCK);
   private readonly injector = inject(Injector);
+  private readonly i18n = inject(I18n);
+  protected readonly regionLabel = computed(() => this.i18n.t('assistant.title'));
   readonly collapse = output<void>();
 
   private readonly feedEl = viewChild.required<ElementRef<HTMLElement>>('feed');
@@ -49,6 +57,13 @@ export class AssistantPanel {
       flagged: messages.filter((m) => isFlaggedBySecurity(m) && (m.folder === 'inbox' || m.folder === 'spam')),
     };
   });
+
+  /** "You have {unread} across {accounts}." with the unread count left as a slot (rendered bold). */
+  protected readonly unreadSentence = computed(() =>
+    this.i18n.parts('assistant.unreadAcross', {
+      accounts: this.i18n.t('assistant.accountCount', { n: this.summary().accounts }),
+    }),
+  );
 
   constructor() {
     afterNextRender(() => this.askInput().nativeElement.focus());
@@ -70,7 +85,7 @@ export class AssistantPanel {
   }
 
   protected time(m: Message): string {
-    return formatListTime(m.date, this.now());
+    return formatListTime(m.date, this.now(), this.i18n.locale());
   }
 
   protected targetOf(id: string): Message | undefined {

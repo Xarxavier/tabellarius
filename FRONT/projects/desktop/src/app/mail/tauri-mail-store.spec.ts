@@ -1,0 +1,275 @@
+import { TestBed } from '@angular/core/testing';
+import { ToastService } from '@tab/ui';
+
+import { TauriBridge } from '../tauri-bridge';
+import { TEST_NOW } from '../testing';
+import { FakeTauriBridge } from '../testing/fake-tauri-bridge';
+import { AccountDto, formatSize, MessageBodyDto, MessageDto } from './mail-dto';
+import { MailActions } from './mail-actions';
+import { CLOCK, Draft, MailStore, SYNC_DURATION_MS } from './mail-store';
+import { Message } from './models';
+import { TauriMailStore, UNDO_WINDOW_MS } from './tauri-mail-store';
+
+const UNDO_MS = 20;
+const settle = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function account(partial: Partial<AccountDto> = {}): AccountDto {
+  return {
+    id: 'a1',
+    label: 'Work',
+    email: 'you@example.com',
+    kind: 'IMAP',
+    color: '#7aa2ff',
+    provider: 'imap',
+    canModify: true,
+    canSend: true,
+    status: 'connected',
+    statusMessage: null,
+    ...partial,
+  };
+}
+
+function message(partial: Partial<MessageDto> = {}): MessageDto {
+  return {
+    id: 'm1',
+    accountId: 'a1',
+    folder: 'inbox',
+    date: '2026-11-18T10:00:00Z',
+    from: { name: 'Ana', email: 'ana@example.com' },
+    to: 'you@example.com',
+    cc: '',
+    subject: 'Hello',
+    preview: 'Short preview',
+    bodyLoaded: false,
+    unread: true,
+    flagged: false,
+    verified: true,
+    attachments: [{ index: 0, name: 'policy.pdf', size: 1.2 * 1024 * 1024, contentType: 'application/pdf', blockedReason: null }],
+    images: [],
+    security: null,
+    invite: null,
+    trusted: false,
+    draftText: null,
+    ...partial,
+  };
+}
+
+const DRAFT: Draft = { accountId: 'a1', to: 'bo@example.com', cc: '', subject: 'Plan', text: 'See you.' };
+
+describe('TauriMailStore', () => {
+  let bridge: FakeTauriBridge;
+  let accounts: AccountDto[];
+  let messages: MessageDto[];
+
+  async function setUp(): Promise<MailStore> {
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: TauriBridge, useValue: bridge },
+        { provide: MailStore, useClass: TauriMailStore },
+        { provide: UNDO_WINDOW_MS, useValue: UNDO_MS },
+        { provide: SYNC_DURATION_MS, useValue: 0 },
+        { provide: CLOCK, useValue: () => TEST_NOW },
+      ],
+    });
+    const store = TestBed.inject(MailStore);
+    await store.ready();
+    return store;
+  }
+
+  const toastTexts = () => TestBed.inject(ToastService).toasts().map((t) => t.message);
+  const byId = (store: MailStore, id: string): Message | undefined => store.messages().find((m) => m.id === id);
+
+  beforeEach(() => {
+    bridge = new FakeTauriBridge();
+    accounts = [account()];
+    messages = [message(), message({ id: 'm2', folder: 'trash', subject: 'Old', unread: false, attachments: [] })];
+    bridge.handlers['mail_accounts'] = () => accounts;
+    bridge.handlers['mail_messages'] = () => messages;
+  });
+
+  afterEach(() => TestBed.inject(ToastService).clear());
+
+  it('loads accounts and messages; bodies start as the preview', async () => {
+    const store = await setUp();
+    expect(store.loaded()).toBe(true);
+    expect(store.accounts().map((a) => a.email)).toEqual(['you@example.com']);
+    const m1 = byId(store, 'm1')!;
+    expect(m1.date.toISOString()).toBe('2026-11-18T10:00:00.000Z');
+    expect(m1.bodyLoaded).toBe(false);
+    expect(m1.body).toEqual([{ inlines: [{ kind: 'text', text: 'Short preview' }] }]);
+    expect(m1.attachments).toEqual([{ index: 0, name: 'policy.pdf', size: '1.2 MB' }]);
+  });
+
+  it('formats sizes like the UI always did', () => {
+    expect(formatSize(412 * 1024)).toBe('412 KB');
+    expect(formatSize(3.4 * 1024 * 1024)).toBe('3.4 MB');
+    expect(formatSize(12)).toBe('12 B');
+  });
+
+  it('marks read at once and calls the command', async () => {
+    const store = await setUp();
+    store.markRead(['m1'], true);
+    expect(byId(store, 'm1')!.unread).toBe(false);
+    expect(bridge.callsOf('mail_mark_read')).toEqual([{ ids: ['m1'], read: true }]);
+  });
+
+  it('reverts a failed mark-as-read and says why', async () => {
+    const store = await setUp();
+    bridge.fail('mail_mark_read', 'The server is unreachable');
+    store.markRead(['m1'], true);
+    expect(byId(store, 'm1')!.unread).toBe(false);
+    await settle();
+    expect(byId(store, 'm1')!.unread).toBe(true);
+    expect(toastTexts()).toContain('Couldn’t mark as read: The server is unreachable');
+  });
+
+  it('moves, and undo moves back', async () => {
+    const store = await setUp();
+    const { undo, deletedPermanently } = store.move(['m1'], 'archive');
+    expect(deletedPermanently).toBe(0);
+    expect(byId(store, 'm1')!.folder).toBe('archive');
+    expect(bridge.callsOf('mail_move')).toEqual([{ ids: ['m1'], target: 'archive' }]);
+    undo();
+    undo();
+    expect(byId(store, 'm1')!.folder).toBe('inbox');
+    expect(bridge.callsOf('mail_move')).toEqual([
+      { ids: ['m1'], target: 'archive' },
+      { ids: ['m1'], target: 'inbox' },
+    ]);
+  });
+
+  it('deletes from Trash only when the undo window has passed', async () => {
+    const store = await setUp();
+    const { deletedPermanently } = store.move(['m2'], 'trash');
+    expect(deletedPermanently).toBe(1);
+    expect(byId(store, 'm2')).toBeUndefined();
+    expect(bridge.callsOf('mail_delete_permanently')).toEqual([]);
+    // A reload while waiting doesn't bring it back.
+    bridge.emit('mail://changed');
+    await settle();
+    expect(byId(store, 'm2')).toBeUndefined();
+    await settle(UNDO_MS + 10);
+    expect(bridge.callsOf('mail_delete_permanently')).toEqual([{ ids: ['m2'] }]);
+  });
+
+  it('undo cancels a permanent delete', async () => {
+    const store = await setUp();
+    const { undo } = store.move(['m2'], 'trash');
+    undo();
+    expect(byId(store, 'm2')!.folder).toBe('trash');
+    await settle(UNDO_MS + 10);
+    expect(bridge.callsOf('mail_delete_permanently')).toEqual([]);
+  });
+
+  it('sends when the undo window has passed, replacing the draft with the Sent copy', async () => {
+    messages = [...messages, message({ id: 'd1', folder: 'drafts', draftText: 'See you.', unread: false })];
+    bridge.handlers['mail_send'] = () => message({ id: 's1', folder: 'sent', subject: 'Plan', unread: false });
+    const store = await setUp();
+    store.send({ ...DRAFT, draftId: 'd1' });
+    expect(byId(store, 'd1')).toBeUndefined();
+    expect(store.messages().some((m) => m.folder === 'sent' && m.subject === 'Plan')).toBe(true);
+    expect(bridge.callsOf('mail_send')).toEqual([]);
+    await settle(UNDO_MS + 10);
+    expect(bridge.callsOf('mail_send')).toEqual([{ draft: { ...DRAFT, draftId: 'd1' } }]);
+    const sent = store.messages().filter((m) => m.folder === 'sent');
+    expect(sent.map((m) => m.id)).toEqual(['s1']);
+  });
+
+  it('undo send cancels it and restores the draft', async () => {
+    messages = [...messages, message({ id: 'd1', folder: 'drafts', draftText: 'See you.', unread: false })];
+    const store = await setUp();
+    const undo = store.send({ ...DRAFT, draftId: 'd1' });
+    undo();
+    expect(byId(store, 'd1')!.folder).toBe('drafts');
+    expect(store.messages().some((m) => m.folder === 'sent')).toBe(false);
+    await settle(UNDO_MS + 10);
+    expect(bridge.callsOf('mail_send')).toEqual([]);
+  });
+
+  it('keeps an unsent new message as a draft when sending fails', async () => {
+    bridge.fail('mail_send', 'Authentication failed');
+    bridge.handlers['mail_save_draft'] = () => message({ id: 'd9', folder: 'drafts', draftText: 'See you.', unread: false });
+    const store = await setUp();
+    store.send(DRAFT);
+    await settle(UNDO_MS + 10);
+    expect(store.messages().some((m) => m.folder === 'sent')).toBe(false);
+    expect(bridge.callsOf('mail_save_draft')).toEqual([{ draft: DRAFT }]);
+    expect(toastTexts()).toContain('Not sent: Authentication failed. It’s in Drafts.');
+  });
+
+  it('refuses changes on read-only accounts, with a clear toast from the actions', async () => {
+    accounts = [account({ canModify: false })];
+    const store = await setUp();
+    store.markRead(['m1'], true);
+    store.move(['m1'], 'archive');
+    store.toggleFlag('m1');
+    expect(byId(store, 'm1')).toMatchObject({ unread: true, folder: 'inbox', flagged: false });
+    expect(bridge.calls.map((c) => c.command).filter((c) => c !== 'mail_accounts' && c !== 'mail_messages')).toEqual([]);
+
+    TestBed.inject(MailActions).archive(['m1']);
+    expect(toastTexts()).toEqual(['you@example.com is connected read-only: messages can’t be changed from Tabellarius']);
+  });
+
+  it('won’t send from an account that can’t send', async () => {
+    accounts = [account({ canSend: false })];
+    const store = await setUp();
+    store.send(DRAFT);
+    await settle(UNDO_MS + 10);
+    expect(bridge.callsOf('mail_send')).toEqual([]);
+    expect(store.messages().some((m) => m.folder === 'sent')).toBe(false);
+  });
+
+  it('forwards sync progress events and stops listening afterwards', async () => {
+    const progress = [{ accountId: 'a1', fraction: 0.5, stage: 'headers' as const, fetched: 10, total: 20 }];
+    bridge.handlers['mail_sync'] = async () => {
+      bridge.emit('mail://sync-progress', progress);
+      return { added: 3 };
+    };
+    const store = await setUp();
+    const seen: unknown[] = [];
+    const result = await store.sync((p) => seen.push(p));
+    expect(result).toEqual({ added: 3 });
+    expect(seen).toEqual([progress]);
+    expect(bridge.listenerCount('mail://sync-progress')).toBe(0);
+  });
+
+  it('loads the full body once, and keeps it over reloads', async () => {
+    const body: MessageBodyDto = {
+      body: [{ inlines: [{ kind: 'text', text: 'Full text' }, { kind: 'blockedLink', text: 'example.com/x' }] }],
+      security: null,
+      attachments: [{ index: 0, name: 'a.exe', size: 2048, contentType: 'application/octet-stream', blockedReason: 'Blocked · program' }],
+      images: [{ source: 'img.example.com' }],
+      invite: null,
+      verified: false,
+    };
+    bridge.handlers['mail_message_body'] = () => body;
+    const store = await setUp();
+    await Promise.all([store.loadBody('m1'), store.loadBody('m1')]);
+    expect(bridge.callsOf('mail_message_body')).toEqual([{ id: 'm1' }]);
+    const m1 = byId(store, 'm1')!;
+    expect(m1.bodyLoaded).toBe(true);
+    expect(m1.body).toEqual(body.body);
+    expect(m1.attachments).toEqual([{ index: 0, name: 'a.exe', size: '2 KB', blockedReason: 'Blocked · program' }]);
+    expect(m1.verified).toBe(false);
+
+    bridge.emit('mail://changed');
+    await settle();
+    expect(byId(store, 'm1')!.body).toEqual(body.body);
+  });
+
+  it('reloads when the desktop side says mail changed', async () => {
+    const store = await setUp();
+    messages = [message({ id: 'm3', subject: 'New' })];
+    bridge.emit('mail://changed');
+    await settle();
+    expect(store.messages().map((m) => m.id)).toEqual(['m3']);
+  });
+
+  it('saves attachments through the desktop side', async () => {
+    bridge.handlers['mail_save_attachment'] = () => ({ fileName: 'policy (1).pdf' });
+    const store = await setUp();
+    const name = await store.saveAttachment('m1', byId(store, 'm1')!.attachments[0]!);
+    expect(name).toBe('policy (1).pdf');
+    expect(bridge.callsOf('mail_save_attachment')).toEqual([{ id: 'm1', index: 0 }]);
+  });
+});

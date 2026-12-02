@@ -12,13 +12,15 @@ This document is the contract between the website host, the web frontend, the de
 | `crates/tabellarius-infrastructure-oidc` | Server | OpenID Connect adapter (confidential client). |
 | `crates/tabellarius-mock-oidc` | Tests / local dev only | Tiny OpenID Connect issuer. Never deployed. |
 | `apps/web` (`tabellarius-web`) | Server | Composition root of the website: axum + tokio, `/auth/**`, `/api/**`, health, static frontend. |
-| `apps/desktop/src-tauri` (`tabellarius-desktop`) | User's Windows PC | Tauri 2 desktop mail client. Scaffold only for now. |
+| `crates/tabellarius-mail` | User's Windows PC | Mail engine: accounts, secrets (Credential Manager), SQLite cache, IMAP/SMTP and Microsoft Graph sync, actions, calendar. |
+| `crates/tabellarius-mail-security` | User's Windows PC | Security pipeline: MIME parsing, sanitized text bodies, hidden-content / phishing detector. |
+| `apps/desktop/src-tauri` (`tabellarius-desktop`) | User's Windows PC | Tauri 2 desktop mail client: composition root of the mail engine, Tauri commands and events. |
 | `FRONT/projects/web` | Browser | Angular website: landing, download page, account panel. Same origin as the API. |
-| `FRONT/projects/desktop` | Desktop webview | Angular UI of the desktop app (placeholder shell). |
+| `FRONT/projects/desktop` | Desktop webview | Angular UI of the desktop app (Glass HUD). |
 
 ```
 apps/web ──► application ◄── infrastructure-{postgres,memory,oidc}
-apps/desktop ──► application        (adapters are chosen only in the apps)
+apps/desktop ──► application, mail ──► mail-security   (adapters are chosen only in the apps)
 ```
 
 ### Why one Angular workspace with two applications
@@ -143,20 +145,39 @@ The admin page is `/admin/stats` in the website (not linked, `noindex`): tiles, 
 
 ## Desktop app
 
-`apps/desktop` is a Tauri 2 app whose UI is `FRONT/projects/desktop`: the full "Glass HUD" shell (custom title bar with the Ctrl+K command bar, icon dock with account orbs, folder pills, stacked message cards, reading sheet with the security HUD, compose, sync overlay with the gyroscope loader, assistant panel with confirmation cards, settings, vault lock screen, empty states) running on **mock data**. Mail access (IMAP and Microsoft, read-only, encrypted credential vault, the detector) comes later behind the same ports. The Rust side has one command (`sign_in`, stubbed) and the window permissions of the custom title bar.
+`apps/desktop` is a Tauri 2 app whose UI is `FRONT/projects/desktop`: the full "Glass HUD" shell (custom title bar with the Ctrl+K command bar, icon dock with account orbs, folder pills, stacked message cards, reading sheet with the security HUD, compose, sync overlay with the gyroscope loader, assistant panel with confirmation cards, settings, vault lock screen, empty states) backed by the mail engine through Tauri commands (see "Mail engine"). The shipped build contains no sample data: the first run shows the add-account flow. Demo data and in-memory stores live under `FRONT/projects/desktop/src/app/testing/` and are imported by tests only. The vault lock screen is still a UI lock (`InMemoryVault`); secrets are protected by the Windows Credential Manager.
 
 ### Desktop UI structure (`FRONT/projects/desktop/src/app`)
 
 | Piece | Role |
 |---|---|
 | `mail/mail-store.ts` — `MailStore` (abstract class, DI token) | Mailbox port: accounts, messages (signals), `move`/`markRead`/`setTrusted`/`saveDraft`/`discardDraft`/`send` (each returns an undo), `sync(onProgress)`. |
-| `mail/in-memory-mail-store.ts` | Demo implementation with the prototype's data plus a 4,000-message archive. Replaced by a Tauri-command-backed store over the Rust sync engine. |
-| `vault/vault.ts` — `Vault` | Vault port (`state`, `unlock`, `lock`); `InMemoryVault` accepts any non-empty passphrase. |
+| `mail/tauri-mail-store.ts`, `calendar/tauri-calendar-store.ts` | The stores over the Tauri commands (`tauri-bridge.ts`, fakeable in tests): optimistic changes that revert with a toast on failure; permanent deletes, sends, draft discards and event deletes wait for the toast's undo window (`TOAST_LIFETIME_MS`) before the command runs, so Undo really cancels. |
+| `mail/add-accounts.*`, `mail/mail-accounts.ts` | First-run / Settings add-account flow (Microsoft, Gmail, other IMAP/SMTP) and account removal. |
+| `testing/` | In-memory stores and demo data, for unit tests only. |
+| `vault/vault.ts` — `Vault` | App lock port (`state`, `unlock`, `lock`): hides the app until unlocked; `InMemoryVault` accepts any non-empty password. It encrypts nothing: secrets are protected by the Windows Credential Manager. |
 | `mail/mailbox-view.ts`, `mail/mail-actions.ts`, `mail/sync.service.ts` | UI state (scope, folder, filter, selection, checked), actions with toasts + undo, sync orchestration. |
-| `shell/` | `KeyboardService` (app-wide shortcuts), `Appearance` (accent, glow, star drift, density; stored locally; pauses animations while the window is hidden), palette item builder, dock, settings, sync overlay. |
-| `mail/message-list.*` | Virtualized list: CDK virtual scroll with a variable-size strategy (group headers 30 px, cards 114/84 px) so thousands of messages render only what is visible. |
+| `shell/` | `KeyboardService` (app-wide shortcuts), `Appearance` (accent, glow, star drift, density; stored locally; pauses animations while the window is hidden), palette item builder, dock, settings (including Language), sync overlay, `snap-maximize.ts` (Snap Layouts on the maximize caption button). |
+| `i18n/` — `I18n`, `t` pipe, `catalog/*.ts` | Runtime English/Spanish UI text (see "Languages" below). |
+| `mail/message-list.*` | Virtualized list: CDK virtual scroll with a variable-size strategy (row heights per density and meta row in `ROW_HEIGHTS`) so thousands of messages render only what is visible. |
 
 Every component is standalone with `OnPush` change detection and signal state. Accessibility follows the prototype: labelled controls, roving tabindex in the list (arrows, Home/End, Delete, X), combobox/listbox palette with `aria-activedescendant`, focus restored after dialogs, `prefers-reduced-motion` disables animation (and the sync runs faster).
+
+Visual density follows the approved B2 refinements (`design/mockups/app-prototype-b2.html`): 18 px icons (14 px small), list avatars 32 px (28 px compact), dock 64 px with 36 px orbs and icons, folder pills 32 px high, smaller badges and dots, a density toggle in the list header, and click targets of at least 32 px. The sizes are `--hud-*` tokens in `FRONT/shared/styles/hud-tokens.css`.
+
+**Title bar (option B, custom):** the Glass HUD title bar keeps the command bar in the caption row; the three caption buttons use the standard Windows geometry (46 × 32 px each, flush to the top-right corner, red close hover `--hud-caption-close`). The maximize button carries `[tabSnapMaximize]`, which reports its rectangle to the Rust side (`window_caption_layout`) so Windows 11 shows Snap Layouts over it; Windows' hover/pressed state comes back as the `.is-hover`/`.is-pressed` classes, styled like `:hover`/`:active`. **Window corners:** the window stays opaque and undecorated with the native shadow (`"shadow": true` in `tauri.conf.json`), which on Windows 11 makes DWM round the window itself with an 8 px radius; the shell applies the same radius (`--hud-radius-window`) so content follows the corners. A transparent window is not needed (and would lose the native shadow and resize border).
+
+### Languages (runtime i18n)
+
+The desktop UI is in English and Spanish and switches **at runtime, without a rebuild**. `@angular/localize` was not used because it compiles one bundle per locale (a switch would mean reloading another build, and the Tauri app embeds a single frontend). Instead a small signal-based service does it:
+
+- `i18n/i18n.ts` — `I18n`: `preference` (`system` / `en` / `es`), `systemLanguage`, `language`, `locale` (`en-GB` / `es-ES`, used for every date, time and number through `Intl`), `t(key, params)`, `parts(key, params)` (a message split around placeholders left as slots, so templates can render `<code>` and other elements in each language's word order), `dateFormat(options)` (cached `Intl.DateTimeFormat`) and `error(e)`. Reading `t()` in a template or `computed` re-renders when the language changes; the `t` pipe (impure) does the same in templates.
+- Catalogs: `i18n/catalog/{shell,mail,calendar,errors}.ts`, each an English object (`as const`, the source of keys) plus its Spanish `Translation<…>`; the compiler rejects a missing or extra key and a plain/plural mismatch. Keys are prefixed by area. Plurals are `{ one, other }` (ICU-like, selected with `Intl.PluralRules`); `{n}` and other numeric params are formatted for the locale. A spec checks that every Spanish entry uses the same placeholders as the English one.
+- Default: the OS display language from the Rust command `app_locale` (`src-tauri/src/locale.rs`, `sys-locale` crate: GetUserDefaultLocaleName on Windows), then `navigator.language`; any tag starting with `es` is Spanish, anything else English. The choice (Settings › Language: Match system / English / Español, or the Ctrl+K command "Language: …") is stored in local storage (`tabellarius.language`, same mechanism as the appearance settings) with the last OS language seen, so the next start renders in the right language at once. `<html lang>` follows the language.
+- Spanish is neutral and formal (usted or impersonal forms).
+- **Never translated:** mail content (subjects, bodies, names, addresses, file names, links), event data, account labels and the exact list of usage-statistics fields (it is the disclosure Rust sends).
+- **Rust text:** errors come as `{ code, message }`. English shows Rust's message (worded for people and the most specific); Spanish maps the stable `tab*` codes (`catalog/errors.ts`) and falls back to Rust's message for an unknown code. Security findings are typed data and are worded entirely in the UI (kinds, hiding techniques, Unicode categories, unchecked reasons); the banner title and summary come from the verdict, not from `SecurityAssessment.headline`/`summary`. An attachment's English `blockedReason` is replaced by a localized generic reason.
+- Shared components (`@tab/ui`) take their chrome text (palette, toasts) from the `UI_TEXT` token; the desktop app provides it from `I18n` (`provideUiText()`).
 
 ### Security findings (UI model)
 
@@ -174,7 +195,7 @@ technique = 'zeroFontSize' | 'whiteOnWhite' | 'zeroWidthCharacters' | 'offscreen
 HiddenLayer = { technique, wordCount?, segments: ({ kind: 'text', text } | { kind: 'invisible', name, codePoint })[] }
 ```
 
-Message bodies arrive as a sanitized structure (`paragraphs → text | lineBreak | blockedLink`), never HTML. The UI renders everything with text interpolation (no `innerHTML` anywhere for mail content); look-alike characters (Cyrillic, Greek) are highlighted from the text itself. The Rust detector must serialize to this shape (camelCase JSON) when it lands.
+Message bodies arrive as a sanitized structure (`paragraphs → text | lineBreak | blockedLink`), never HTML. The UI renders everything with text interpolation (no `innerHTML` anywhere for mail content); look-alike characters (Cyrillic, Greek) are highlighted from the text itself. `crates/tabellarius-mail-security` produces this shape (camelCase JSON, `kind`-tagged). Besides the four kinds above it emits `invisibleUnicode { category: bidi|zeroWidth|unicodeTags|controls|variationSelectors|blankLookalike, count }`, `alternativeMismatch { missingWords }` (the text/plain part says materially more than the HTML a reader sees), `senderMismatch { reason: displayNameSpoof|replyToMismatch, shown, actual }` and `unchecked { reason: unparsedHtml|uncheckedCss|linksTruncated|manyAttachments }`; hiding techniques also include `notDisplayed`, `transparent`, `clipped`, `htmlComment`. HTML is parsed with html5ever (through `scraper`), so misnesting and implied end tags behave as in browsers; work on hostile input is bounded (size, depth, counts). Verdict: `suspicious` with any critical finding or two or more findings, else `caution`. `verified` is true only when the topmost `Authentication-Results` header (added by the receiving server) says `dmarc=pass`.
 
 ### Calendar (`FRONT/projects/desktop/src/app/calendar`)
 
@@ -207,6 +228,10 @@ The privacy policy link in Settings opens a build-time URL in the default browse
 
 The window has no native decorations (custom title bar, `data-tauri-drag-region`); its capability is `core:default` plus `core:window:allow-minimize`, `allow-toggle-maximize`, `allow-close` and `allow-start-dragging`.
 
+`app_locale` → `string | null`: the OS display language as a BCP 47 tag (POSIX forms like `es_ES.UTF-8` normalized), used as the UI's default language. Dragging and double-click maximize come from Tauri's drag-region script (`start_dragging` posts the system caption drag, so edge snapping works); the native window keeps `WS_THICKFRAME | WS_MAXIMIZEBOX` (only the frame is removed), which Snap, Win+Z and Aero Snap require.
+
+Windows 11 Snap Layouts on the custom maximize button (`apps/desktop/src-tauri/src/window_snap.rs`, UI directive `tabSnapMaximize` in `FRONT/projects/desktop/src/app/shell/snap-maximize.ts`): Windows shows the snap flyout only for a window that answers `WM_NCHITTEST` with `HTMAXBUTTON`, but the WebView2 child covers the client area and its input windows belong to the browser process, so the main window procedure never sees the cursor there; WebView2 non-client regions (`app-region`) only support dragging in windowed hosting, which Tauri uses (the maximize region kind needs composition hosting). The app therefore places a small invisible child window of its own (class `TabellariusSnapMaximize`, top of the z-order, never painted) exactly over the HTML button. It answers `HTMAXBUTTON`, handles press/release like a native caption button (release inside posts `SC_MAXIMIZE`/`SC_RESTORE`) and reports hover/pressed to the UI, since the webview no longer gets the mouse there. Keyboard activation still reaches the HTML button. Contract: command `window_caption_layout({ maximize: { x, y, width, height } | null })` in CSS px relative to the webview's client area, sent on load, resize and DPI change (the Rust side scales by the window's scale factor, covering partial pixels; `null` hides the overlay); event `window://caption-state` with `{ maximize: "normal" | "hover" | "pressed" }`. The command is a no-op on other platforms and needs no capability entry (application commands are allowed by default). The overlay and the window-owned Web Account Manager dialog ("Mail engine › Accounts") are the only `unsafe` code in the workspace: the desktop crate sets `unsafe_code = "deny"` instead of the workspace `forbid`, and only `window_snap::native` and `wam::windows_impl::native` opt in.
+
 ### Desktop sign-in (design, not implemented)
 
 The desktop app is an OpenID Connect **public client** (it cannot keep a secret), following RFC 8252 (OAuth 2.0 for Native Apps):
@@ -220,3 +245,77 @@ The desktop app is an OpenID Connect **public client** (it cannot keep a secret)
 Provider requirements: a public client registration that allows loopback redirect URIs on any port (RFC 8252 section 7.3) for `http://127.0.0.1/callback`. Fallback when loopback is blocked: a private-use URI scheme redirect (`org.tabellarius.desktop:/callback`) registered by the installer and delivered through the Tauri deep-link plugin.
 
 What exists now: `apps/desktop/src-tauri/src/auth.rs` (`loopback_redirect_uri`, `is_loopback_redirect`, and the `sign_in` command returning `tabSignInUnavailable`).
+
+## Mail engine (`crates/tabellarius-mail`)
+
+Runs inside the desktop app, on the user's PC. Mail and events go directly between the provider and the PC; no Tabellarius server is involved.
+
+### Data locations and secrets
+
+| What | Where |
+|---|---|
+| Passwords (IMAP/SMTP) and Microsoft refresh tokens (browser sign-in; accounts connected to Windows have none: Windows keeps their credentials) | **Windows Credential Manager** only (generic credentials, service `org.tabellarius.desktop`, user `account/<id>/password` or `account/<id>/refresh-token`; long secrets are split into `…#1`, `…#2` chunks because blobs are capped at 2,560 bytes). Never in files or logs; the input's `Debug` redacts the password. Access tokens stay in memory. |
+| Account settings without secrets | `accounts.json` in the app's local data folder (`%LOCALAPPDATA%\org.tabellarius.desktop`): id, label, address, display name, orb color, servers/ports/security/user name, or the Microsoft scopes granted (plus, for an account connected to Windows, the broker's account id `<authority>|<WAM account id>`, not a secret). |
+| Mail cache | `mail-cache.sqlite3` next to it (SQLite, WAL): folder sync state (UIDVALIDITY, HIGHESTMODSEQ, Graph delta links), headers, flags, previews, the detector's result (JSON) and raw messages up to 4 MiB each, 512 MiB in total (oldest bodies dropped; results and headers stay). Local drafts and "trusted sender" marks live here too. Deleting the file only costs a full resync. Row ids (the UI's message ids) are never reused. |
+
+Removing an account deletes its secrets, its cached rows and its settings on this PC; nothing on the server.
+
+At rest: the cache is **not encrypted by Tabellarius**. It sits in the user's profile, protected by the Windows profile ACL (other users and non-elevated processes of other accounts cannot read it; software running as the same user can). Full-disk encryption (BitLocker / Device Encryption) is recommended and protects it when the device is lost. SQLite runs with `secure_delete=ON` (deleted rows are overwritten), and removing an account also checkpoints the WAL (`TRUNCATE`) and `VACUUM`s the file so its data does not linger in free pages. Secrets in memory (IMAP passwords, OAuth access and refresh tokens, the password typed in the add-account form) are held in `zeroize::Zeroizing` buffers, wiped when dropped.
+
+### Accounts
+
+- **IMAP + SMTP**: email, password, servers (`tls` = implicit TLS, `starttls` = required STARTTLS, never opportunistic, `none` = only for loopback hosts, i.e. local test servers). Presets (`presets.rs`) for Gmail (app password), Yahoo, iCloud, Fastmail, GMX, Zoho and AOL; no autodiscovery lookup is made (it would send the user's domain to a third party). The login is tested before anything is stored. TLS: rustls with the Mozilla root store (`webpki-roots`).
+- **Microsoft** (Outlook.com, Hotmail, Microsoft 365) through Microsoft Graph: OAuth 2.0 authorization code + PKCE S256 in the **system browser**, public client (no secret), authority `https://login.microsoftonline.com/common`, redirect `http://localhost:<random port>/` answered by a one-shot loopback listener (IPv4 and IPv6; requests without our `state` get 404, the state is compared in constant time, each connection must send its request within 2 seconds so a silent local client cannot hold the listener; 5-minute overall timeout; cancellable). Only `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/authorize` URLs are handed to the system browser (parsed and compared exactly). Client id: build-time `TABELLARIUS_GRAPH_CLIENT_ID` (a GUID; without it the option is hidden). Scopes: build-time `TABELLARIUS_GRAPH_SCOPES`, default `offline_access User.Read Mail.Read Calendars.ReadWrite`. Capabilities follow the scopes in the token response: `canModify` needs `Mail.ReadWrite`, `canSend` needs `Mail.Send`; without them actions are refused with `tabMailReadOnly` (nothing is sent to Graph) and the UI says so. Refresh tokens are rotated when Microsoft returns a new one.
+- **Microsoft accounts connected to Windows** (like Outlook): through the Windows **Web Account Manager** (WAM, `Windows.Security.Authentication.Web.Core`), behind the engine's `AccountBroker` port (`crates/tabellarius-mail/src/broker.rs`; Windows implementation in `apps/desktop/src-tauri/src/wam.rs`, injected through `EngineConfig::broker`). Provider `https://login.microsoft.com` with authority `organizations` (work or school accounts from *Settings › Accounts › Access work or school* / *Email & accounts*) or `consumers` (personal accounts, including the Windows sign-in account).
+  - Listing: `FindAllAccountsAsync(provider, client id)`. Work/school accounts are returned; personal accounts are not listable by apps (`NotAllowedByProvider`), so the UI offers *Use a personal account connected to Windows*, which opens the Windows account dialog for `consumers`. Any other status (`ProviderError`, `NotSupportedByProvider`) gives an empty list.
+  - Adding (`add_windows_account`, user action only): a silent request (`GetTokenSilentlyAsync` with the account) first, so a connected account is added without any dialog; if Windows needs the user (consent, password, MFA, expired session), the Windows dialog owned by the main window (`IWebAuthenticationCoreManagerInterop::RequestTokenWithWebAccountForWindowAsync` / `RequestTokenForWindowAsync`, started on the main thread; the only `unsafe` code of `wam.rs`, isolated in `mod native`). Request properties follow MSAL's WAM path: `wam_compat=2.0` for `organizations` (v2 scopes; the response carries `TokenExpiresOn` and `wamcompat_scopes`), `api-version=2.0` + `oauth2_batch=1` for `consumers` (the token is then `access_token=…&scope=…&expires_in=…`). Scopes are the same as the browser flow (`TABELLARIUS_GRAPH_SCOPES`). The address comes from Graph `/me`, as in the browser flow; adding an address that already exists updates that account (switching it between browser and Windows sign-in drops the old refresh token).
+  - Stored: only `broker_account_id` in `accounts.json`. **Nothing goes to the Credential Manager**; access tokens stay in memory.
+  - Background sync asks only silently. When that fails the account is marked `signInRequired` ("Sign in to this Microsoft account again") and no dialog is shown; the user signs in again from *Add account › Microsoft*, choosing the same account.
+  - Capabilities follow the granted scopes (from the response; the requested ones when WAM does not report them).
+  - Packaging: verified on Windows 11 with the **unpackaged** exe: provider discovery, listing of work/school accounts and silent token requests reach Microsoft Entra (with a placeholder client id, Entra rejects the application with `AADSTS9002331`, so the requests are real). Package identity is not required; the MSIX build runs the same code (not yet tried packaged); personal accounts are not listed in either case. Without a client id, or on other platforms, there is no broker and only the browser option is shown.
+
+**Entra app registration** (Mobile and desktop platform, public client flows allowed): redirect URIs **`http://localhost`** (browser sign-in) and **`ms-appx-web://microsoft.aad.brokerplugin/<client id>`** (Windows accounts through WAM; `<client id>` = `TABELLARIUS_GRAPH_CLIENT_ID`). *Supported account types*: accounts in any organizational directory and personal Microsoft accounts (the `common` audience used by both flows). Delegated `User.Read`, `offline_access`, `Mail.Read`, `Calendars.ReadWrite` today. Add **`Mail.ReadWrite`** (mark read/unread, flag, move, delete) and **`Mail.Send`** (send), then list them in `TABELLARIUS_GRAPH_SCOPES`. `Mail.Read.Shared` is not used.
+
+### Sync
+
+- **IMAP** (`async-imap` + `tokio-rustls`): folders by SPECIAL-USE (`\Sent`, `\Drafts`, `\Archive`, `\Junk`, `\Trash`; `\All` as Archive when there is none), then by common names. Per folder: SELECT (CONDSTORE when offered); a UIDVALIDITY change drops the folder's cache and refetches it; expunged = local UIDs the server no longer lists (`UID SEARCH ALL`); new messages are fetched as `UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER]` in chunks of 200, newest first, at most 5,000 (inbox) / 2,000 (other folders) on the first sync; flag changes with `CHANGEDSINCE` when CONDSTORE is available. One reusable command connection per account; a separate connection IDLEs on INBOX (re-issued every 25 minutes); servers without IDLE are polled every 3 minutes. Errors back off up to 15 minutes.
+- **Microsoft Graph**: well-known folders (`inbox`, `sentitems`, `drafts`, `archive`, `junkemail`, `deleteditems`); per-folder `messages/delta` (the first round is limited to the last 180 days; at most 50 pages per sync, continued next time); `@removed` deletes rows; polled every 3 minutes. `nextLink`/`deltaLink` must stay on the Graph host.
+- **Scanning stage**: after the headers, the 40 newest unscanned inbox messages are fetched (`BODY.PEEK[]`, which never marks them read, or Graph `$value` MIME) and run through the detector, so the SUSPICIOUS badges are there before anything is opened. Other messages are scanned when opened. IMAP and Graph share the pipeline.
+- **Offline**: the UI reads the cache; without network the lists and already-fetched bodies still show, actions fail with a toast and are reverted, and the next sync catches up.
+
+### Actions (user-initiated only)
+
+Mark read/unread (`\Seen` / `isRead`), flag (`\Flagged` / `flag`), move (UID MOVE, else COPY + `\Deleted` + UID EXPUNGE; Graph `move`, whose new id is kept), delete = move to Trash, delete from Trash = permanent (`\Deleted` + expunge / Graph DELETE). A moved message keeps its UI id: the row waits for its new UID and is matched by Message-ID on the next sync. Sending: plain text built with `lettre`, SMTP over rustls with the account's credentials, a copy appended to Sent unless the provider files it itself (Gmail, Yahoo, iCloud, AOL); Graph `sendMail` (`saveToSentItems`). Drafts are kept locally. Attachments are saved only to the user's Downloads folder under a sanitized, non-clashing name, with a Mark of the Web (`Zone.Identifier` stream, `ZoneId=3`, no referrer or host URL) so SmartScreen and Office Protected View treat them as downloaded from the Internet; risky ones are refused by the engine as well as the UI. Remote images are never fetched. The assistant integration stays read-only.
+
+### Calendar
+
+Microsoft accounts only (CalDAV later, same port): `calendars` + `calendarView` (instances expanded, times in UTC via `Prefer: outlook.timezone="UTC"`), mapped to the UI's `CalendarEvent` as concrete, non-recurring events with ids `<accountId>|<graph id>`. Create (RRULE → `patternedRecurrence`), update, move, delete and invitation replies (`accept`/`tentativelyAccept`/`decline`, found by `iCalUId`) use `Calendars.ReadWrite`.
+
+### Tauri commands and events (`apps/desktop/src-tauri/src/mail.rs`)
+
+Errors: `{ code: "tabMail…", message }` (stable codes in `crates/tabellarius-mail/src/error.rs`; messages never contain secrets or raw server answers).
+
+| Command | Result |
+|---|---|
+| `mail_capabilities()` | `{ microsoftAvailable, windowsAccountsAvailable, presets: [{ id, label, domains, imap, smtp, note }] }`; server = `{ host, port, security: "tls" / "starttls" / "none" }` |
+| `mail_accounts()` | `[{ id, label, email, kind, color, provider: "imap" / "microsoft", canModify, canSend, status: "connected" / "error" / "signInRequired", statusMessage }]` |
+| `mail_add_imap_account({ input: { email, displayName, label, username, password, imap, smtp or null, presetId } })` | account (after a successful login) |
+| `mail_add_microsoft_account()`, `mail_cancel_sign_in()` | browser sign-in: account; nothing |
+| `mail_add_microsoft_account({ windowsAccountId })`, `mail_add_microsoft_account({ windowsPicker: true })` | account connected to Windows (silent, else the Windows dialog); the Windows dialog for a personal account |
+| `mail_windows_accounts()` | `[{ id, email, displayName, kind: "personal" / "workOrSchool" }]` (empty when unavailable or not allowed) |
+| `mail_remove_account({ accountId })` | nothing |
+| `mail_sync()` | `{ added }`; emits `mail://sync-progress` with `[{ accountId, fraction, stage: connecting / headers / scanning / done, fetched, total }]` |
+| `mail_messages()` | `[{ id, accountId, folder, date, from: { name, email }, to, cc, subject, preview, bodyLoaded, unread, flagged, verified, attachments: [{ index, name, size, contentType, blockedReason }], images: [{ source }], security, invite, trusted, draftText }]` |
+| `mail_message_body({ id })` | `{ body, security, attachments, images, invite, verified }` |
+| `mail_mark_read({ ids, read })`, `mail_set_flag({ id, flagged })`, `mail_move({ ids, target })`, `mail_delete_permanently({ ids })`, `mail_set_trusted({ id, trusted })` | nothing |
+| `mail_save_draft({ draft })`, `mail_discard_draft({ id })`, `mail_send({ draft })` | the draft; nothing; the Sent copy |
+| `mail_save_attachment({ id, index })` | `{ fileName }` (saved in Downloads) |
+| `calendar_load({ from, to })` | `{ calendars, events }` |
+| `calendar_create({ calendarId, draft })`, `calendar_update({ uid, draft })`, `calendar_move({ uid, start, end, tzid?, calendarId? })` | the event |
+| `calendar_delete({ uid })`, `calendar_respond({ accountId, icalUid, response })` | nothing |
+
+Events: `mail://changed` (reload messages and accounts), `calendar://changed`.
+
+### Tests
+
+`cargo test -p tabellarius-mail`: unit tests; a scripted in-memory IMAP server and a minimal SMTP server (`tests/support`, loopback only) driving the whole engine (add, sync, scan, read, mark read, flag, move, delete, permanent delete, UIDVALIDITY reset, send with Sent-copy adoption, attachments, remove); a mocked identity platform + Graph (axum) for the Microsoft flow (PKCE sign-in through the loopback redirect, delta rounds, read-only refusals, token refresh and rotation, calendar); a fake account broker with the same mocked Graph (`tests/engine_broker.rs`: listing, silent add, Windows dialog only on user action or for a personal account, token reuse, silent failure → `signInRequired` without UI, nothing in the credential store, removal). Desktop: `wam.rs` unit tests (account ids, expiry, form-encoded tokens, status mapping) and an ignored live check against this computer's WAM (`cargo test -p tabellarius-desktop wam_on_this_computer -- --ignored --nocapture`, prints counts and codes only). Opt-in: `TABELLARIUS_TEST_GREENMAIL=1` (`tests/greenmail.rs`, a real IMAP/SMTP server in Docker) and `TABELLARIUS_TEST_CREDENTIAL_MANAGER=1` (real Windows Credential Manager round trip, cleaned up afterwards). `cargo test -p tabellarius-mail-security`: the detector, including the reference implementation's cases.

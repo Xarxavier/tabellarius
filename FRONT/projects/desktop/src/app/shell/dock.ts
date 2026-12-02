@@ -1,28 +1,30 @@
-import { ChangeDetectionStrategy, Component, inject, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, output } from '@angular/core';
 import { Icon, Orb } from '@tab/ui';
 
 import { MailStore } from '../mail/mail-store';
 import { MailboxView } from '../mail/mailbox-view';
 import { Scope } from '../mail/models';
+import { I18n, TPipe } from '../i18n';
 import { Vault } from '../vault/vault';
 import { CalendarView } from '../calendar/calendar-view';
 import { AppModule, ShellState } from './shell-state';
 
-/** Left icon dock: compose, account orbs (with unread counts), settings and vault. */
+/** Left icon dock: compose, account orbs (with unread counts), settings and app lock. */
 @Component({
   selector: 'tab-dock',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Icon, Orb],
-  host: { class: 'glass', role: 'navigation', 'aria-label': 'Accounts and tools' },
+  imports: [Icon, Orb, TPipe],
+  host: { class: 'glass', role: 'navigation', '[attr.aria-label]': 'dockLabel()' },
   template: `
-    <button class="compose-orb" type="button" [attr.data-tip]="shell.module() === 'calendar' ? 'New event' : 'New message'" [attr.aria-label]="shell.module() === 'calendar' ? 'New event' : 'New message'" (click)="create()">
+    @let createLabel = (shell.module() === 'calendar' ? 'dock.newEvent' : 'dock.newMessage') | t;
+    <button class="compose-orb" type="button" [attr.data-tip]="createLabel" [attr.aria-label]="createLabel" (click)="create()">
       <tab-icon name="plus" />
     </button>
-    <div class="modules" role="group" aria-label="Switch between mail and calendar">
-      <button class="icon-btn dock-icon" type="button" data-tip="Mail" aria-label="Mail" [attr.aria-pressed]="shell.module() === 'mail'" (click)="switchTo('mail')">
+    <div class="modules" role="group" [attr.aria-label]="'dock.modules' | t">
+      <button class="icon-btn dock-icon" type="button" [attr.data-tip]="'dock.mail' | t" [attr.aria-label]="'dock.mail' | t" [attr.aria-pressed]="shell.module() === 'mail'" (click)="switchTo('mail')">
         <tab-icon name="mail" />
       </button>
-      <button class="icon-btn dock-icon" type="button" data-tip="Calendar" aria-label="Calendar" [attr.aria-pressed]="shell.module() === 'calendar'" (click)="switchTo('calendar')">
+      <button class="icon-btn dock-icon" type="button" [attr.data-tip]="'dock.calendar' | t" [attr.aria-label]="'dock.calendar' | t" [attr.aria-pressed]="shell.module() === 'calendar'" (click)="switchTo('calendar')">
         <tab-icon name="calendar" />
       </button>
     </div>
@@ -30,9 +32,10 @@ import { AppModule, ShellState } from './shell-state';
     <div class="dock-scopes">
       <tab-orb
         color="var(--hud-accent-1)"
-        label="All accounts, unified"
-        tip="All accounts · unified"
+        [label]="'dock.allAccountsLabel' | t"
+        [tip]="('dock.allAccounts' | t) + ' · ' + ('dock.unified' | t)"
         [count]="view.badge('all', 'inbox')"
+        [countLabel]="'dock.unread' | t: { n: view.badge('all', 'inbox') }"
         [current]="isCurrent('all')"
         (pressed)="open('all')"
       >
@@ -44,6 +47,7 @@ import { AppModule, ShellState } from './shell-state';
           [label]="account.label + ', ' + account.email"
           [tip]="account.label + ' · ' + account.email"
           [count]="view.badge(account.id, 'inbox')"
+          [countLabel]="'dock.unread' | t: { n: view.badge(account.id, 'inbox') }"
           [current]="isCurrent(account.id)"
           (pressed)="open(account.id)"
         >
@@ -55,8 +59,8 @@ import { AppModule, ShellState } from './shell-state';
       <button
         class="icon-btn dock-icon"
         type="button"
-        data-tip="Settings"
-        aria-label="Settings"
+        [attr.data-tip]="'dock.settings' | t"
+        [attr.aria-label]="'dock.settings' | t"
         [attr.aria-pressed]="shell.settingsOpen()"
         (click)="toggleSettings.emit()"
       >
@@ -65,8 +69,8 @@ import { AppModule, ShellState } from './shell-state';
       <button
         class="icon-btn dock-icon vault"
         type="button"
-        [attr.data-tip]="vault.state() === 'locked' ? 'Vault locked' : 'Lock the vault'"
-        [attr.aria-label]="vault.state() === 'locked' ? 'Vault locked' : 'Vault unlocked. Lock now'"
+        [attr.data-tip]="(vault.state() === 'locked' ? 'dock.vaultLocked' : 'dock.lockVault') | t"
+        [attr.aria-label]="(vault.state() === 'locked' ? 'dock.vaultLocked' : 'dock.vaultUnlockedLockNow') | t"
         (click)="lock.emit()"
       >
         <tab-icon [name]="vault.state() === 'locked' ? 'lock' : 'unlock'" />
@@ -75,18 +79,18 @@ import { AppModule, ShellState } from './shell-state';
   `,
   styles: `
     :host {
-      width: 76px;
+      width: var(--hud-dock-width);
       flex: none;
       z-index: 5;
-      border-radius: 28px;
+      border-radius: var(--hud-radius-xl);
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 12px;
-      padding: 16px 0 14px;
+      gap: 10px;
+      padding: 12px 0;
     }
     .dock-sep {
-      width: 30px;
+      width: 26px;
       height: 1px;
       background: var(--hud-line-2);
       flex: none;
@@ -95,7 +99,7 @@ import { AppModule, ShellState } from './shell-state';
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
     }
     .dock-foot {
       margin-top: auto;
@@ -105,9 +109,9 @@ import { AppModule, ShellState } from './shell-state';
       gap: 6px;
     }
     .compose-orb {
-      width: 50px;
-      height: 50px;
-      border-radius: 17px;
+      width: var(--hud-compose-orb);
+      height: var(--hud-compose-orb);
+      border-radius: 14px;
       border: 0;
       cursor: pointer;
       display: inline-flex;
@@ -126,9 +130,13 @@ import { AppModule, ShellState } from './shell-state';
       filter: brightness(1.08);
     }
     .dock-icon {
-      width: 44px;
-      height: 44px;
-      border-radius: 14px;
+      width: var(--hud-dock-icon);
+      height: var(--hud-dock-icon);
+      border-radius: 11px;
+    }
+    .dock-icon ::ng-deep .ico {
+      width: var(--hud-icon);
+      height: var(--hud-icon);
     }
     .modules {
       display: flex;
@@ -140,9 +148,9 @@ import { AppModule, ShellState } from './shell-state';
       border: 1px solid var(--hud-line);
     }
     .modules .dock-icon {
-      width: 40px;
-      height: 40px;
-      border-radius: 12px;
+      width: var(--hud-dock-icon);
+      height: var(--hud-dock-icon);
+      border-radius: 11px;
     }
     .modules [aria-pressed='true'] {
       color: var(--hud-accent-1);
@@ -160,6 +168,8 @@ export class Dock {
   protected readonly shell = inject(ShellState);
   protected readonly vault = inject(Vault);
   private readonly calendar = inject(CalendarView);
+  private readonly i18n = inject(I18n);
+  protected readonly dockLabel = computed(() => this.i18n.t('dock.label'));
   readonly toggleSettings = output<void>();
   readonly lock = output<void>();
 

@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, inject, OnInit, signal } from '@angular/core';
 
 import { DesktopBridge, StatsInfo } from '../desktop-bridge';
+import { TPipe } from '../i18n';
 
 /**
  * First-run usage-statistics question for an opt-in policy (A). Not mounted while the policy is
@@ -11,23 +12,24 @@ import { DesktopBridge, StatsInfo } from '../desktop-bridge';
 @Component({
   selector: 'tab-stats-prompt',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [TPipe],
   template: `
     @if (info(); as i) {
       @if (i.available && !i.asked) {
         <section class="glass stats-prompt" role="dialog" aria-modal="false" aria-labelledby="sp-title" aria-describedby="sp-what">
-          <h2 id="sp-title">Help improve Tabellarius?</h2>
+          <h2 id="sp-title">{{ 'stats.promptTitle' | t }}</h2>
           <div id="sp-what">
-            <p>If you allow it, Tabellarius sends anonymous usage statistics. Only this:</p>
+            <p>{{ 'stats.promptWhat' | t }}</p>
             <ul>
               @for (field of i.fields; track field) {
                 <li>{{ field }}</li>
               }
             </ul>
-            <p>Nothing about you, your accounts or your mail. You can change this any time in Settings.</p>
+            <p>{{ 'stats.promptNever' | t }}</p>
           </div>
           <div class="actions">
-            <button class="btn btn-ghost" type="button" (click)="answer(true)">Allow</button>
-            <button class="btn btn-ghost" type="button" (click)="answer(false)">Don't allow</button>
+            <button class="btn btn-ghost" type="button" (click)="answer(true)">{{ 'stats.allow' | t }}</button>
+            <button class="btn btn-ghost" type="button" (click)="answer(false)">{{ 'stats.deny' | t }}</button>
           </div>
         </section>
       }

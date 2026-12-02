@@ -1,5 +1,6 @@
 // Pure queries over messages: filtering, counts, grouping and display helpers.
 
+import type { MessageKey } from '../i18n';
 import { FolderId, Message, previewText, Scope } from './models';
 
 export type DateGroup = 'Today' | 'Yesterday' | 'Earlier';
@@ -18,15 +19,38 @@ export function dateGroup(date: Date, now: Date): DateGroup {
   return date >= yesterday ? 'Yesterday' : 'Earlier';
 }
 
-export function formatClock(date: Date): string {
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+/** Catalog key of each date group's header. */
+export const DATE_GROUP_KEYS: Readonly<Record<DateGroup, MessageKey>> = {
+  Today: 'mail.group.today',
+  Yesterday: 'mail.group.yesterday',
+  Earlier: 'mail.group.earlier',
+};
+
+const CLOCK_FORMAT: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+const SHORT_DATE_FORMAT: Intl.DateTimeFormatOptions = { weekday: 'short', day: 'numeric', month: 'short' };
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+function format(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const id = `${locale ?? ''}${JSON.stringify(options)}`;
+  let f = formats.get(id);
+  if (!f) {
+    f = new Intl.DateTimeFormat(locale, options);
+    formats.set(id, f);
+  }
+  return f;
 }
 
-/** Time for today/yesterday, short date for anything older. */
-export function formatListTime(date: Date, now: Date): string {
-  return dateGroup(date, now) === 'Earlier'
-    ? date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })
-    : formatClock(date);
+/**
+ * "15:04". Pass the UI locale (`I18n.locale()`, read inside a `computed` or template so a
+ * language switch re-renders); without it, the runtime's default locale.
+ */
+export function formatClock(date: Date, locale?: string): string {
+  return format(locale, CLOCK_FORMAT).format(date);
+}
+
+/** Time for today/yesterday, short date for anything older (locale as in `formatClock`). */
+export function formatListTime(date: Date, now: Date, locale?: string): string {
+  return dateGroup(date, now) === 'Earlier' ? format(locale, SHORT_DATE_FORMAT).format(date) : formatClock(date, locale);
 }
 
 export function inScope(message: Message, scope: Scope): boolean {

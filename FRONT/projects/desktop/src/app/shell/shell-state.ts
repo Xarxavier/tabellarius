@@ -25,6 +25,8 @@ export class ShellState {
   readonly assistantOpen = signal(false);
   readonly settingsOpen = signal(false);
   readonly paletteOpen = signal(false);
+  /** The add-account flow replaces the mail view (first run, or "Add account" in Settings). */
+  readonly addingAccount = signal(false);
   readonly compose = signal<ComposeRequest | null>(null);
   readonly securityLevel = signal<SecurityLevel>('balanced');
 

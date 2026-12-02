@@ -1,11 +1,12 @@
 import { matchesQuery, PaletteItem } from '@tab/ui';
 
-import { CalendarViewKind, VIEW_LABELS } from '../calendar/calendar-view';
+import { CALENDAR_VIEW_LABELS, CALENDAR_VIEWS, CalendarViewKind } from '../calendar/calendar-view';
 import { formatRange } from '../calendar/format';
 import { Occurrence } from '../calendar/models';
+import { I18n, Language, LANGUAGE_NAMES, MessageKey } from '../i18n';
 import { badgeCount, formatListTime } from '../mail/mail-queries';
-import { markConfusables } from '../mail/security';
-import { Account, FOLDERS, folderLabel, FolderId, isFlaggedBySecurity, Message, Scope } from '../mail/models';
+import { confusableLabel, markConfusables } from '../mail/security';
+import { Account, FOLDERS, FolderId, isFlaggedBySecurity, Message, Scope } from '../mail/models';
 import { AppModule } from './shell-state';
 
 export type PaletteCommand =
@@ -14,6 +15,7 @@ export type PaletteCommand =
   | { readonly type: 'assistant' }
   | { readonly type: 'settings' }
   | { readonly type: 'density' }
+  | { readonly type: 'language'; readonly language: Language }
   | { readonly type: 'lock' }
   | { readonly type: 'folder'; readonly scope: Scope; readonly folder: FolderId }
   | { readonly type: 'message'; readonly id: string }
@@ -29,11 +31,13 @@ export interface PaletteContext {
   readonly now: Date;
   readonly assistantOpen: boolean;
   readonly settingsOpen: boolean;
-  readonly density: string;
+  readonly density: 'comfortable' | 'compact';
   readonly module: AppModule;
   /** Upcoming occurrences (display zone), searched by title. */
   readonly upcoming: readonly Occurrence[];
   readonly displayTz: string;
+  /** Labels, dates and the language command follow the UI language. */
+  readonly i18n: I18n;
 }
 
 export interface PaletteEntry {
@@ -47,26 +51,42 @@ export interface PaletteEntry {
  */
 export function buildPaletteEntries(query: string, ctx: PaletteContext): PaletteEntry[] {
   const q = query.trim();
+  const { i18n } = ctx;
+  const t = (key: MessageKey, params?: Record<string, string | number>) => i18n.t(key, params);
   const entries: PaletteEntry[] = [];
+  const language = i18n.language();
+  const other: Language = language === 'es' ? 'en' : 'es';
 
   const actions: { label: string; sub?: string; icon: PaletteItem['icon']; hint?: string; command: PaletteCommand }[] = [
-    { label: 'New message', icon: 'pen', hint: 'Compose', command: { type: 'compose' } },
-    { label: 'Sync all accounts', icon: 'sync', command: { type: 'sync' } },
+    { label: t('palette.newMessage'), icon: 'pen', hint: t('palette.compose'), command: { type: 'compose' } },
+    { label: t('palette.syncAll'), icon: 'sync', command: { type: 'sync' } },
     {
-      label: ctx.assistantOpen ? 'Collapse the assistant' : 'Ask the assistant',
+      label: t(ctx.assistantOpen ? 'palette.collapseAssistant' : 'palette.askAssistant'),
       icon: 'spark',
       command: { type: 'assistant' },
     },
-    { label: ctx.settingsOpen ? 'Close settings' : 'Open settings', icon: 'gear', command: { type: 'settings' } },
-    { label: 'Switch list density', sub: `Now ${ctx.density}`, icon: 'rows', command: { type: 'density' } },
-    { label: 'Lock the vault', icon: 'lock', command: { type: 'lock' } },
+    { label: t(ctx.settingsOpen ? 'palette.closeSettings' : 'palette.openSettings'), icon: 'gear', command: { type: 'settings' } },
+    {
+      label: t('palette.density'),
+      sub: t('palette.now', { x: t(`settings.density.${ctx.density}`) }),
+      icon: 'rows',
+      command: { type: 'density' },
+    },
+    {
+      // Named in the target language, so it can be found in either ("Language: Español").
+      label: t('palette.language', { l: LANGUAGE_NAMES[other] }),
+      sub: t('palette.now', { x: LANGUAGE_NAMES[language] }),
+      icon: 'globe',
+      command: { type: 'language', language: other },
+    },
+    { label: t('palette.lockVault'), icon: 'lock', command: { type: 'lock' } },
     ctx.module === 'mail'
-      ? { label: 'Open calendar', icon: 'calendar', command: { type: 'module', module: 'calendar' } }
-      : { label: 'Open mail', icon: 'mail', command: { type: 'module', module: 'mail' } },
-    { label: 'New event', icon: 'calendar', hint: 'Calendar', command: { type: 'newEvent' } },
-    { label: 'Calendar: go to today', icon: 'clock', command: { type: 'today' } },
-    ...(Object.keys(VIEW_LABELS) as CalendarViewKind[]).map((view) => ({
-      label: `Calendar: ${VIEW_LABELS[view].toLowerCase()} view`,
+      ? { label: t('palette.openCalendar'), icon: 'calendar', command: { type: 'module', module: 'calendar' } }
+      : { label: t('palette.openMail'), icon: 'mail', command: { type: 'module', module: 'mail' } },
+    { label: t('palette.newEvent'), icon: 'calendar', hint: t('palette.calendar'), command: { type: 'newEvent' } },
+    { label: t('palette.today'), icon: 'clock', command: { type: 'today' } },
+    ...CALENDAR_VIEWS.map((view: CalendarViewKind) => ({
+      label: t('palette.calendarView', { v: t(CALENDAR_VIEW_LABELS[view]).toLocaleLowerCase(i18n.locale()) }),
       icon: 'calendar' as const,
       command: { type: 'calendarView', view } as PaletteCommand,
     })),
@@ -76,28 +96,29 @@ export function buildPaletteEntries(query: string, ctx: PaletteContext): Palette
     if (!q && a.command.type === 'calendarView') continue;
     if (matchesQuery(q, a.label, a.sub)) {
       entries.push({
-        item: { id: `action:${a.command.type}`, group: 'Actions', label: a.label, sub: a.sub, icon: a.icon, hint: a.hint },
+        item: { id: `action:${a.command.type}`, group: t('palette.actions'), label: a.label, sub: a.sub, icon: a.icon, hint: a.hint },
         command: a.command,
       });
     }
   }
 
-  const scopes: { id: Scope; label: string }[] = [{ id: 'all', label: 'All accounts' }, ...ctx.accounts];
+  const scopes: { id: Scope; label: string }[] = [{ id: 'all', label: t('palette.allAccounts') }, ...ctx.accounts];
   const folders: PaletteEntry[] = [];
   for (const scope of scopes) {
     if (!q && scope.id !== 'all') continue;
     for (const folder of FOLDERS) {
-      const label = `Go to ${folder.label}`;
-      if (!matchesQuery(q, label, folder.label, scope.label)) continue;
+      const folderName = t(`mail.folder.${folder.id}`);
+      const label = t('palette.goTo', { f: folderName });
+      if (!matchesQuery(q, label, folderName, scope.label)) continue;
       const n = badgeCount(ctx.messages, scope.id, folder.id);
       folders.push({
         item: {
           id: `folder:${scope.id}:${folder.id}`,
-          group: 'Folders',
+          group: t('palette.folders'),
           label,
           sub: scope.label,
           icon: folder.id,
-          hint: n ? `${n} ${folder.id === 'drafts' ? 'drafts' : 'unread'}` : '',
+          hint: n ? t(folder.id === 'drafts' ? 'palette.draftsHint' : 'palette.unreadHint', { n }) : '',
         },
         command: { type: 'folder', scope: scope.id, folder: folder.id },
       });
@@ -109,17 +130,18 @@ export function buildPaletteEntries(query: string, ctx: PaletteContext): Palette
     .filter((m) => matchesQuery(q, m.subject, m.from.name, m.from.email))
     .sort((a, b) => b.date.getTime() - a.date.getTime())
     .slice(0, q ? 8 : 4);
+  const mark = confusableLabel(i18n);
   for (const m of messages) {
     const account = ctx.accounts.find((a) => a.id === m.accountId);
     entries.push({
       item: {
         id: `message:${m.id}`,
-        group: q ? 'Messages' : 'Recent messages',
+        group: t(q ? 'palette.messages' : 'palette.recentMessages'),
         label: m.subject,
-        segments: markConfusables(m.subject),
-        sub: `${m.from.name} · ${account?.label ?? ''} › ${folderLabel(m.folder)}`,
+        segments: markConfusables(m.subject, mark),
+        sub: `${m.from.name} · ${account?.label ?? ''} › ${t(`mail.folder.${m.folder}`)}`,
         icon: isFlaggedBySecurity(m) ? 'spam' : 'mail',
-        hint: formatListTime(m.date, ctx.now),
+        hint: formatListTime(m.date, ctx.now, i18n.locale()),
       },
       command: { type: 'message', id: m.id },
     });
@@ -131,9 +153,9 @@ export function buildPaletteEntries(query: string, ctx: PaletteContext): Palette
     entries.push({
       item: {
         id: `event:${o.key}`,
-        group: 'Events',
+        group: t('palette.events'),
         label: o.event.title,
-        sub: [formatRange(o, ctx.displayTz), o.event.location].filter(Boolean).join(' · '),
+        sub: [formatRange(o, ctx.displayTz, i18n), o.event.location].filter(Boolean).join(' · '),
         icon: 'calendar',
       },
       command: { type: 'event', key: o.key },

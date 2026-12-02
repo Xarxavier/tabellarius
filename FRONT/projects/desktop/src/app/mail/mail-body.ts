@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 import { Badge } from '@tab/ui';
 
+import { TPipe } from '../i18n';
 import { MessageBody } from './models';
 
 /**
@@ -10,7 +11,7 @@ import { MessageBody } from './models';
 @Component({
   selector: 'tab-mail-body',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Badge],
+  imports: [Badge, TPipe],
   template: `
     @for (paragraph of body(); track $index) {
       <p>
@@ -19,7 +20,7 @@ import { MessageBody } from './models';
             @case ('text') {{{ inline.text }}}
             @case ('lineBreak') {<br />}
             @case ('blockedLink') {
-              <span class="blocked-link">{{ inline.text }}</span> <tab-badge tone="warn">LINK BLOCKED</tab-badge>
+              <span class="blocked-link">{{ inline.text }}</span> <tab-badge tone="warn">{{ 'mail.badge.linkBlocked' | t }}</tab-badge>
             }
           }
         }

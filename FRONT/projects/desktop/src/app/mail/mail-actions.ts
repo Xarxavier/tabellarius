@@ -1,9 +1,10 @@
 import { inject, Injectable } from '@angular/core';
 import { ToastService } from '@tab/ui';
 
+import { I18n } from '../i18n';
 import { MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
-import { folderLabel, FolderId } from './models';
+import { FOLDER_KEYS, FolderId } from './models';
 
 /** User actions on messages: store change + selection upkeep + toast with undo. */
 @Injectable({ providedIn: 'root' })
@@ -11,16 +12,26 @@ export class MailActions {
   private readonly store = inject(MailStore);
   private readonly view = inject(MailboxView);
   private readonly toasts = inject(ToastService);
+  private readonly i18n = inject(I18n);
+
+  /** Read-only accounts: says why and refuses (true). */
+  private refused(ids: readonly string[]): boolean {
+    const account = this.store.readOnlyAccount(ids);
+    if (account) this.toasts.show(this.i18n.t('mail.toast.readOnly', { email: account.email }));
+    return !!account;
+  }
 
   move(ids: readonly string[], target: FolderId): void {
-    if (!ids.length) return;
+    if (!ids.length || this.refused(ids)) return;
     let result = { undo: () => undefined as void, deletedPermanently: 0 };
     this.view.selectNeighbourAfterRemoving(ids, () => {
       result = this.store.move(ids, target);
     });
-    const n = `${ids.length} ${ids.length === 1 ? 'message' : 'messages'}`;
+    const n = ids.length;
     this.toasts.show(
-      result.deletedPermanently ? `${n} deleted permanently` : `${n} moved to ${folderLabel(target)}`,
+      result.deletedPermanently
+        ? this.i18n.t('mail.toast.deletedPermanently', { n })
+        : this.i18n.t('mail.toast.movedTo', { n, folder: this.i18n.t(FOLDER_KEYS[target]) }),
       result.undo,
     );
   }
@@ -34,26 +45,28 @@ export class MailActions {
   }
 
   markRead(ids: readonly string[]): void {
-    if (!ids.length) return;
+    if (!ids.length || this.refused(ids)) return;
     const undo = this.store.markRead(ids, true);
     this.view.clearChecked();
-    this.toasts.show(`${ids.length} marked as read`, undo);
+    this.toasts.show(this.i18n.t('mail.toast.markedRead', { n: ids.length }), undo);
   }
 
   markUnread(id: string): void {
+    if (this.refused([id])) return;
     this.store.markRead([id], false);
     this.view.selectedId.set(null);
-    this.toasts.show('Marked as unread');
+    this.toasts.show(this.i18n.t('mail.toast.markedUnread'));
   }
 
   toggleFlag(id: string): void {
+    if (this.refused([id])) return;
     const flagged = this.store.toggleFlag(id);
-    this.toasts.show(flagged ? 'Flagged' : 'Flag removed');
+    this.toasts.show(this.i18n.t(flagged ? 'mail.toast.flagged' : 'mail.toast.flagRemoved'));
   }
 
   trust(id: string): void {
     const undo = this.store.setTrusted(id, true);
-    this.toasts.show('Sender marked as trusted', undo);
+    this.toasts.show(this.i18n.t('mail.toast.trusted'), undo);
   }
 
   untrust(id: string): void {
@@ -61,6 +74,6 @@ export class MailActions {
   }
 
   report(): void {
-    this.toasts.show('Reported as phishing. Thanks — the sender is now blocked for you.');
+    this.toasts.show(this.i18n.t('mail.toast.reported'));
   }
 }

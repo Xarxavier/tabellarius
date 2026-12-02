@@ -1,43 +1,43 @@
 <div class="c-head">
-  <h2 id="ev-title">{{ editing() ? 'Edit event' : 'New event' }}</h2>
-  <button class="icon-btn" type="button" aria-label="Close without saving" (click)="close()"><tab-icon name="x" /></button>
+  <h2 id="ev-title">{{ (editing() ? 'cal.editor.edit' : 'cal.editor.new') | t }}</h2>
+  <button class="icon-btn" type="button" [attr.aria-label]="'cal.editor.close' | t" (click)="close()"><tab-icon name="x" /></button>
 </div>
 
 <div class="ev-body">
-  <label class="sr-only" for="ev-name">Title</label>
-  <input #titleInput id="ev-name" class="ev-name" type="text" placeholder="Add a title" autocomplete="off" [value]="title()" (input)="title.set(value($event))" />
+  <label class="sr-only" for="ev-name">{{ 'cal.editor.title' | t }}</label>
+  <input #titleInput id="ev-name" class="ev-name" type="text" [placeholder]="'cal.editor.titlePlaceholder' | t" autocomplete="off" [value]="title()" (input)="title.set(value($event))" />
 
   @if (editing()?.event?.rrule) {
-    <p class="note"><tab-icon name="repeat" size="ico-sm" />Changes apply to every occurrence of this series.</p>
+    <p class="note"><tab-icon name="repeat" size="ico-sm" />{{ 'cal.editor.seriesNote' | t }}</p>
   }
   @if (editing()?.event?.organizer; as organizer) {
-    <p class="note"><tab-icon name="users" size="ico-sm" />Invitation from {{ organizer.name || organizer.email }} · your answer: {{ editing()?.event?.myResponse?.toLowerCase() }}</p>
+    <p class="note"><tab-icon name="users" size="ico-sm" />{{ invitationNote(organizer.name || organizer.email) }}</p>
   }
 
   <div class="row">
     <tab-icon name="clock" />
     <div class="grow">
       <div class="times">
-        <label class="sr-only" for="ev-sd">Start date</label>
+        <label class="sr-only" for="ev-sd">{{ 'cal.editor.startDate' | t }}</label>
         <input id="ev-sd" type="date" [value]="startDate()" (input)="startDate.set(value($event))" />
         @if (!allDay()) {
-          <label class="sr-only" for="ev-st">Start time</label>
+          <label class="sr-only" for="ev-st">{{ 'cal.editor.startTime' | t }}</label>
           <input id="ev-st" type="time" step="900" [value]="startTime()" (input)="startTime.set(value($event))" />
         }
-        <span class="dim">to</span>
-        <label class="sr-only" for="ev-ed">End date</label>
+        <span class="dim">{{ 'cal.editor.to' | t }}</span>
+        <label class="sr-only" for="ev-ed">{{ 'cal.editor.endDate' | t }}</label>
         <input id="ev-ed" type="date" [value]="endDate()" (input)="endDate.set(value($event))" />
         @if (!allDay()) {
-          <label class="sr-only" for="ev-et">End time</label>
+          <label class="sr-only" for="ev-et">{{ 'cal.editor.endTime' | t }}</label>
           <input id="ev-et" type="time" step="900" [value]="endTime()" (input)="endTime.set(value($event))" />
         }
       </div>
       <div class="times">
-        <label class="check"><input type="checkbox" [checked]="allDay()" (change)="allDay.set(checked($event))" /> All day</label>
+        <label class="check"><input type="checkbox" [checked]="allDay()" (change)="allDay.set(checked($event))" /> {{ 'cal.editor.allDay' | t }}</label>
         @if (!allDay()) {
           <label class="inline">
             <tab-icon name="globe" size="ico-sm" />
-            <span class="sr-only">Time zone</span>
+            <span class="sr-only">{{ 'cal.editor.timeZone' | t }}</span>
             <select [value]="tzid()" (change)="tzid.set(value($event))">
               @for (zone of zones(); track zone) {
                 <option [value]="zone" [selected]="zone === tzid()">{{ zone }}</option>
@@ -47,7 +47,7 @@
         }
       </div>
       @if (conflicts().length) {
-        <p class="conflict" role="status"><tab-icon name="warning" size="ico-sm" />Overlaps with {{ conflicts().join(', ') }}</p>
+        <p class="conflict" role="status"><tab-icon name="warning" size="ico-sm" />{{ 'cal.editor.overlaps' | t: { x: conflicts().join(', ') } }}</p>
       }
     </div>
   </div>
@@ -55,30 +55,30 @@
   <div class="row">
     <tab-icon name="repeat" />
     <div class="grow times">
-      <label class="sr-only" for="ev-rep">Repeat</label>
+      <label class="sr-only" for="ev-rep">{{ 'cal.editor.repeat' | t }}</label>
       <select id="ev-rep" [value]="repeat()" (change)="repeat.set($any(value($event)))">
-        <option value="none" [selected]="repeat() === 'none'">Does not repeat</option>
-        <option value="DAILY" [selected]="repeat() === 'DAILY'">Daily</option>
-        <option value="WEEKDAYS" [selected]="repeat() === 'WEEKDAYS'">Every weekday</option>
-        <option value="WEEKLY" [selected]="repeat() === 'WEEKLY'">Weekly</option>
-        <option value="MONTHLY" [selected]="repeat() === 'MONTHLY'">Monthly</option>
-        <option value="YEARLY" [selected]="repeat() === 'YEARLY'">Yearly</option>
+        <option value="none" [selected]="repeat() === 'none'">{{ 'cal.rule.none' | t }}</option>
+        <option value="DAILY" [selected]="repeat() === 'DAILY'">{{ 'cal.editor.repeat.daily' | t }}</option>
+        <option value="WEEKDAYS" [selected]="repeat() === 'WEEKDAYS'">{{ 'cal.rule.weekdays' | t }}</option>
+        <option value="WEEKLY" [selected]="repeat() === 'WEEKLY'">{{ 'cal.editor.repeat.weekly' | t }}</option>
+        <option value="MONTHLY" [selected]="repeat() === 'MONTHLY'">{{ 'cal.editor.repeat.monthly' | t }}</option>
+        <option value="YEARLY" [selected]="repeat() === 'YEARLY'">{{ 'cal.editor.repeat.yearly' | t }}</option>
       </select>
       @if (repeat() !== 'none' && repeat() !== 'WEEKDAYS') {
-        <label class="inline">every <input class="num" type="number" min="1" max="999" [value]="interval()" (input)="interval.set(+value($event))" /></label>
+        <label class="inline">{{ 'cal.editor.every' | t }} <input class="num" type="number" min="1" max="999" [value]="interval()" (input)="interval.set(+value($event))" /></label>
       }
       @if (repeat() !== 'none') {
-        <label class="sr-only" for="ev-ends">Ends</label>
+        <label class="sr-only" for="ev-ends">{{ 'cal.editor.ends' | t }}</label>
         <select id="ev-ends" [value]="ends()" (change)="ends.set($any(value($event)))">
-          <option value="never" [selected]="ends() === 'never'">Never ends</option>
-          <option value="count" [selected]="ends() === 'count'">Ends after</option>
-          <option value="until" [selected]="ends() === 'until'">Ends on</option>
+          <option value="never" [selected]="ends() === 'never'">{{ 'cal.editor.ends.never' | t }}</option>
+          <option value="count" [selected]="ends() === 'count'">{{ 'cal.editor.ends.count' | t }}</option>
+          <option value="until" [selected]="ends() === 'until'">{{ 'cal.editor.ends.until' | t }}</option>
         </select>
         @if (ends() === 'count') {
-          <label class="inline"><input class="num" type="number" min="1" max="5000" [value]="count()" (input)="count.set(+value($event))" /> times</label>
+          <label class="inline"><input class="num" type="number" min="1" max="5000" [value]="count()" (input)="count.set(+value($event))" /> {{ 'cal.editor.times' | t }}</label>
         }
         @if (ends() === 'until') {
-          <label class="sr-only" for="ev-until">Last date</label>
+          <label class="sr-only" for="ev-until">{{ 'cal.editor.lastDate' | t }}</label>
           <input id="ev-until" type="date" [value]="untilDate()" (input)="untilDate.set(value($event))" />
         }
       }
@@ -87,26 +87,26 @@
 
   <div class="row">
     <tab-icon name="pin" />
-    <label class="sr-only" for="ev-loc">Location</label>
-    <input id="ev-loc" class="grow" type="text" placeholder="Add a location" [value]="location()" (input)="location.set(value($event))" />
+    <label class="sr-only" for="ev-loc">{{ 'cal.editor.location' | t }}</label>
+    <input id="ev-loc" class="grow" type="text" [placeholder]="'cal.editor.locationPlaceholder' | t" [value]="location()" (input)="location.set(value($event))" />
   </div>
   <div class="row">
     <tab-icon name="users" />
-    <label class="sr-only" for="ev-att">Attendees</label>
-    <input id="ev-att" class="grow" type="text" placeholder="Invite people (emails, comma separated)" [value]="attendees()" (input)="attendees.set(value($event))" />
+    <label class="sr-only" for="ev-att">{{ 'cal.editor.attendees' | t }}</label>
+    <input id="ev-att" class="grow" type="text" [placeholder]="'cal.editor.attendeesPlaceholder' | t" [value]="attendees()" (input)="attendees.set(value($event))" />
   </div>
   <div class="row">
     <tab-icon name="bell" />
-    <label class="sr-only" for="ev-rem">Reminder</label>
+    <label class="sr-only" for="ev-rem">{{ 'cal.editor.reminder' | t }}</label>
     <select id="ev-rem" (change)="reminder.set(+value($event))">
-      @for (choice of reminderChoices; track choice.minutes) {
-        <option [value]="choice.minutes" [selected]="choice.minutes === reminder()">{{ choice.label }}</option>
+      @for (minutes of reminderChoices; track minutes) {
+        <option [value]="minutes" [selected]="minutes === reminder()">{{ reminderLabel(minutes) }}</option>
       }
     </select>
   </div>
   <div class="row">
     <tab-icon name="calendar" />
-    <label class="sr-only" for="ev-cal">Calendar</label>
+    <label class="sr-only" for="ev-cal">{{ 'cal.editor.calendar' | t }}</label>
     <select id="ev-cal" (change)="calendarId.set(value($event))">
       @for (group of calendarsByAccount(); track group.account.id) {
         <optgroup [label]="group.account.label">
@@ -117,21 +117,21 @@
       }
     </select>
   </div>
-  <label class="sr-only" for="ev-notes">Notes</label>
-  <textarea id="ev-notes" class="notes" placeholder="Notes" [value]="notes()" (input)="notes.set(value($event))"></textarea>
+  <label class="sr-only" for="ev-notes">{{ 'cal.editor.notes' | t }}</label>
+  <textarea id="ev-notes" class="notes" [placeholder]="'cal.editor.notes' | t" [value]="notes()" (input)="notes.set(value($event))"></textarea>
 </div>
 
 <div class="c-foot">
-  <button class="btn btn-primary" type="button" (click)="save()"><tab-icon name="check" />Save</button>
+  <button class="btn btn-primary" type="button" (click)="save()"><tab-icon name="check" />{{ 'cal.editor.save' | t }}</button>
   <span class="dim shortcut"><kbd>Ctrl</kbd>&ngsp;<kbd>Enter</kbd></span>
-  <span class="err" role="alert">{{ error() }}</span>
+  <span class="err" role="alert">@if (error(); as e) { {{ e.key | t: e.params }} }</span>
   @if (editing(); as o) {
     <span class="push"></span>
     @if (o.event.rrule) {
-      <button class="btn btn-quiet" type="button" (click)="deleteOccurrence()">Delete this one</button>
-      <button class="btn btn-quiet" type="button" (click)="deleteSeries()"><tab-icon name="trash" />Delete series</button>
+      <button class="btn btn-quiet" type="button" (click)="deleteOccurrence()">{{ 'cal.editor.deleteOne' | t }}</button>
+      <button class="btn btn-quiet" type="button" (click)="deleteSeries()"><tab-icon name="trash" />{{ 'cal.editor.deleteSeries' | t }}</button>
     } @else {
-      <button class="btn btn-quiet" type="button" (click)="deleteOccurrence()"><tab-icon name="trash" />Delete</button>
+      <button class="btn btn-quiet" type="button" (click)="deleteOccurrence()"><tab-icon name="trash" />{{ 'cal.editor.delete' | t }}</button>
     }
   }
 </div>

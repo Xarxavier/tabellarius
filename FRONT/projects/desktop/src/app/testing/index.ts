@@ -1,11 +1,12 @@
+// Test-only providers: in-memory stores over demo data. Never imported by the app itself.
 import { EnvironmentProviders, Provider } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 
-import { CalendarStore } from './calendar/calendar-store';
-import { DISPLAY_TIME_ZONE, InMemoryCalendarStore } from './calendar/in-memory-calendar-store';
-import { InMemoryMailStore, MOCK_ARCHIVE_SIZE } from './mail/in-memory-mail-store';
-import { CLOCK, MailStore, SYNC_DURATION_MS } from './mail/mail-store';
-import { InMemoryVault, Vault } from './vault/vault';
+import { CalendarStore, DISPLAY_TIME_ZONE } from '../calendar/calendar-store';
+import { CLOCK, MailStore, SYNC_DURATION_MS } from '../mail/mail-store';
+import { InMemoryVault, Vault } from '../vault/vault';
+import { InMemoryCalendarStore } from './in-memory-calendar-store';
+import { InMemoryMailStore, MOCK_ARCHIVE_SIZE } from './in-memory-mail-store';
 
 /** Fixed "now" for tests: a weekday afternoon, local time. */
 export const TEST_NOW = new Date(2026, 10, 18, 15, 0, 0);

@@ -1,6 +1,7 @@
 import { inject, Injectable } from '@angular/core';
 import { ToastService } from '@tab/ui';
 
+import { I18n } from '../i18n';
 import { CalendarStore } from './calendar-store';
 import { CalendarView } from './calendar-view';
 import { Occurrence } from './models';
@@ -12,6 +13,7 @@ export class CalendarActions {
   private readonly store = inject(CalendarStore);
   private readonly view = inject(CalendarView);
   private readonly toasts = inject(ToastService);
+  private readonly i18n = inject(I18n);
 
   /**
    * Moves an occurrence by `startDelta` minutes and changes its end by `endDelta` minutes,
@@ -37,12 +39,19 @@ export class CalendarActions {
       end = move(occurrence.end, endDelta);
     }
     if (end <= start) {
-      this.toasts.show('An event must end after it starts');
+      this.toasts.show(this.i18n.t('cal.toast.endAfterStart'));
       return;
     }
     const undo = this.store.move(event.uid, occurrence.recurrenceId, start, end, 'occurrence');
-    const what = startDelta === endDelta ? 'moved' : 'resized';
-    this.toasts.show(event.rrule ? `Occurrence ${what}` : `Event ${what}`, undo);
+    const moved = startDelta === endDelta;
+    const message = event.rrule
+      ? moved
+        ? 'cal.toast.occurrenceMoved'
+        : 'cal.toast.occurrenceResized'
+      : moved
+        ? 'cal.toast.eventMoved'
+        : 'cal.toast.eventResized';
+    this.toasts.show(this.i18n.t(message), undo);
   }
 
   delete(occurrence: Occurrence): void {
@@ -50,10 +59,10 @@ export class CalendarActions {
     const undo = recurring
       ? this.store.deleteOccurrence(occurrence.uid, occurrence.recurrenceId)
       : this.store.delete(occurrence.uid);
-    this.toasts.show(recurring ? 'Occurrence deleted' : 'Event deleted', undo);
+    this.toasts.show(this.i18n.t(recurring ? 'cal.toast.occurrenceDeleted' : 'cal.toast.eventDeleted'), undo);
   }
 
   deleteSeries(occurrence: Occurrence): void {
-    this.toasts.show('Series deleted', this.store.delete(occurrence.uid));
+    this.toasts.show(this.i18n.t('cal.toast.seriesDeleted'), this.store.delete(occurrence.uid));
   }
 }

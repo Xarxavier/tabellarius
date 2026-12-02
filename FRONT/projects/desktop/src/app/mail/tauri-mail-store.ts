@@ -1,0 +1,445 @@
+import { DestroyRef, inject, Injectable, InjectionToken, signal } from '@angular/core';
+import { TOAST_LIFETIME_MS, ToastService } from '@tab/ui';
+
+import { I18n, MessageKey } from '../i18n';
+import { TauriBridge } from '../tauri-bridge';
+import {
+  AccountDto,
+  accountFromDto,
+  MessageBodyDto,
+  MessageDto,
+  messageFromDto,
+  withBody,
+} from './mail-dto';
+import { AccountSyncProgress, CLOCK, Draft, MailStore, MoveResult, SyncResult, Undo } from './mail-store';
+import { Account, Attachment, bodyFromText, cannotSendReason, FolderId, Message } from './models';
+
+/**
+ * How long commands that can't be taken back wait before running (deleting from Trash,
+ * discarding a draft, sending): the life of the toast that offers "Undo".
+ */
+export const UNDO_WINDOW_MS = new InjectionToken<number>('UNDO_WINDOW_MS', {
+  providedIn: 'root',
+  factory: () => TOAST_LIFETIME_MS,
+});
+
+const NOTHING: Undo = () => undefined;
+
+/** Runs `fn` the first time only. */
+function once(fn: () => void): Undo {
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    fn();
+  };
+}
+
+/** Keeps the full body already fetched when a reload brings the message back with its preview only. */
+function keepBody(fresh: Message, known: Message): Message {
+  const { invite: _invite, ...rest } = fresh;
+  return {
+    ...rest,
+    body: known.body,
+    bodyLoaded: true,
+    security: known.security,
+    attachments: known.attachments,
+    images: known.images,
+    verified: known.verified,
+    ...(known.invite ? { invite: known.invite } : {}),
+  };
+}
+
+/**
+ * Mailbox over the desktop sync engine (Tauri commands). Every mutation changes the UI at once,
+ * then runs the command; a failed command puts the messages back and says why in a toast.
+ * Commands that can't be undone remotely (permanent delete, discard, send) wait for the undo
+ * window to pass, and "Undo" cancels them.
+ */
+@Injectable()
+export class TauriMailStore extends MailStore {
+  private readonly bridge = inject(TauriBridge);
+  private readonly toasts = inject(ToastService);
+  private readonly now = inject(CLOCK);
+  private readonly undoWindow = inject(UNDO_WINDOW_MS);
+  private readonly i18n = inject(I18n);
+
+  private readonly accountList = signal<readonly Account[]>([]);
+  private readonly all = signal<readonly Message[]>([]);
+  private readonly isLoaded = signal(false);
+
+  readonly accounts = this.accountList.asReadonly();
+  readonly messages = this.all.asReadonly();
+  override readonly loaded = this.isLoaded.asReadonly();
+
+  /** Removed in the UI while a deferred command waits or runs. */
+  private readonly hidden = new Set<string>();
+  /** Shown in the UI until the command that creates them answers (sent copies, new drafts). */
+  private readonly local = new Map<string, Message>();
+  /** Changes whose command is still running, re-applied over reloads. */
+  private readonly inFlight = new Map<string, (m: Message) => Message>();
+  private readonly bodyRequests = new Set<string>();
+  private readonly firstLoad: Promise<void>;
+  private localSequence = 0;
+
+  constructor() {
+    super();
+    this.firstLoad = this.reload().finally(() => this.isLoaded.set(true));
+    const unlisten = this.bridge.listen('mail://changed', () => void this.reload());
+    inject(DestroyRef).onDestroy(() => void unlisten.then((stop) => stop()));
+  }
+
+  override ready(): Promise<void> {
+    return this.firstLoad;
+  }
+
+  override async reload(): Promise<void> {
+    try {
+      const [accounts, messages] = await Promise.all([
+        this.bridge.invoke<AccountDto[]>('mail_accounts'),
+        this.bridge.invoke<MessageDto[]>('mail_messages'),
+      ]);
+      this.accountList.set(accounts.map(accountFromDto));
+      this.replaceAll(messages.map(messageFromDto));
+    } catch (error) {
+      this.toasts.show(this.i18n.t('mail.toast.readFailed', { error: this.i18n.error(error) }));
+    }
+  }
+
+  /** New list from the desktop side, keeping what the UI knows better for now. */
+  private replaceAll(fresh: readonly Message[]): void {
+    const known = new Map(this.all().map((m) => [m.id, m]));
+    const merged = fresh
+      .filter((m) => !this.hidden.has(m.id))
+      .map((m) => {
+        const before = known.get(m.id);
+        const withKnownBody = before?.bodyLoaded !== false && m.bodyLoaded === false && before ? keepBody(m, before) : m;
+        return this.inFlight.get(m.id)?.(withKnownBody) ?? withKnownBody;
+      });
+    const present = new Set(merged.map((m) => m.id));
+    this.all.set([...merged, ...[...this.local.values()].filter((m) => !present.has(m.id))]);
+  }
+
+  private byId(id: string): Message | undefined {
+    return this.all().find((m) => m.id === id);
+  }
+
+  private update(ids: readonly string[], change: (m: Message) => Message): void {
+    const set = new Set(ids);
+    this.all.update((list) => list.map((m) => (set.has(m.id) ? change(m) : m)));
+  }
+
+  /** Remembers the given messages as they are now; the result puts them back (re-adding removed ones). */
+  private snapshot(ids: readonly string[]): () => void {
+    const saved = ids.map((id) => this.byId(id)).filter((m): m is Message => !!m);
+    return () => {
+      const byId = new Map(saved.map((m) => [m.id, m]));
+      this.all.update((list) => {
+        const kept = list.map((m) => byId.get(m.id) ?? m);
+        const present = new Set(list.map((m) => m.id));
+        return [...kept, ...saved.filter((m) => !present.has(m.id))];
+      });
+    };
+  }
+
+  /** Optimistic change + command; reverts and explains on failure. Returns the local revert. */
+  private mutate(
+    ids: readonly string[],
+    change: (m: Message) => Message,
+    command: () => Promise<unknown>,
+    failure: MessageKey,
+  ): () => void {
+    const restore = this.snapshot(ids);
+    for (const id of ids) this.inFlight.set(id, change);
+    this.update(ids, change);
+    const settle = () => {
+      for (const id of ids) if (this.inFlight.get(id) === change) this.inFlight.delete(id);
+    };
+    command().then(settle, (error) => {
+      settle();
+      restore();
+      this.toasts.show(this.failureText(failure, error));
+    });
+    return restore;
+  }
+
+  /** Runs a follow-up command (an undo); on failure says so and reloads the truth. */
+  private follow(command: string, args: Record<string, unknown>, failure: MessageKey): void {
+    this.bridge.invoke(command, args).catch((error) => {
+      this.toasts.show(this.failureText(failure, error));
+      void this.reload();
+    });
+  }
+
+  /**
+   * Removes messages from the UI now and runs `command` when the undo window has passed. The
+   * returned undo cancels it while it hasn't started.
+   */
+  private deferRemoval(ids: readonly string[], command: () => Promise<unknown>, failure: MessageKey): Undo {
+    const restore = this.snapshot(ids);
+    const set = new Set(ids);
+    for (const id of ids) this.hidden.add(id);
+    this.all.update((list) => list.filter((m) => !set.has(m.id)));
+    const unhide = () => ids.forEach((id) => this.hidden.delete(id));
+    let waiting = true;
+    const timer = setTimeout(() => {
+      waiting = false;
+      command().then(unhide, (error) => {
+        unhide();
+        restore();
+        this.toasts.show(this.failureText(failure, error));
+      });
+    }, this.undoWindow);
+    return () => {
+      if (!waiting) return;
+      waiting = false;
+      clearTimeout(timer);
+      unhide();
+      restore();
+    };
+  }
+
+  /** "Couldn’t move: <reason>" in the active language, worded when the failure happens. */
+  private failureText(failure: MessageKey, error: unknown): string {
+    return this.i18n.t('mail.toast.failed', { failure: this.i18n.t(failure), error: this.i18n.error(error) });
+  }
+
+  /** Draft as sent over the bridge: ids of drafts not saved yet are not real ids. */
+  private wire(draft: Draft): Draft {
+    const { draftId, ...rest } = draft;
+    return draftId && !this.local.has(draftId) ? { draftId, ...rest } : rest;
+  }
+
+  private nextLocalId(kind: string): string {
+    return `local-${kind}-${++this.localSequence}`;
+  }
+
+  markRead(ids: readonly string[], read: boolean): Undo {
+    if (this.readOnlyReason(ids)) return NOTHING;
+    const set = new Set(ids);
+    const changed = this.all()
+      .filter((m) => set.has(m.id) && m.unread === read)
+      .map((m) => m.id);
+    if (!changed.length) return NOTHING;
+    const restore = this.mutate(
+      changed,
+      (m) => ({ ...m, unread: !read }),
+      () => this.bridge.invoke('mail_mark_read', { ids: changed, read }),
+      read ? 'mail.failure.markRead' : 'mail.failure.markUnread',
+    );
+    return once(() => {
+      restore();
+      this.follow('mail_mark_read', { ids: changed, read: !read }, 'mail.failure.undo');
+    });
+  }
+
+  toggleFlag(id: string): boolean {
+    const message = this.byId(id);
+    if (!message || this.readOnlyReason([id])) return message?.flagged ?? false;
+    const flagged = !message.flagged;
+    this.mutate(
+      [id],
+      (m) => ({ ...m, flagged }),
+      () => this.bridge.invoke('mail_set_flag', { id, flagged }),
+      'mail.failure.flag',
+    );
+    return flagged;
+  }
+
+  move(ids: readonly string[], target: FolderId): MoveResult {
+    if (this.readOnlyReason(ids)) return { undo: NOTHING, deletedPermanently: 0 };
+    const set = new Set(ids);
+    const selected = this.all().filter((m) => set.has(m.id));
+    const purge = target === 'trash' ? selected.filter((m) => m.folder === 'trash').map((m) => m.id) : [];
+    const moving = selected.filter((m) => m.folder !== target);
+    let undoMove = NOTHING;
+    if (moving.length) {
+      const movingIds = moving.map((m) => m.id);
+      const from = new Map<FolderId, string[]>();
+      for (const m of moving) from.set(m.folder, [...(from.get(m.folder) ?? []), m.id]);
+      const restore = this.mutate(
+        movingIds,
+        (m) => ({ ...m, folder: target }),
+        () => this.bridge.invoke('mail_move', { ids: movingIds, target }),
+        'mail.failure.move',
+      );
+      undoMove = () => {
+        restore();
+        for (const [folder, back] of from) this.follow('mail_move', { ids: back, target: folder }, 'mail.failure.undoMove');
+      };
+    }
+    const undoPurge = purge.length
+      ? this.deferRemoval(purge, () => this.bridge.invoke('mail_delete_permanently', { ids: purge }), 'mail.failure.delete')
+      : NOTHING;
+    return {
+      undo: once(() => {
+        undoMove();
+        undoPurge();
+      }),
+      deletedPermanently: purge.length,
+    };
+  }
+
+  setTrusted(id: string, trusted: boolean): Undo {
+    const before = this.byId(id)?.trusted;
+    if (before === undefined || before === trusted) return NOTHING;
+    const restore = this.mutate(
+      [id],
+      (m) => ({ ...m, trusted }),
+      () => this.bridge.invoke('mail_set_trusted', { id, trusted }),
+      'mail.failure.trust',
+    );
+    return once(() => {
+      restore();
+      this.follow('mail_set_trusted', { id, trusted: before }, 'mail.failure.undo');
+    });
+  }
+
+  private ownMessage(draft: Draft, folder: FolderId, id: string): Message {
+    const account = this.accounts().find((a) => a.id === draft.accountId);
+    return {
+      id,
+      accountId: draft.accountId,
+      folder,
+      date: this.now(),
+      from: { name: 'You', email: account?.email ?? '' },
+      to: draft.to || (folder === 'drafts' ? '(no recipient)' : ''),
+      cc: draft.cc,
+      subject: draft.subject || '(no subject)',
+      body: bodyFromText(draft.text),
+      bodyLoaded: true,
+      ...(folder === 'drafts' ? { draftText: draft.text } : {}),
+      unread: false,
+      flagged: false,
+      verified: false,
+      needsReply: false,
+      attachments: [],
+      images: [],
+      security: null,
+      trusted: false,
+    };
+  }
+
+  /** Puts the answer of a command in place of the local message it was standing in for. */
+  private settleLocal(localId: string, dto: MessageDto, alsoRemove?: string): void {
+    this.local.delete(localId);
+    const real = messageFromDto(dto);
+    this.all.update((list) => [
+      ...list.filter((m) => m.id !== localId && m.id !== real.id && m.id !== alsoRemove),
+      real,
+    ]);
+  }
+
+  saveDraft(draft: Draft): Message {
+    const existing = draft.draftId ? this.byId(draft.draftId) : undefined;
+    const id = existing?.id ?? this.nextLocalId('draft');
+    const optimistic = { ...this.ownMessage(draft, 'drafts', id), ...(existing ? { date: this.now() } : {}) };
+    const restore = existing ? this.snapshot([id]) : () => this.all.update((list) => list.filter((m) => m.id !== id));
+    if (existing) {
+      this.all.update((list) => list.map((m) => (m.id === id ? optimistic : m)));
+    } else {
+      this.local.set(id, optimistic);
+      this.all.update((list) => [...list, optimistic]);
+    }
+    this.bridge.invoke<MessageDto>('mail_save_draft', { draft: this.wire(draft) }).then(
+      (dto) => this.settleLocal(id, dto),
+      (error) => {
+        this.local.delete(id);
+        restore();
+        this.toasts.show(this.failureText('mail.failure.saveDraft', error));
+      },
+    );
+    return optimistic;
+  }
+
+  discardDraft(id: string): Undo {
+    if (this.local.has(id)) {
+      // Not saved on the desktop side yet: removing it locally is enough.
+      const saved = this.local.get(id)!;
+      this.local.delete(id);
+      this.all.update((list) => list.filter((m) => m.id !== id));
+      return once(() => {
+        this.local.set(id, saved);
+        this.all.update((list) => [...list, saved]);
+      });
+    }
+    return this.deferRemoval([id], () => this.bridge.invoke('mail_discard_draft', { id }), 'mail.failure.discardDraft');
+  }
+
+  send(draft: Draft): Undo {
+    const account = this.accounts().find((a) => a.id === draft.accountId);
+    if (!account || cannotSendReason(account)) return NOTHING;
+    const sentId = this.nextLocalId('sent');
+    const placeholder = this.ownMessage(draft, 'sent', sentId);
+    const draftId = draft.draftId;
+    const savedDraft = draftId ? this.byId(draftId) : undefined;
+    const wire = this.wire(draft);
+    if (draftId) this.hidden.add(draftId);
+    this.local.set(sentId, placeholder);
+    this.all.update((list) => [...list.filter((m) => m.id !== draftId), placeholder]);
+
+    const takeBack = () => {
+      this.local.delete(sentId);
+      if (draftId) this.hidden.delete(draftId);
+      this.all.update((list) => {
+        const without = list.filter((m) => m.id !== sentId);
+        return savedDraft && !without.some((m) => m.id === savedDraft.id) ? [...without, savedDraft] : without;
+      });
+    };
+    let waiting = true;
+    const timer = setTimeout(() => {
+      waiting = false;
+      this.bridge.invoke<MessageDto>('mail_send', { draft: wire }).then(
+        (dto) => {
+          if (draftId) this.hidden.delete(draftId);
+          this.settleLocal(sentId, dto, draftId);
+        },
+        (error) => {
+          takeBack();
+          // Nothing typed is lost: a new message becomes a draft.
+          if (!savedDraft) this.saveDraft(wire);
+          this.toasts.show(this.i18n.t('mail.toast.notSent', { error: this.i18n.error(error) }));
+        },
+      );
+    }, this.undoWindow);
+    return () => {
+      if (!waiting) return;
+      waiting = false;
+      clearTimeout(timer);
+      takeBack();
+    };
+  }
+
+  async sync(onProgress: (progress: readonly AccountSyncProgress[]) => void): Promise<SyncResult> {
+    const unlisten = await this.bridge.listen<readonly AccountSyncProgress[]>('mail://sync-progress', onProgress);
+    try {
+      const result = await this.bridge.invoke<SyncResult>('mail_sync');
+      await this.reload();
+      return result;
+    } finally {
+      unlisten();
+    }
+  }
+
+  override async loadBody(id: string): Promise<void> {
+    const message = this.byId(id);
+    if (!message || message.bodyLoaded !== false || this.bodyRequests.has(id)) return;
+    this.bodyRequests.add(id);
+    try {
+      const dto = await this.bridge.invoke<MessageBodyDto>('mail_message_body', { id });
+      this.update([id], (m) => withBody(m, dto));
+    } catch (error) {
+      this.toasts.show(this.i18n.t('mail.toast.openFailed', { error: this.i18n.error(error) }));
+    } finally {
+      this.bodyRequests.delete(id);
+    }
+  }
+
+  override async saveAttachment(messageId: string, attachment: Attachment): Promise<string> {
+    const { fileName } = await this.bridge.invoke<{ fileName: string }>('mail_save_attachment', {
+      id: messageId,
+      index: attachment.index ?? 0,
+    });
+    return fileName;
+  }
+}

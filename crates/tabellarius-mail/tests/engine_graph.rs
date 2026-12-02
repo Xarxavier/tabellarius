@@ -1,0 +1,206 @@
+//! Microsoft account end to end against a mocked identity platform and Graph (loopback only):
+//! PKCE sign-in through the loopback redirect, delta sync, bodies, read-only enforcement,
+//! token refresh and the calendar.
+
+mod support;
+
+use std::sync::Arc;
+
+use support::fake_graph::FakeGraph;
+use tabellarius_mail::credentials::{MemorySecretStore, SecretStore, refresh_token_key};
+use tabellarius_mail::model::{AccountSyncProgress, DraftInput, FolderRole};
+use tabellarius_mail::oauth::OAuthConfig;
+use tabellarius_mail::{Engine, EngineConfig, EngineEvents, codes};
+
+struct Quiet;
+impl EngineEvents for Quiet {
+    fn sync_progress(&self, _: &[AccountSyncProgress]) {}
+    fn mail_changed(&self) {}
+}
+
+async fn engine(
+    graph: &FakeGraph,
+    dir: &std::path::Path,
+    secrets: Arc<MemorySecretStore>,
+) -> Arc<Engine> {
+    let state = graph.state.clone();
+    Engine::new(
+        EngineConfig {
+            data_dir: dir.to_path_buf(),
+            graph_base: format!("{}/v1.0", graph.origin),
+            oauth: Some(OAuthConfig {
+                client_id: "00000000-0000-0000-0000-000000000001".into(),
+                authority: graph.origin.clone(),
+                scopes: "offline_access User.Read Mail.Read Calendars.ReadWrite".into(),
+            }),
+            // The "system browser": consents and follows the loopback redirect.
+            open_browser: Arc::new(move |authorize: &str| {
+                let url = url::Url::parse(authorize).unwrap();
+                let q: std::collections::HashMap<String, String> =
+                    url.query_pairs().into_owned().collect();
+                assert_eq!(q["code_challenge_method"], "S256");
+                assert_eq!(q["response_type"], "code");
+                assert!(q["redirect_uri"].starts_with("http://localhost:"));
+                state.lock().unwrap().challenge = Some(q["code_challenge"].clone());
+                let callback = format!("{}?code=test-code&state={}", q["redirect_uri"], q["state"]);
+                tokio::spawn(async move { reqwest::get(callback).await.map(drop) });
+                Ok(())
+            }),
+            broker: None,
+        },
+        secrets,
+        Arc::new(Quiet),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn microsoft_sign_in_sync_and_read_only_actions() {
+    let graph = FakeGraph::start("User.Read Mail.Read Calendars.ReadWrite offline_access").await;
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::default());
+    let engine = engine(&graph, dir.path(), secrets.clone()).await;
+
+    let account = engine.add_microsoft_account().await.unwrap();
+    assert_eq!(account.email, "you@example.com");
+    assert_eq!(account.provider, "microsoft");
+    assert!(!account.can_modify && !account.can_send, "Mail.Read only");
+    assert_eq!(
+        secrets
+            .get(&refresh_token_key(&account.id))
+            .unwrap()
+            .as_ref()
+            .map(|s| s.as_str()),
+        Some("rt-1")
+    );
+    assert!(
+        !std::fs::read_to_string(dir.path().join("accounts.json"))
+            .unwrap()
+            .contains("rt-1")
+    );
+
+    // First delta round (two pages), bodies scanned through $value.
+    engine.sync_all().await.unwrap();
+    let inbox: Vec<_> = engine
+        .messages()
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.folder == FolderRole::Inbox)
+        .collect();
+    assert_eq!(inbox.len(), 2);
+    let first = inbox.iter().find(|m| m.subject == "Graph hello").unwrap();
+    assert!(first.body_loaded && first.unread);
+    let body = serde_json::to_string(&engine.message_body(&first.id).await.unwrap().body).unwrap();
+    assert!(body.contains("Hello from Graph."));
+
+    // Next round from the delta link: one new, one removed.
+    let outcome = engine.sync_all().await.unwrap();
+    assert_eq!(outcome.added, 1);
+    let subjects: Vec<String> = engine
+        .messages()
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.folder == FolderRole::Inbox)
+        .map(|m| m.subject)
+        .collect();
+    assert!(
+        subjects.contains(&"Third".to_string()) && !subjects.contains(&"Second".to_string()),
+        "{subjects:?}"
+    );
+
+    // Read-only: refused locally, nothing sent to Graph.
+    let err = engine
+        .mark_read(std::slice::from_ref(&first.id), true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::READ_ONLY);
+    let err = engine
+        .send(&DraftInput {
+            draft_id: None,
+            account_id: account.id.clone(),
+            to: "a@example.org".into(),
+            cc: String::new(),
+            subject: "x".into(),
+            text: "y".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::READ_ONLY);
+
+    // A restarted app refreshes the access token with the stored refresh token (rotated).
+    drop(engine);
+    let engine = self::engine(&graph, dir.path(), secrets.clone()).await;
+    engine.sync_all().await.unwrap();
+    assert_eq!(graph.state.lock().unwrap().refresh_count, 1);
+    assert_eq!(
+        secrets
+            .get(&refresh_token_key(&account.id))
+            .unwrap()
+            .as_ref()
+            .map(|s| s.as_str()),
+        Some("rt-r1")
+    );
+
+    // Calendar: create, move, list, delete (Calendars.ReadWrite is granted).
+    let cal_id = format!("{}|cal1", account.id);
+    let draft: tabellarius_mail::calendar::EventDraftInput = serde_json::from_value(serde_json::json!({
+        "calendarId": cal_id, "title": "Review", "allDay": false, "start": "2026-12-03T10:00", "end": "2026-12-03T11:00", "tzid": "UTC",
+        "rrule": null, "location": "Room 2", "attendees": [], "reminders": [15], "notes": ""
+    }))
+    .unwrap();
+    let created = engine.calendar_create(&cal_id, &draft).await.unwrap();
+    assert_eq!(created["title"], "Review");
+    assert_eq!(created["calendarId"], cal_id);
+    let uid = created["uid"].as_str().unwrap().to_string();
+    let moved = engine
+        .calendar_move(
+            &uid,
+            "2026-12-03T12:00",
+            "2026-12-03T13:00",
+            Some("UTC"),
+            &cal_id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved["start"], "2026-12-03T12:00");
+    let data = engine
+        .calendar_load("2026-11-01T00:00:00Z", "2027-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    assert_eq!(data.calendars.len(), 1);
+    assert_eq!(data.events.len(), 1);
+    engine.calendar_delete(&uid).await.unwrap();
+    assert!(
+        engine
+            .calendar_load("2026-11-01T00:00:00Z", "2027-01-01T00:00:00Z")
+            .await
+            .unwrap()
+            .events
+            .is_empty()
+    );
+
+    engine.remove_account(&account.id).await.unwrap();
+    assert!(secrets.keys().is_empty());
+}
+
+#[tokio::test]
+async fn without_a_client_id_microsoft_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new(
+        EngineConfig {
+            data_dir: dir.path().to_path_buf(),
+            graph_base: "http://127.0.0.1:9".into(),
+            oauth: None,
+            open_browser: Arc::new(|_| Ok(())),
+            broker: None,
+        },
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(Quiet),
+    )
+    .unwrap();
+    assert!(!engine.capabilities().microsoft_available);
+    assert_eq!(
+        engine.add_microsoft_account().await.unwrap_err().code,
+        codes::SIGN_IN_UNAVAILABLE
+    );
+}

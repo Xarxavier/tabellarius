@@ -11,6 +11,7 @@ import {
   viewChild,
 } from '@angular/core';
 
+import { I18n, TPipe } from '../i18n';
 import { CLOCK } from '../mail/mail-store';
 import { CalendarActions } from './calendar-actions';
 import { CalendarStore } from './calendar-store';
@@ -18,7 +19,6 @@ import { CalendarView } from './calendar-view';
 import { layoutDay, Placed } from './layout';
 import { Occurrence } from './models';
 import { formatClockMinutes, occurrenceLabel } from './format';
-import { DATE_LOCALE } from './tz';
 
 /** Pixels per hour in the time grid. */
 export const HOUR_PX = 48;
@@ -40,6 +40,7 @@ interface DragState {
 @Component({
   selector: 'tab-time-grid',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [TPipe],
   templateUrl: './time-grid.html',
   styleUrl: './time-grid.css',
 })
@@ -50,6 +51,7 @@ export class TimeGrid {
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly injector = inject(Injector);
   private readonly clock = inject(CLOCK);
+  private readonly i18n = inject(I18n);
   private readonly scroller = viewChild.required<ElementRef<HTMLElement>>('scroll');
 
   protected readonly hourPx = HOUR_PX;
@@ -106,7 +108,7 @@ export class TimeGrid {
   }
 
   protected label(o: Occurrence): string {
-    return occurrenceLabel(o, this.view.displayTz());
+    return occurrenceLabel(o, this.view.displayTz(), this.i18n);
   }
 
   protected time(o: Occurrence): string {
@@ -118,7 +120,13 @@ export class TimeGrid {
   }
 
   protected weekday(day: string): string {
-    return new Intl.DateTimeFormat(DATE_LOCALE, { weekday: 'short', timeZone: 'UTC' }).format(new Date(day + 'T12:00:00Z'));
+    return this.i18n.dateFormat({ weekday: 'short', timeZone: 'UTC' }).format(new Date(day + 'T12:00:00Z'));
+  }
+
+  /** Accessible name of a day header: "Open Wednesday 18 November". */
+  protected openDayLabel(day: string): string {
+    const date = this.i18n.dateFormat({ weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(day + 'T12:00:00Z'));
+    return this.i18n.t('cal.openDay', { date });
   }
 
   protected dayNumber(day: string): number {

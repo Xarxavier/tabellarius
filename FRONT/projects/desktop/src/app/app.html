@@ -7,13 +7,28 @@
 
 <header class="tbar" data-tauri-drag-region>
   <span class="brand" data-tauri-drag-region>
-    <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke-width="1.7" aria-hidden="true">
-      <ellipse cx="16" cy="16" rx="14" ry="6" transform="rotate(-25 16 16)" stroke="var(--hud-accent-1)" opacity=".8" />
+    <svg
+      width="26"
+      height="26"
+      viewBox="0 0 32 32"
+      fill="none"
+      stroke-width="1.7"
+      aria-hidden="true"
+    >
+      <ellipse
+        cx="16"
+        cy="16"
+        rx="14"
+        ry="6"
+        transform="rotate(-25 16 16)"
+        stroke="var(--hud-accent-1)"
+        opacity=".8"
+      />
       <rect x="9" y="11" width="14" height="10" rx="2" stroke="currentColor" />
       <path d="m9 12.5 7 5 7-5" stroke="currentColor" />
       <circle cx="28.7" cy="10.1" r="2.2" fill="var(--hud-accent-2)" />
     </svg>
-    Tabellarius <small>SECURE MAIL</small>
+    Tabellarius <small>{{ 'shell.secureMail' | t }}</small>
   </span>
   <button
     #cmd
@@ -25,7 +40,7 @@
     (click)="openPalette()"
   >
     <tab-icon name="search" />
-    <span class="grow">Search mail, jump to a folder, or run a command</span>
+    <span class="grow">{{ 'shell.commandBar' | t }}</span>
     <kbd>Ctrl</kbd><kbd>K</kbd>
   </button>
   <div class="tb-right">
@@ -38,25 +53,64 @@
     <button
       class="icon-btn"
       type="button"
-      aria-label="Sync now"
+      [attr.aria-label]="'shell.syncNow' | t"
       [class.is-spinning]="sync.syncing()"
       [attr.aria-busy]="sync.syncing() || null"
       (click)="sync.start()"
     >
       <tab-icon name="sync" />
     </button>
-    <div class="winctl">
-      <button type="button" aria-label="Minimize" (click)="windowControl('minimize')"><tab-icon name="minimize" size="ico-sm" /></button>
-      <button type="button" aria-label="Maximize" (click)="windowControl('maximize')"><tab-icon name="maximize" size="ico-sm" /></button>
-      <button class="close" type="button" aria-label="Close" (click)="windowControl('close')"><tab-icon name="x" size="ico-sm" /></button>
-    </div>
   </div>
 </header>
+
+<!-- Standard Windows caption buttons (46 x 32, flush top-right). Maximize reports its rectangle
+     so Windows 11 shows Snap Layouts over it (tabSnapMaximize). -->
+<div class="capbtns">
+  <button
+    type="button"
+    [attr.aria-label]="'shell.minimize' | t"
+    (click)="windowControl('minimize')"
+  >
+    <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10" /></svg>
+  </button>
+  @let restore = windowState.maximized();
+  <button
+    type="button"
+    tabSnapMaximize
+    [attr.aria-label]="(restore ? 'shell.restore' : 'shell.maximize') | t"
+    [attr.title]="(restore ? 'shell.restore' : 'shell.maximize') | t"
+    [attr.data-caption]="restore ? 'restore' : 'maximize'"
+    (click)="windowControl('maximize')"
+  >
+    @if (restore) {
+      <svg viewBox="0 0 10 10" aria-hidden="true">
+        <rect x=".5" y="2.5" width="7" height="7" rx="1.2" />
+        <path
+          d="M2.5 2.5V1.7A1.2 1.2 0 0 1 3.7.5h4.6a1.2 1.2 0 0 1 1.2 1.2v4.6a1.2 1.2 0 0 1-1.2 1.2h-.8"
+        />
+      </svg>
+    } @else {
+      <svg viewBox="0 0 10 10" aria-hidden="true">
+        <rect x=".5" y=".5" width="9" height="9" rx="1.5" />
+      </svg>
+    }
+  </button>
+  <button
+    class="close"
+    type="button"
+    [attr.aria-label]="'shell.close' | t"
+    (click)="windowControl('close')"
+  >
+    <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M.5.5l9 9M9.5.5l-9 9" /></svg>
+  </button>
+</div>
 
 <div class="stage" [class.assist-on]="shell.assistantOpen()">
   <tab-dock (toggleSettings)="toggleSettings()" (lock)="lockVault()" />
   @if (shell.settingsOpen()) {
     <tab-settings (back)="toggleSettings()" (lock)="lockVault()" />
+  } @else if (shell.addingAccount()) {
+    <tab-add-accounts (done)="accountsDone()" />
   } @else if (shell.module() === 'calendar') {
     <tab-calendar-page />
   } @else {
@@ -66,7 +120,15 @@
   @if (shell.assistantOpen()) {
     <tab-assistant-panel (collapse)="setAssistant(false)" />
   } @else {
-    <button #orb class="ai-orb" type="button" aria-expanded="false" aria-label="Open assistant" data-label="Assistant" (click)="setAssistant(true)">
+    <button
+      #orb
+      class="ai-orb"
+      type="button"
+      aria-expanded="false"
+      [attr.aria-label]="'shell.openAssistant' | t"
+      [attr.data-label]="'shell.assistant' | t"
+      (click)="setAssistant(true)"
+    >
       <span class="halo" aria-hidden="true"></span>
       <span class="core" aria-hidden="true"><tab-icon name="spark" /></span>
     </button>
@@ -94,7 +156,12 @@
 }
 
 @if (shell.paletteOpen()) {
-  <tab-command-palette [items]="paletteItems()" [(query)]="paletteQuery" (run)="runPalette($event)" (dismiss)="closePalette(true)" />
+  <tab-command-palette
+    [items]="paletteItems()"
+    [(query)]="paletteQuery"
+    (run)="runPalette($event)"
+    (dismiss)="closePalette(true)"
+  />
 }
 
 <tab-toast-host />

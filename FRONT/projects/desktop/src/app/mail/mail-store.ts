@@ -1,6 +1,6 @@
-import { InjectionToken, Signal } from '@angular/core';
+import { InjectionToken, Signal, signal } from '@angular/core';
 
-import { Account, FolderId, Message } from './models';
+import { Account, Attachment, FolderId, Message, readOnlyReason } from './models';
 
 /** Reverts the change it was returned for. Calling it twice has no further effect. */
 export type Undo = () => void;
@@ -38,9 +38,9 @@ export interface SyncResult {
 }
 
 /**
- * Mailbox port. The in-memory implementation backs the UI today; an implementation over the
- * local IMAP/Microsoft sync engine (through Tauri commands) replaces it without UI changes.
- * All mutations are immediate in the UI and return an undo.
+ * Mailbox port. `TauriMailStore` implements it over the local IMAP/Microsoft sync engine (Tauri
+ * commands); tests use an in-memory implementation. All mutations are immediate in the UI and
+ * return an undo.
  */
 export abstract class MailStore {
   abstract readonly accounts: Signal<readonly Account[]>;
@@ -60,6 +60,41 @@ export abstract class MailStore {
   abstract sync(
     onProgress: (progress: readonly AccountSyncProgress[]) => void,
   ): Promise<SyncResult>;
+
+  /** False until accounts and messages have been read the first time. */
+  readonly loaded: Signal<boolean> = signal(true).asReadonly();
+
+  /** Resolves once the first load has finished (successfully or not). */
+  ready(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /** Reads accounts and messages again (after adding or removing an account). */
+  reload(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /** Fetches the full body of a message whose `bodyLoaded` is false. */
+  loadBody(_id: string): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /** Saves an attachment to the user's Downloads folder; resolves with the file name used. */
+  saveAttachment(_messageId: string, attachment: Attachment): Promise<string> {
+    return Promise.resolve(attachment.name);
+  }
+
+  /** Why some of these messages can't be changed (read-only account, English), or `null`. */
+  readOnlyReason(ids: readonly string[]): string | null {
+    return readOnlyReason(this.readOnlyAccount(ids) ?? undefined);
+  }
+
+  /** The first read-only account among these messages' accounts, or `null`. */
+  readOnlyAccount(ids: readonly string[]): Account | null {
+    const set = new Set(ids);
+    const accountIds = new Set(this.messages().filter((m) => set.has(m.id)).map((m) => m.accountId));
+    return this.accounts().find((a) => accountIds.has(a.id) && !!readOnlyReason(a)) ?? null;
+  }
 }
 
 /** Duration of one (simulated) sync, in ms. 0 completes immediately (tests). */

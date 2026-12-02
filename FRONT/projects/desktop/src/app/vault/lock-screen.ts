@@ -10,25 +10,26 @@ import {
 } from '@angular/core';
 import { Icon, ToastService } from '@tab/ui';
 
+import { I18n, TPipe } from '../i18n';
 import { Vault } from './vault';
 
-/** Vault lock overlay: passphrase form. */
+/** App lock overlay: hides the app until the user unlocks it. */
 @Component({
   selector: 'tab-lock-screen',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Icon],
+  imports: [Icon, TPipe],
   template: `
     <form class="glass edge" (submit)="unlock($event)">
       <div class="lock-ring" aria-hidden="true"><tab-icon name="lock" /></div>
-      <h2>Vault locked</h2>
-      <p class="muted">Enter your passphrase to read and sync mail.</p>
-      <label class="sr-only" for="lock-pass">Vault passphrase</label>
+      <h2>{{ 'vault.locked' | t }}</h2>
+      <p class="muted">{{ 'vault.prompt' | t }}</p>
+      <label class="sr-only" for="lock-pass">{{ 'vault.password' | t }}</label>
       <div class="input">
         <input
           #pass
           id="lock-pass"
           type="password"
-          placeholder="Vault passphrase"
+          [placeholder]="'vault.password' | t"
           autocomplete="current-password"
           aria-describedby="lock-err"
           [attr.aria-invalid]="error() ? 'true' : null"
@@ -36,7 +37,9 @@ import { Vault } from './vault';
         />
       </div>
       <span class="err" id="lock-err" [hidden]="!error()">{{ error() }}</span>
-      <button class="btn btn-primary btn-lg" type="submit" [disabled]="busy()">Unlock</button>
+      <button class="btn btn-primary btn-lg" type="submit" [disabled]="busy()">
+        {{ 'vault.unlock' | t }}
+      </button>
     </form>
   `,
   styles: `
@@ -47,7 +50,11 @@ import { Vault } from './vault';
       display: flex;
       align-items: center;
       justify-content: center;
-      background: radial-gradient(ellipse 60% 60% at 50% 45%, rgba(6, 10, 24, 0.92), rgba(3, 5, 12, 0.98));
+      background: radial-gradient(
+        ellipse 60% 60% at 50% 45%,
+        rgba(6, 10, 24, 0.92),
+        rgba(3, 5, 12, 0.98)
+      );
       -webkit-backdrop-filter: blur(16px);
       backdrop-filter: blur(16px);
     }
@@ -137,6 +144,7 @@ import { Vault } from './vault';
 export class LockScreen {
   private readonly vault = inject(Vault);
   private readonly toasts = inject(ToastService);
+  private readonly i18n = inject(I18n);
   private readonly pass = viewChild.required<ElementRef<HTMLInputElement>>('pass');
   protected readonly error = signal<string | null>(null);
   protected readonly busy = signal(false);
@@ -150,7 +158,7 @@ export class LockScreen {
     event.preventDefault();
     const input = this.pass().nativeElement;
     if (!input.value) {
-      this.error.set('Enter your passphrase.');
+      this.error.set(this.i18n.t('vault.empty'));
       input.focus();
       return;
     }
@@ -159,11 +167,11 @@ export class LockScreen {
     this.busy.set(false);
     input.value = '';
     if (!ok) {
-      this.error.set('That passphrase did not unlock the vault.');
+      this.error.set(this.i18n.t('vault.wrong'));
       input.focus();
       return;
     }
-    this.toasts.show('Vault unlocked');
+    this.toasts.show(this.i18n.t('toast.vaultUnlocked'));
     this.unlocked.emit();
   }
 }

@@ -12,11 +12,13 @@ import {
 } from '@angular/core';
 import { Icon, ToastService } from '@tab/ui';
 
+import { I18n, MessageKey, MessageParams, TPipe } from '../i18n';
 import { MailStore } from '../mail/mail-store';
 import { CalendarActions } from './calendar-actions';
 import { CalendarStore, findConflicts } from './calendar-store';
 import { CalendarView, EditorRequest } from './calendar-view';
 import { formatRange } from './format';
+import { REPLY_LABELS } from './invite-card';
 import { Attendee, EventDraft, Frequency, RecurrenceRule } from './models';
 import { addDaysToDate, instantOf, isValidTimeZone, parseLocal } from './tz';
 
@@ -37,15 +39,14 @@ const COMMON_ZONES = [
   'Australia/Sydney',
 ];
 
-export const REMINDER_CHOICES = [
-  { minutes: -1, label: 'No reminder' },
-  { minutes: 0, label: 'At start' },
-  { minutes: 5, label: '5 minutes before' },
-  { minutes: 15, label: '15 minutes before' },
-  { minutes: 30, label: '30 minutes before' },
-  { minutes: 60, label: '1 hour before' },
-  { minutes: 1440, label: '1 day before' },
-];
+/** Reminder choices in minutes before the start (-1: none). */
+export const REMINDER_CHOICES: readonly number[] = [-1, 0, 5, 15, 30, 60, 1440];
+
+/** A validation message, kept as a key so it follows a language switch. */
+interface EditorError {
+  readonly key: MessageKey;
+  readonly params?: MessageParams;
+}
 
 const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]{1,255}$/;
 
@@ -72,7 +73,7 @@ export function ruleFromChoice(
 @Component({
   selector: 'tab-event-editor',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Icon],
+  imports: [Icon, TPipe],
   host: { role: 'dialog', 'aria-labelledby': 'ev-title', '(keydown)': 'onKeydown($event)' },
   templateUrl: './event-editor.html',
   styleUrl: './event-editor.css',
@@ -84,6 +85,7 @@ export class EventEditor implements OnInit {
   private readonly view = inject(CalendarView);
   private readonly actions = inject(CalendarActions);
   private readonly toasts = inject(ToastService);
+  private readonly i18n = inject(I18n);
   private readonly titleInput = viewChild.required<ElementRef<HTMLInputElement>>('titleInput');
 
   protected readonly reminderChoices = REMINDER_CHOICES;
@@ -104,7 +106,7 @@ export class EventEditor implements OnInit {
   protected readonly reminder = signal(15);
   protected readonly calendarId = signal('');
   protected readonly notes = signal('');
-  protected readonly error = signal<string | null>(null);
+  protected readonly error = signal<EditorError | null>(null);
 
   protected readonly editing = computed(() => {
     const r = this.request();
@@ -137,7 +139,7 @@ export class EventEditor implements OnInit {
         instantOf(parseLocal(end), tz),
         this.view.displayTz(),
         this.editing()?.uid,
-      ).map((o) => `${o.event.title} (${formatRange(o, this.view.displayTz())})`);
+      ).map((o) => `${o.event.title} (${formatRange(o, this.view.displayTz(), this.i18n)})`);
     } catch {
       return [];
     }
@@ -198,30 +200,46 @@ export class EventEditor implements OnInit {
     return (event.target as HTMLInputElement).checked;
   }
 
-  private draft(): EventDraft | string {
+  /** "15 minutes before", "1 day before"… */
+  protected reminderLabel(minutes: number): string {
+    if (minutes < 0) return this.i18n.t('cal.editor.reminder.none');
+    if (minutes === 0) return this.i18n.t('cal.editor.reminder.atStart');
+    if (minutes % 1440 === 0) return this.i18n.t('cal.editor.reminder.days', { n: minutes / 1440 });
+    if (minutes % 60 === 0) return this.i18n.t('cal.editor.reminder.hours', { n: minutes / 60 });
+    return this.i18n.t('cal.editor.reminder.minutes', { n: minutes });
+  }
+
+  /** "Invitation from Ana · your answer: accepted". */
+  protected invitationNote(organizer: string): string {
+    const response = this.editing()?.event.myResponse ?? 'NEEDS-ACTION';
+    const answer = this.i18n.t(REPLY_LABELS[response]).toLocaleLowerCase(this.i18n.locale());
+    return this.i18n.t('cal.editor.invitation', { name: organizer, answer });
+  }
+
+  private draft(): EventDraft | EditorError {
     const { start, end } = this.times();
     try {
       parseLocal(start);
       parseLocal(end);
     } catch {
-      return 'Enter a valid start and end.';
+      return { key: 'cal.editor.error.invalidTimes' };
     }
-    if (end <= start) return 'The event must end after it starts.';
-    if (!this.allDay() && !isValidTimeZone(this.tzid())) return 'Unknown time zone.';
+    if (end <= start) return { key: 'cal.editor.error.endBeforeStart' };
+    if (!this.allDay() && !isValidTimeZone(this.tzid())) return { key: 'cal.editor.error.unknownZone' };
     const emails = this.attendees()
       .split(/[,;\s]+/)
       .map((s) => s.trim())
       .filter(Boolean);
     const bad = emails.find((e) => !EMAIL.test(e));
-    if (bad) return `“${bad}” is not an email address.`;
-    if (!this.calendarId()) return 'Pick a calendar.';
+    if (bad) return { key: 'cal.editor.error.badEmail', params: { email: bad } };
+    if (!this.calendarId()) return { key: 'cal.editor.error.noCalendar' };
     const attendees: Attendee[] = emails.map((email) => {
       const existing = this.editing()?.event.attendees.find((a) => a.email === email);
       return existing ?? { email, partstat: 'NEEDS-ACTION' };
     });
     return {
       calendarId: this.calendarId(),
-      title: this.title().trim() || '(no title)',
+      title: this.title().trim() || this.i18n.t('cal.editor.noTitle'),
       allDay: this.allDay(),
       start,
       end,
@@ -236,17 +254,17 @@ export class EventEditor implements OnInit {
 
   protected save(): void {
     const draft = this.draft();
-    if (typeof draft === 'string') {
+    if ('key' in draft) {
       this.error.set(draft);
       return;
     }
     const editing = this.editing();
     if (editing) {
       const undo = this.store.update(editing.uid, draft);
-      this.toasts.show('Event updated', undo);
+      this.toasts.show(this.i18n.t('cal.toast.eventUpdated'), undo);
     } else {
       const created = this.store.create(draft);
-      this.toasts.show('Event created', () => this.store.delete(created.uid)());
+      this.toasts.show(this.i18n.t('cal.toast.eventCreated'), () => this.store.delete(created.uid)());
     }
     this.close();
   }

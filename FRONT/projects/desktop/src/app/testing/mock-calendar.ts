@@ -1,7 +1,7 @@
 // Demo calendars and events, placed relative to "now" in the display zone. Example domains only.
 
-import { Calendar, CalendarEvent } from './models';
-import { addDaysLocal, formatLocal, formatLocalDate, wallTimeOf, weekdayIndex } from './tz';
+import { Calendar, CalendarEvent } from '../calendar/models';
+import { addDaysLocal, formatLocal, formatLocalDate, wallTimeOf, weekdayIndex } from '../calendar/tz';
 
 export function mockCalendars(): Calendar[] {
   return [

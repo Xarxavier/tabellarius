@@ -6,6 +6,8 @@ members = [
     "crates/tabellarius-infrastructure-oidc",
     "crates/tabellarius-infrastructure-postgres",
     "crates/tabellarius-mock-oidc",
+    "crates/tabellarius-mail",
+    "crates/tabellarius-mail-security",
     "apps/web",
     "apps/desktop/src-tauri",
 ]
@@ -17,6 +19,8 @@ default-members = [
     "crates/tabellarius-infrastructure-oidc",
     "crates/tabellarius-infrastructure-postgres",
     "crates/tabellarius-mock-oidc",
+    "crates/tabellarius-mail",
+    "crates/tabellarius-mail-security",
     "apps/web",
 ]
 
@@ -33,6 +37,8 @@ tabellarius-infrastructure-memory = { path = "crates/tabellarius-infrastructure-
 tabellarius-infrastructure-oidc = { path = "crates/tabellarius-infrastructure-oidc" }
 tabellarius-infrastructure-postgres = { path = "crates/tabellarius-infrastructure-postgres" }
 tabellarius-mock-oidc = { path = "crates/tabellarius-mock-oidc" }
+tabellarius-mail = { path = "crates/tabellarius-mail" }
+tabellarius-mail-security = { path = "crates/tabellarius-mail-security" }
 
 anyhow = "1"
 async-trait = "0.1"
@@ -45,7 +51,7 @@ rsa = { version = "0.9", features = ["sha2", "getrandom"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "macros", "migrate"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "macros", "migrate"] }
 subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
@@ -56,6 +62,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
+# apps/desktop/src-tauri/Cargo.toml repeats these lints with `unsafe_code = "deny"` (its one
+# Win32 module opts in); keep its [lints] in sync with any change here.
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

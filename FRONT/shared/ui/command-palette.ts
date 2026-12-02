@@ -15,6 +15,7 @@ import {
 } from '@angular/core';
 
 import { Icon, IconName } from './icon';
+import { UI_TEXT } from './ui-text';
 
 /** A piece of text; `mark` highlights it (for example a homoglyph) with that explanation. */
 export interface TextSegment {
@@ -49,10 +50,10 @@ export function matchesQuery(query: string, ...fields: readonly (string | undefi
   imports: [Icon],
   template: `
     <div class="scrim" (click)="dismiss.emit()"></div>
-    <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="palette" role="dialog" aria-modal="true" [attr.aria-label]="text().palette">
       <div class="pal-in">
         <tab-icon name="search" />
-        <label class="sr-only" for="pal-q">Search actions, folders and messages</label>
+        <label class="sr-only" for="pal-q">{{ text().paletteSearchLabel }}</label>
         <input
           #search
           id="pal-q"
@@ -63,14 +64,14 @@ export function matchesQuery(query: string, ...fields: readonly (string | undefi
           aria-autocomplete="list"
           autocomplete="off"
           [attr.aria-activedescendant]="items().length ? 'po-' + active() : null"
-          placeholder="Type a command, folder or message…"
+          [placeholder]="text().palettePlaceholder"
           [value]="query()"
           (input)="onInput($event)"
           (keydown)="onKeydown($event)"
         />
         <kbd>Esc</kbd>
       </div>
-      <ul class="pal-list" id="pal-list" role="listbox" aria-label="Results">
+      <ul class="pal-list" id="pal-list" role="listbox" [attr.aria-label]="text().paletteResults">
         @for (row of rows(); track row.key) {
           @if (row.item; as item) {
             <li
@@ -108,11 +109,11 @@ export function matchesQuery(query: string, ...fields: readonly (string | undefi
             <li class="pal-g" role="presentation">{{ row.group }}</li>
           }
         } @empty {
-          <li class="pal-empty" role="presentation">No results for “{{ query().trim() }}”</li>
+          <li class="pal-empty" role="presentation">{{ text().paletteNoResults(query().trim()) }}</li>
         }
       </ul>
       <div class="pal-foot">
-        <span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> run</span><span><kbd>Esc</kbd> close</span>
+        <span><kbd>↑</kbd><kbd>↓</kbd> {{ text().paletteMove }}</span><span><kbd>Enter</kbd> {{ text().paletteRun }}</span><span><kbd>Esc</kbd> {{ text().paletteClose }}</span>
       </div>
     </div>
   `,
@@ -124,6 +125,7 @@ export class CommandPalette {
   readonly run = output<PaletteItem>();
   readonly dismiss = output<void>();
 
+  protected readonly text = inject(UI_TEXT);
   protected readonly active = signal(0);
   private readonly search = viewChild.required<ElementRef<HTMLInputElement>>('search');
   private readonly host = inject(ElementRef<HTMLElement>);

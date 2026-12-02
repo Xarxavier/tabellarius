@@ -125,12 +125,10 @@ jobs:
       # RUSTSEC-2023-0071 (rsa "Marvin" timing side channel): rsa is used only by the mock
       # OpenID provider, a test-only crate that signs tokens locally and never ships. No fixed rsa
       # release exists yet; drop the ignore once one does.
-      # RUSTSEC-2026-0459 (libsqlite3-sys): listed in Cargo.lock only through sqlx's weak optional
-      # features; never compiled (`cargo tree -i libsqlite3-sys` is empty). Postgres only.
       # RUSTSEC-2026-0543 (chrono unmaintained): informational, no fixed release or drop-in
       # replacement yet; revisit when one exists.
       - bash: |
-          "$(Agent.TempDirectory)/rust.sh" "cargo audit --deny warnings --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2026-0543"
+          "$(Agent.TempDirectory)/rust.sh" "cargo audit --deny warnings --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0543"
         displayName: cargo audit
 
       # Artifact "web" = what deploy.sh expects in a release folder:
@@ -233,6 +231,7 @@ jobs:
           TABELLARIUS_STATS_URL: $(TABELLARIUS_STATS_URL)
           TABELLARIUS_PRIVACY_URL: $(TABELLARIUS_PRIVACY_URL)
           TABELLARIUS_GRAPH_CLIENT_ID: $(TABELLARIUS_GRAPH_CLIENT_ID)
+          TABELLARIUS_GRAPH_SCOPES: $(TABELLARIUS_GRAPH_SCOPES)
 
       # Microsoft Store package from the same executable (BUILD_MSIX=true). Identity values come
       # from Partner Center and live only in pipeline variables. Unsigned: the Store signs it.

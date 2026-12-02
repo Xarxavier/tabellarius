@@ -1,0 +1,1903 @@
+//! The mail engine: accounts, sync, actions and calendar, behind one object the desktop app
+//! wraps in Tauri commands. All mail content passes through the security pipeline
+//! (`tabellarius-mail-security`) before the UI sees it; the UI never gets HTML.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::Value;
+use tabellarius_mail_security::{BodyInline, BodyParagraph, InspectLimits, Inspection};
+use tokio::sync::Mutex;
+use zeroize::Zeroizing;
+
+use crate::accounts::{ACCOUNT_COLORS, AccountsFile};
+use crate::broker::{AccountBroker, BrokerAccount};
+use crate::cache::{Cache, CachedMessage, FolderState, HeaderRow};
+use crate::calendar::{self, EventDraftInput};
+use crate::credentials::{SecretStore, password_key, refresh_token_key};
+use crate::error::{MailError, MailResult, codes};
+use crate::graph::{FIRST_SYNC_DAYS, GraphClient};
+use crate::imap::ImapClient;
+use crate::model::*;
+use crate::oauth::{self, Loopback, OAuthConfig};
+use crate::{presets, smtp};
+
+/// Inbox messages scanned per sync (bodies fetched with BODY.PEEK / $value and run through the
+/// detector before anything is opened). Older messages are scanned when opened.
+pub const SCAN_PER_SYNC: usize = 40;
+/// Background sync interval for accounts without IMAP IDLE (and for Microsoft accounts).
+pub const POLL_EVERY: Duration = Duration::from_secs(3 * 60);
+
+/// Notifications to the UI (Tauri events in the app, a recorder in tests).
+pub trait EngineEvents: Send + Sync {
+    fn sync_progress(&self, progress: &[AccountSyncProgress]);
+    fn mail_changed(&self);
+    fn calendar_changed(&self) {}
+}
+
+/// Opens a URL in the system browser (never an embedded webview).
+pub type BrowserOpener = Arc<dyn Fn(&str) -> MailResult<()> + Send + Sync>;
+
+pub struct EngineConfig {
+    pub data_dir: PathBuf,
+    pub graph_base: String,
+    pub oauth: Option<OAuthConfig>,
+    pub open_browser: BrowserOpener,
+    /// The system account broker (Windows Web Account Manager), when this platform has one.
+    pub broker: Option<Arc<dyn AccountBroker>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilitiesDto {
+    pub microsoft_available: bool,
+    /// Microsoft accounts connected to Windows can be used (broker present and a client id).
+    pub windows_accounts_available: bool,
+    pub presets: Vec<presets::PresetDto>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncOutcome {
+    pub added: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarData {
+    pub calendars: Vec<Value>,
+    pub events: Vec<Value>,
+}
+
+pub struct Engine {
+    dir: PathBuf,
+    cache: Cache,
+    secrets: Arc<dyn SecretStore>,
+    accounts: RwLock<Vec<AccountConfig>>,
+    http: reqwest::Client,
+    graph: GraphClient,
+    oauth: Option<OAuthConfig>,
+    open_browser: BrowserOpener,
+    broker: Option<Arc<dyn AccountBroker>>,
+    events: Arc<dyn EngineEvents>,
+    imap: Mutex<HashMap<String, Arc<ImapClient>>>,
+    tokens: Mutex<HashMap<String, (Zeroizing<String>, Instant)>>,
+    status: StdMutex<HashMap<String, (AccountStatus, Option<String>)>>,
+    sync_lock: Mutex<()>,
+    sign_in_cancel: StdMutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    watchers: StdMutex<HashMap<String, tokio::task::JoinHandle<()>>>,
+}
+
+fn now_secs() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+fn parse_id(id: &str) -> MailResult<i64> {
+    id.parse().map_err(|_| MailError::not_found("The message"))
+}
+
+fn text_body(text: &str) -> Vec<BodyParagraph> {
+    text.trim()
+        .split("\n\n")
+        .filter(|block| !block.trim().is_empty())
+        .map(|block| BodyParagraph {
+            inlines: block
+                .lines()
+                .enumerate()
+                .flat_map(|(i, line)| {
+                    let text = BodyInline::Text {
+                        text: line.to_string(),
+                    };
+                    if i == 0 {
+                        vec![text]
+                    } else {
+                        vec![BodyInline::LineBreak, text]
+                    }
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+fn single_line(text: &str, max: usize) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max)
+        .collect()
+}
+
+impl Engine {
+    pub fn new(
+        config: EngineConfig,
+        secrets: Arc<dyn SecretStore>,
+        events: Arc<dyn EngineEvents>,
+    ) -> MailResult<Arc<Self>> {
+        let accounts = AccountsFile::load(&config.data_dir)?.accounts;
+        let cache = Cache::open(&config.data_dir)?;
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("tabellarius/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(20))
+            .build()
+            .map_err(MailError::connect)?;
+        Ok(Arc::new(Self {
+            dir: config.data_dir,
+            cache,
+            secrets,
+            accounts: RwLock::new(accounts),
+            graph: GraphClient::new(http.clone(), config.graph_base),
+            http,
+            oauth: config.oauth,
+            open_browser: config.open_browser,
+            broker: config.broker,
+            events,
+            imap: Mutex::new(HashMap::new()),
+            tokens: Mutex::new(HashMap::new()),
+            status: StdMutex::new(HashMap::new()),
+            sync_lock: Mutex::new(()),
+            sign_in_cancel: StdMutex::new(None),
+            watchers: StdMutex::new(HashMap::new()),
+        }))
+    }
+
+    pub fn capabilities(&self) -> CapabilitiesDto {
+        CapabilitiesDto {
+            microsoft_available: self.oauth.is_some(),
+            windows_accounts_available: self.windows_broker().is_ok(),
+            presets: presets::dtos(),
+        }
+    }
+
+    // ---- accounts --------------------------------------------------------------------------
+
+    fn account(&self, id: &str) -> MailResult<AccountConfig> {
+        self.accounts
+            .read()
+            .expect("accounts lock")
+            .iter()
+            .find(|a| a.id == id)
+            .cloned()
+            .ok_or_else(|| MailError::not_found("The account"))
+    }
+
+    fn all_accounts(&self) -> Vec<AccountConfig> {
+        self.accounts.read().expect("accounts lock").clone()
+    }
+
+    fn persist(&self, accounts: Vec<AccountConfig>) -> MailResult<()> {
+        AccountsFile {
+            accounts: accounts.clone(),
+        }
+        .save(&self.dir)?;
+        *self.accounts.write().expect("accounts lock") = accounts;
+        Ok(())
+    }
+
+    fn set_status(&self, id: &str, status: AccountStatus, message: Option<String>) {
+        self.status
+            .lock()
+            .expect("status lock")
+            .insert(id.to_string(), (status, message));
+    }
+
+    fn dto(&self, a: &AccountConfig) -> AccountDto {
+        let (status, status_message) = self
+            .status
+            .lock()
+            .expect("status lock")
+            .get(&a.id)
+            .cloned()
+            .unwrap_or((AccountStatus::Connected, None));
+        AccountDto {
+            id: a.id.clone(),
+            label: a.label.clone(),
+            email: a.email.clone(),
+            kind: a.kind_label(),
+            color: a.color.clone(),
+            provider: match a.kind {
+                AccountKind::Imap(_) => "imap",
+                AccountKind::Microsoft { .. } => "microsoft",
+            },
+            can_modify: a.can_modify(),
+            can_send: a.can_send(),
+            status,
+            status_message,
+        }
+    }
+
+    pub fn accounts(&self) -> Vec<AccountDto> {
+        self.all_accounts().iter().map(|a| self.dto(a)).collect()
+    }
+
+    fn next_color(&self) -> String {
+        let used = self.all_accounts().len();
+        ACCOUNT_COLORS[used % ACCOUNT_COLORS.len()].to_string()
+    }
+
+    fn default_label(email: &str) -> String {
+        email
+            .rsplit_once('@')
+            .and_then(|(_, d)| d.split('.').next())
+            .map(|d| {
+                let mut c = d.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
+            })
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| "Mail".to_string())
+    }
+
+    /// Adds an IMAP/SMTP account after a successful login. The password goes only to the
+    /// credential store.
+    pub async fn add_imap_account(
+        self: &Arc<Self>,
+        input: ImapAccountInput,
+    ) -> MailResult<AccountDto> {
+        let email = input.email.trim().to_string();
+        if !looks_like_email(&email) {
+            return Err(MailError::invalid("Enter a valid email address."));
+        }
+        if input.password.is_empty() {
+            return Err(MailError::invalid("Enter the password (or app password)."));
+        }
+        input.imap.validate("IMAP")?;
+        if let Some(smtp) = &input.smtp {
+            smtp.validate("SMTP")?;
+        }
+        let username = Some(input.username.trim())
+            .filter(|u| !u.is_empty())
+            .unwrap_or(&email)
+            .to_string();
+        if self
+            .all_accounts()
+            .iter()
+            .any(|a| a.email.eq_ignore_ascii_case(&email) && matches!(a.kind, AccountKind::Imap(_)))
+        {
+            return Err(MailError::new(
+                codes::DUPLICATE_ACCOUNT,
+                "This account is already added.",
+            ));
+        }
+        let preset = input
+            .preset_id
+            .as_deref()
+            .and_then(presets::by_id)
+            .or_else(|| presets::for_email(&email));
+        let settings = ImapAccountSettings {
+            imap: ServerSettings {
+                host: input.imap.host.trim().to_string(),
+                ..input.imap.clone()
+            },
+            smtp: input.smtp.clone().map(|s| ServerSettings {
+                host: s.host.trim().to_string(),
+                ..s
+            }),
+            username,
+            save_sent_copy: preset.map(|p| !p.server_saves_sent).unwrap_or(true),
+            preset_id: preset.map(|p| p.id.to_string()),
+        };
+        let client = Arc::new(ImapClient::new(settings.clone(), input.password.clone()));
+        client.test_login().await?;
+        let account = AccountConfig {
+            id: uuid::Uuid::new_v4().to_string(),
+            label: Some(input.label.trim())
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| Self::default_label(&email)),
+            display_name: crate::headers::clean(&input.display_name, 200),
+            email,
+            color: self.next_color(),
+            kind: AccountKind::Imap(settings),
+        };
+        self.secrets
+            .set(&password_key(&account.id), &input.password)?;
+        let mut accounts = self.all_accounts();
+        accounts.push(account.clone());
+        if let Err(e) = self.persist(accounts) {
+            let _ = self.secrets.delete(&password_key(&account.id));
+            return Err(e);
+        }
+        self.imap.lock().await.insert(account.id.clone(), client);
+        self.set_status(&account.id, AccountStatus::Connected, None);
+        self.start_watcher(&account);
+        Ok(self.dto(&account))
+    }
+
+    /// Microsoft sign-in in the system browser (PKCE, loopback). Signing in to an account that
+    /// is already added refreshes its token and permissions.
+    pub async fn add_microsoft_account(self: &Arc<Self>) -> MailResult<AccountDto> {
+        let config = self.oauth.clone().ok_or_else(|| {
+            MailError::new(
+                codes::SIGN_IN_UNAVAILABLE,
+                "Microsoft accounts are not available in this build.",
+            )
+        })?;
+        let loopback = Loopback::bind().await?;
+        let (verifier, challenge) = oauth::pkce();
+        let state = oauth::new_state();
+        let redirect = loopback.redirect_uri();
+        (self.open_browser)(&config.authorize_url(&redirect, &state, &challenge))?;
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        *self.sign_in_cancel.lock().expect("cancel lock") = Some(cancel_tx);
+        let code = tokio::select! {
+            code = loopback.wait_for_code(&state, oauth::SIGN_IN_TIMEOUT) => code?,
+            _ = cancel_rx => return Err(MailError::new(codes::SIGN_IN_CANCELLED, "Sign-in was cancelled.")),
+        };
+        drop(loopback);
+        let tokens = oauth::exchange_code(&self.http, &config, &code, &verifier, &redirect).await?;
+        let refresh = tokens.refresh_token.clone().ok_or_else(|| {
+            MailError::new(
+                codes::SIGN_IN_FAILED,
+                "Microsoft did not allow offline access for this account.",
+            )
+        })?;
+        self.finish_microsoft_sign_in(MicrosoftSignIn {
+            access_token: tokens.access_token.clone(),
+            expires_in: tokens.expires_in,
+            granted_scopes: tokens.granted_scopes(),
+            credential: MicrosoftCredential::RefreshToken(refresh),
+        })
+        .await
+    }
+
+    /// The broker and the Microsoft configuration, or why accounts connected to Windows
+    /// cannot be used.
+    fn windows_broker(&self) -> MailResult<(Arc<dyn AccountBroker>, OAuthConfig)> {
+        match (&self.broker, &self.oauth) {
+            (Some(broker), Some(config)) => Ok((broker.clone(), config.clone())),
+            _ => Err(MailError::new(
+                codes::SIGN_IN_UNAVAILABLE,
+                "Accounts connected to Windows are not available in this build.",
+            )),
+        }
+    }
+
+    /// Microsoft accounts connected to Windows that can be added (empty when unavailable).
+    pub async fn windows_accounts(&self) -> Vec<BrokerAccount> {
+        let Ok((broker, _)) = self.windows_broker() else {
+            return Vec::new();
+        };
+        match broker.accounts().await {
+            Ok(accounts) => accounts,
+            Err(e) => {
+                tracing::info!("system accounts unavailable: {}", e.code);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Adds (or signs in again) a Microsoft account connected to Windows. `Some(id)`: that
+    /// account, silently when Windows can, else with the Windows dialog; `None`: the Windows
+    /// dialog for a personal account. Only for user actions (it may show UI). Nothing is
+    /// written to the credential store: Windows keeps the credentials.
+    pub async fn add_windows_account(
+        self: &Arc<Self>,
+        account_id: Option<&str>,
+    ) -> MailResult<AccountDto> {
+        let (broker, config) = self.windows_broker()?;
+        let (broker_id, token) = match account_id.map(str::trim) {
+            Some("") => return Err(MailError::invalid("Unknown Windows account.")),
+            Some(id) => match broker.token_silent(id, &config.scopes).await {
+                Ok(token) => (id.to_string(), token),
+                Err(e) if e.code == codes::SIGN_IN_UNAVAILABLE => return Err(e),
+                Err(_) => {
+                    let (account, token) =
+                        broker.token_interactive(Some(id), &config.scopes).await?;
+                    (account.id, token)
+                }
+            },
+            None => {
+                let (account, token) = broker.token_interactive(None, &config.scopes).await?;
+                (account.id, token)
+            }
+        };
+        let granted_scopes = if token.granted_scopes.is_empty() {
+            requested_scopes(&config.scopes)
+        } else {
+            token.granted_scopes
+        };
+        self.finish_microsoft_sign_in(MicrosoftSignIn {
+            access_token: token.access_token,
+            expires_in: token.expires_in,
+            granted_scopes,
+            credential: MicrosoftCredential::Broker(broker_id),
+        })
+        .await
+    }
+
+    /// Adds the signed-in Microsoft account, or updates the one with the same address (new
+    /// permissions; switching between browser and Windows sign-in drops the old credential).
+    async fn finish_microsoft_sign_in(
+        self: &Arc<Self>,
+        sign_in: MicrosoftSignIn,
+    ) -> MailResult<AccountDto> {
+        let me = self.graph.me(&sign_in.access_token).await?;
+        let email = me
+            .mail
+            .clone()
+            .or(me.user_principal_name.clone())
+            .map(|e| crate::headers::clean(&e, 254))
+            .unwrap_or_default();
+        if email.is_empty() {
+            return Err(MailError::new(
+                codes::SIGN_IN_FAILED,
+                "The Microsoft account has no mailbox address.",
+            ));
+        }
+        let broker_account_id = match &sign_in.credential {
+            MicrosoftCredential::Broker(id) => Some(id.clone()),
+            MicrosoftCredential::RefreshToken(_) => None,
+        };
+        let kind = AccountKind::Microsoft {
+            granted_scopes: sign_in.granted_scopes,
+            broker_account_id,
+        };
+        let mut accounts = self.all_accounts();
+        let existing = accounts.iter().position(|a| {
+            a.email.eq_ignore_ascii_case(&email) && matches!(a.kind, AccountKind::Microsoft { .. })
+        });
+        let account = match existing {
+            Some(i) => {
+                accounts[i].kind = kind;
+                accounts[i].clone()
+            }
+            None => {
+                let a = AccountConfig {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    label: Self::default_label(&email),
+                    display_name: crate::headers::clean(
+                        me.display_name.as_deref().unwrap_or(""),
+                        200,
+                    ),
+                    email,
+                    color: self.next_color(),
+                    kind,
+                };
+                accounts.push(a.clone());
+                a
+            }
+        };
+        match &sign_in.credential {
+            MicrosoftCredential::RefreshToken(refresh) => {
+                self.secrets.set(&refresh_token_key(&account.id), refresh)?
+            }
+            MicrosoftCredential::Broker(_) => {
+                self.secrets.delete(&refresh_token_key(&account.id))?
+            }
+        }
+        self.persist(accounts)?;
+        let expires = Instant::now() + Duration::from_secs(sign_in.expires_in.unwrap_or(3600));
+        self.tokens
+            .lock()
+            .await
+            .insert(account.id.clone(), (sign_in.access_token, expires));
+        self.set_status(&account.id, AccountStatus::Connected, None);
+        if existing.is_none() {
+            self.start_watcher(&account);
+        }
+        Ok(self.dto(&account))
+    }
+
+    pub fn cancel_sign_in(&self) {
+        if let Some(tx) = self.sign_in_cancel.lock().expect("cancel lock").take() {
+            let _ = tx.send(());
+        }
+    }
+
+    /// Removes the account, its secrets and its cached mail from this PC (nothing on the server).
+    pub async fn remove_account(&self, id: &str) -> MailResult<()> {
+        let account = self.account(id)?;
+        if let Some(handle) = self.watchers.lock().expect("watchers lock").remove(id) {
+            handle.abort();
+        }
+        self.secrets.delete(&password_key(&account.id))?;
+        self.secrets.delete(&refresh_token_key(&account.id))?;
+        self.cache.delete_account(id)?;
+        let accounts = self
+            .all_accounts()
+            .into_iter()
+            .filter(|a| a.id != id)
+            .collect();
+        self.persist(accounts)?;
+        self.imap.lock().await.remove(id);
+        self.tokens.lock().await.remove(id);
+        self.status.lock().expect("status lock").remove(id);
+        self.events.mail_changed();
+        self.events.calendar_changed();
+        Ok(())
+    }
+
+    async fn imap_client(&self, account: &AccountConfig) -> MailResult<Arc<ImapClient>> {
+        let AccountKind::Imap(settings) = &account.kind else {
+            return Err(MailError::invalid("Not an IMAP account."));
+        };
+        let mut clients = self.imap.lock().await;
+        if let Some(c) = clients.get(&account.id) {
+            return Ok(c.clone());
+        }
+        let password = self
+            .secrets
+            .get(&password_key(&account.id))?
+            .ok_or_else(|| {
+                MailError::new(
+                    codes::SIGN_IN_REQUIRED,
+                    "The password of this account is missing; remove and add it again.",
+                )
+            })?;
+        let client = Arc::new(ImapClient::new(settings.clone(), password));
+        clients.insert(account.id.clone(), client.clone());
+        Ok(client)
+    }
+
+    /// A valid Graph access token (refreshed with the stored refresh token when needed).
+    async fn access_token(&self, account: &AccountConfig) -> MailResult<Zeroizing<String>> {
+        if let Some((token, expires)) = self.tokens.lock().await.get(&account.id)
+            && *expires > Instant::now() + Duration::from_secs(120)
+        {
+            return Ok(token.clone());
+        }
+        if let AccountKind::Microsoft {
+            broker_account_id: Some(broker_id),
+            ..
+        } = &account.kind
+        {
+            return self.broker_access_token(account, broker_id).await;
+        }
+        let config = self.oauth.clone().ok_or_else(|| {
+            MailError::new(
+                codes::SIGN_IN_UNAVAILABLE,
+                "Microsoft accounts are not available in this build.",
+            )
+        })?;
+        let refresh = self
+            .secrets
+            .get(&refresh_token_key(&account.id))?
+            .ok_or_else(|| {
+                MailError::new(
+                    codes::SIGN_IN_REQUIRED,
+                    "Sign in to this Microsoft account again.",
+                )
+            })?;
+        let tokens = match oauth::refresh(&self.http, &config, &refresh).await {
+            Ok(t) => t,
+            Err(e) => {
+                if e.code == codes::SIGN_IN_REQUIRED {
+                    self.set_status(
+                        &account.id,
+                        AccountStatus::SignInRequired,
+                        Some(e.message.clone()),
+                    );
+                }
+                return Err(e);
+            }
+        };
+        if let Some(rotated) = tokens
+            .refresh_token
+            .as_deref()
+            .filter(|r| *r != refresh.as_str())
+        {
+            self.secrets.set(&refresh_token_key(&account.id), rotated)?;
+        }
+        self.update_granted_scopes(account, tokens.granted_scopes())?;
+        let expires = Instant::now() + Duration::from_secs(tokens.expires_in.unwrap_or(3600));
+        self.tokens
+            .lock()
+            .await
+            .insert(account.id.clone(), (tokens.access_token.clone(), expires));
+        Ok(tokens.access_token)
+    }
+
+    /// A token from the system broker, silently only: background sync never shows UI. When
+    /// Windows needs the user, the account is marked "sign in again" and the user signs in from
+    /// Add account (a user action, `add_windows_account`).
+    async fn broker_access_token(
+        &self,
+        account: &AccountConfig,
+        broker_id: &str,
+    ) -> MailResult<Zeroizing<String>> {
+        let (broker, config) = self.windows_broker()?;
+        let token = match broker.token_silent(broker_id, &config.scopes).await {
+            Ok(token) => token,
+            Err(e) => {
+                tracing::info!("silent Windows sign-in failed: {}", e.code);
+                let message = "Sign in to this Microsoft account again.".to_string();
+                self.set_status(
+                    &account.id,
+                    AccountStatus::SignInRequired,
+                    Some(message.clone()),
+                );
+                return Err(MailError::new(codes::SIGN_IN_REQUIRED, message));
+            }
+        };
+        self.update_granted_scopes(account, token.granted_scopes)?;
+        let expires = Instant::now() + Duration::from_secs(token.expires_in.unwrap_or(3600));
+        self.tokens
+            .lock()
+            .await
+            .insert(account.id.clone(), (token.access_token.clone(), expires));
+        Ok(token.access_token)
+    }
+
+    /// Keeps the account's capabilities in line with the scopes a new token carries.
+    fn update_granted_scopes(
+        &self,
+        account: &AccountConfig,
+        granted: Vec<String>,
+    ) -> MailResult<()> {
+        let AccountKind::Microsoft { granted_scopes, .. } = &account.kind else {
+            return Ok(());
+        };
+        if granted.is_empty() || *granted_scopes == granted {
+            return Ok(());
+        }
+        let accounts = self
+            .all_accounts()
+            .into_iter()
+            .map(|mut a| {
+                if a.id == account.id
+                    && let AccountKind::Microsoft { granted_scopes, .. } = &mut a.kind
+                {
+                    *granted_scopes = granted.clone();
+                }
+                a
+            })
+            .collect();
+        self.persist(accounts)
+    }
+
+    // ---- sync ------------------------------------------------------------------------------
+
+    /// Syncs every account (in parallel), reporting progress; returns new inbox messages.
+    pub async fn sync_all(self: &Arc<Self>) -> MailResult<SyncOutcome> {
+        let _guard = self.sync_lock.lock().await;
+        let accounts = self.all_accounts();
+        let progress = Arc::new(StdMutex::new(
+            accounts
+                .iter()
+                .map(|a| AccountSyncProgress {
+                    account_id: a.id.clone(),
+                    fraction: 0.0,
+                    stage: SyncStage::Connecting,
+                    fetched: 0,
+                    total: 0,
+                })
+                .collect::<Vec<_>>(),
+        ));
+        self.events
+            .sync_progress(&progress.lock().expect("progress").clone());
+        let runs = accounts.iter().enumerate().map(|(slot, account)| {
+            let progress = progress.clone();
+            let engine = self.clone();
+            async move {
+                let report = |p: AccountSyncProgress| {
+                    let mut all = progress.lock().expect("progress");
+                    all[slot] = p;
+                    engine.events.sync_progress(&all);
+                };
+                engine.sync_account(account, &report).await
+            }
+        });
+        let added = futures::future::join_all(runs).await.into_iter().sum();
+        self.events.mail_changed();
+        Ok(SyncOutcome { added })
+    }
+
+    /// Background sync of one account (watchers); skipped while a full sync runs.
+    async fn sync_quietly(self: &Arc<Self>, id: &str) {
+        let Ok(_guard) = self.sync_lock.try_lock() else {
+            return;
+        };
+        let Ok(account) = self.account(id) else {
+            return;
+        };
+        self.sync_account(&account, &|_| {}).await;
+        self.events.mail_changed();
+    }
+
+    async fn sync_account(
+        &self,
+        account: &AccountConfig,
+        report: &(dyn Fn(AccountSyncProgress) + Sync),
+    ) -> usize {
+        let id = account.id.clone();
+        let p = |fraction: f64, stage: SyncStage, fetched: u64, total: u64| AccountSyncProgress {
+            account_id: id.clone(),
+            fraction: fraction.clamp(0.0, 1.0),
+            stage,
+            fetched,
+            total,
+        };
+        report(p(0.02, SyncStage::Connecting, 0, 0));
+        let result = match &account.kind {
+            AccountKind::Imap(_) => self.sync_imap(account, report, &p).await,
+            AccountKind::Microsoft { .. } => self.sync_graph(account, report, &p).await,
+        };
+        match result {
+            Ok((added, total)) => {
+                self.set_status(&account.id, AccountStatus::Connected, None);
+                report(p(1.0, SyncStage::Done, total, total));
+                added
+            }
+            Err(e) => {
+                let status = if e.code == codes::SIGN_IN_REQUIRED || e.code == codes::AUTH_FAILED {
+                    AccountStatus::SignInRequired
+                } else {
+                    AccountStatus::Error
+                };
+                self.set_status(&account.id, status, Some(e.message));
+                report(p(1.0, SyncStage::Done, 0, 0));
+                0
+            }
+        }
+    }
+
+    async fn sync_imap(
+        &self,
+        account: &AccountConfig,
+        report: &(dyn Fn(AccountSyncProgress) + Sync),
+        p: &(dyn Fn(f64, SyncStage, u64, u64) -> AccountSyncProgress + Sync),
+    ) -> MailResult<(usize, u64)> {
+        let client = self.imap_client(account).await?;
+        let folders = client.folders().await?;
+        let roles: Vec<FolderRole> = FolderRole::ALL
+            .into_iter()
+            .filter(|r| folders.contains_key(r))
+            .collect();
+        let mut added_inbox = 0;
+        let mut total = 0u64;
+        let span = 0.7 / roles.len().max(1) as f64;
+        for (i, role) in roles.iter().enumerate() {
+            let first_sync = self.cache.folder_state(&account.id, *role)?.is_none();
+            let base = 0.05 + span * i as f64;
+            let outcome = client
+                .sync_folder(&self.cache, &account.id, *role, |done, of| {
+                    let f = if of == 0 {
+                        1.0
+                    } else {
+                        done as f64 / of as f64
+                    };
+                    report(p(
+                        base + span * f,
+                        SyncStage::Headers,
+                        done as u64,
+                        of as u64,
+                    ));
+                })
+                .await?;
+            total += outcome.total as u64;
+            if *role == FolderRole::Inbox && !first_sync {
+                added_inbox += outcome.added;
+            }
+        }
+        let pending = self
+            .cache
+            .unscanned(&account.id, FolderRole::Inbox, SCAN_PER_SYNC)?;
+        for (i, message) in pending.iter().enumerate() {
+            report(p(
+                0.75 + 0.25 * i as f64 / pending.len() as f64,
+                SyncStage::Scanning,
+                total,
+                total,
+            ));
+            if let Some(uid) = message.uid
+                && let Ok(raw) = client.fetch_raw(FolderRole::Inbox, uid).await
+            {
+                self.store_inspection(message.id, &raw)?;
+            }
+        }
+        Ok((added_inbox, total))
+    }
+
+    async fn sync_graph(
+        &self,
+        account: &AccountConfig,
+        report: &(dyn Fn(AccountSyncProgress) + Sync),
+        p: &(dyn Fn(f64, SyncStage, u64, u64) -> AccountSyncProgress + Sync),
+    ) -> MailResult<(usize, u64)> {
+        let token = self.access_token(account).await?;
+        let since = (chrono::Utc::now() - chrono::Duration::days(FIRST_SYNC_DAYS))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        let mut added_inbox = 0;
+        let mut fetched = 0u64;
+        let span = 0.7 / FolderRole::ALL.len() as f64;
+        for (i, role) in FolderRole::ALL.into_iter().enumerate() {
+            let state = self.cache.folder_state(&account.id, role)?;
+            let first_sync = state.is_none();
+            let folder_id = match &state {
+                Some(s) => s.remote_id.clone(),
+                None => match self.graph.folder_id(&token, role).await? {
+                    Some(id) => id,
+                    None => continue,
+                },
+            };
+            let mut link = state.as_ref().and_then(|s| s.delta_link.clone());
+            let mut pages = 0;
+            loop {
+                let page = self
+                    .graph
+                    .delta(&token, &folder_id, link.as_deref(), &since)
+                    .await?;
+                let mut removed = Vec::new();
+                for m in &page.messages {
+                    if m.removed.is_some() {
+                        removed.push(m.id.clone());
+                        continue;
+                    }
+                    let header = graph_header(m);
+                    let (_, new) = self.cache.upsert_header(&account.id, role, &header)?;
+                    if new && role == FolderRole::Inbox && !first_sync {
+                        added_inbox += 1;
+                    }
+                    fetched += 1;
+                }
+                self.cache.remove_remote_ids(&account.id, &removed)?;
+                pages += 1;
+                report(p(
+                    0.05 + span * (i as f64 + (pages as f64 / 50.0).min(0.95)),
+                    SyncStage::Headers,
+                    fetched,
+                    fetched,
+                ));
+                match (page.next_link, page.delta_link) {
+                    // Continue later from where we stopped (big first syncs).
+                    (Some(next), _) if pages >= 50 => {
+                        link = Some(next);
+                        break;
+                    }
+                    (Some(next), _) => link = Some(next),
+                    (None, delta) => {
+                        link = delta;
+                        break;
+                    }
+                }
+            }
+            self.cache.set_folder_state(
+                &account.id,
+                role,
+                &FolderState {
+                    remote_id: folder_id,
+                    uid_validity: None,
+                    highest_modseq: None,
+                    delta_link: link,
+                },
+            )?;
+        }
+        let pending = self
+            .cache
+            .unscanned(&account.id, FolderRole::Inbox, SCAN_PER_SYNC)?;
+        for (i, message) in pending.iter().enumerate() {
+            report(p(
+                0.75 + 0.25 * i as f64 / pending.len() as f64,
+                SyncStage::Scanning,
+                fetched,
+                fetched,
+            ));
+            if let Some(remote) = &message.remote_id
+                && let Ok(raw) = self.graph.mime(&token, remote).await
+            {
+                self.store_inspection(message.id, &raw)?;
+            }
+        }
+        Ok((added_inbox, fetched))
+    }
+
+    /// Detector limits for one account, including whose `Authentication-Results` are trusted:
+    /// a sender is "verified" only when the account's own provider stamped dmarc=pass.
+    fn limits_for(&self, account_id: &str) -> InspectLimits {
+        let mut limits = InspectLimits::default();
+        if let Ok(account) = self.account(account_id) {
+            match &account.kind {
+                AccountKind::Microsoft { .. } => {
+                    limits.trusted_auth_servers = MICROSOFT_AUTH_SERVERS
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect();
+                    // Exchange Online stamps its verdict without an authserv-id; messages read
+                    // through Graph come from that mailbox, never straight from the Internet.
+                    limits.trust_unnamed_auth_results = true;
+                }
+                AccountKind::Imap(settings) => {
+                    limits.trusted_auth_servers = imap_auth_servers(settings);
+                }
+            }
+        }
+        limits
+    }
+
+    fn store_inspection(&self, id: i64, raw: &[u8]) -> MailResult<Inspection> {
+        let account = self
+            .cache
+            .get(id)?
+            .map(|m| m.account_id)
+            .unwrap_or_default();
+        let inspection = tabellarius_mail_security::inspect(raw, &self.limits_for(&account));
+        let json = serde_json::to_string(&inspection).map_err(MailError::storage)?;
+        self.cache.store_body(id, raw, &json, &inspection.preview)?;
+        Ok(inspection)
+    }
+
+    // ---- reading ---------------------------------------------------------------------------
+
+    fn to_dto(m: &CachedMessage) -> MessageDto {
+        let inspection: Option<Inspection> = m
+            .inspection
+            .as_deref()
+            .and_then(|j| serde_json::from_str(j).ok());
+        let date = chrono::DateTime::from_timestamp(m.date, 0)
+            .unwrap_or_default()
+            .to_rfc3339();
+        MessageDto {
+            id: m.id.to_string(),
+            account_id: m.account_id.clone(),
+            folder: m.folder,
+            date,
+            from: AddressDto {
+                name: if m.from_name.is_empty() {
+                    m.from_email.clone()
+                } else {
+                    m.from_name.clone()
+                },
+                email: m.from_email.clone(),
+            },
+            to: m.to.clone(),
+            cc: m.cc.clone(),
+            subject: if m.subject.is_empty() {
+                "(no subject)".into()
+            } else {
+                m.subject.clone()
+            },
+            preview: m.preview.clone(),
+            body_loaded: inspection.is_some() || m.local_only,
+            unread: m.unread,
+            flagged: m.flagged,
+            verified: inspection.as_ref().is_some_and(|i| i.verified),
+            attachments: inspection
+                .as_ref()
+                .map(|i| i.attachments.clone())
+                .unwrap_or_default(),
+            images: inspection
+                .as_ref()
+                .map(|i| i.images.clone())
+                .unwrap_or_default(),
+            security: inspection.as_ref().and_then(|i| i.assessment.clone()),
+            invite: inspection.as_ref().and_then(|i| i.invite.clone()),
+            trusted: m.trusted,
+            draft_text: m.draft_text.clone(),
+        }
+    }
+
+    pub fn messages(&self) -> MailResult<Vec<MessageDto>> {
+        Ok(self.cache.list()?.iter().map(Self::to_dto).collect())
+    }
+
+    fn message(&self, id: &str) -> MailResult<CachedMessage> {
+        self.cache
+            .get(parse_id(id)?)?
+            .ok_or_else(|| MailError::not_found("The message"))
+    }
+
+    async fn fetch_raw(&self, m: &CachedMessage) -> MailResult<Vec<u8>> {
+        if let Some(raw) = self.cache.raw(m.id)? {
+            return Ok(raw);
+        }
+        let account = self.account(&m.account_id)?;
+        match &account.kind {
+            AccountKind::Imap(_) => {
+                if m.size > tabellarius_mail_security::MAX_MESSAGE_BYTES as u64 {
+                    return Err(MailError::new(
+                        codes::TOO_LARGE,
+                        "This message is too large to download safely.",
+                    ));
+                }
+                let uid = m.uid.ok_or_else(|| MailError::new(codes::NOT_FOUND, "This message is still being filed on the server; try again after the next sync."))?;
+                self.imap_client(&account)
+                    .await?
+                    .fetch_raw(m.folder, uid)
+                    .await
+            }
+            AccountKind::Microsoft { .. } => {
+                let remote = m.remote_id.clone().ok_or_else(|| MailError::new(codes::NOT_FOUND, "This message is still being filed on the server; try again after the next sync."))?;
+                let token = self.access_token(&account).await?;
+                self.graph.mime(&token, &remote).await
+            }
+        }
+    }
+
+    /// The sanitized body and the detector's result (fetched and scanned on first open).
+    pub async fn message_body(&self, id: &str) -> MailResult<MessageBodyDto> {
+        let m = self.message(id)?;
+        if m.local_only && m.inspection.is_none() {
+            return Ok(MessageBodyDto {
+                body: text_body(m.draft_text.as_deref().unwrap_or(&m.preview)),
+                security: None,
+                attachments: Vec::new(),
+                images: Vec::new(),
+                invite: None,
+                verified: false,
+            });
+        }
+        let inspection = match m
+            .inspection
+            .as_deref()
+            .and_then(|j| serde_json::from_str::<Inspection>(j).ok())
+        {
+            Some(i) => i,
+            None => match self.fetch_raw(&m).await {
+                Ok(raw) => self.store_inspection(m.id, &raw)?,
+                // Over 50 MiB: not downloaded; the result says so and is kept.
+                Err(e) if e.code == codes::TOO_LARGE => {
+                    let inspection = Inspection::too_large(m.size);
+                    let json = serde_json::to_string(&inspection).map_err(MailError::storage)?;
+                    self.cache
+                        .store_body(m.id, &[], &json, &inspection.preview)?;
+                    inspection
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        Ok(MessageBodyDto {
+            body: inspection.body,
+            security: inspection.assessment,
+            attachments: inspection.attachments,
+            images: inspection.images,
+            invite: inspection.invite,
+            verified: inspection.verified,
+        })
+    }
+
+    /// Saves an attachment into `dir` (the user's Downloads) under a non-clashing, sanitized name.
+    /// Risky attachments are refused here too, not only in the UI.
+    pub async fn save_attachment(&self, id: &str, index: usize, dir: &Path) -> MailResult<String> {
+        let m = self.message(id)?;
+        let raw = self.fetch_raw(&m).await?;
+        let inspection = match m
+            .inspection
+            .as_deref()
+            .and_then(|j| serde_json::from_str::<Inspection>(j).ok())
+        {
+            Some(i) => i,
+            None => self.store_inspection(m.id, &raw)?,
+        };
+        let info = inspection
+            .attachments
+            .iter()
+            .find(|a| a.index == index)
+            .ok_or_else(|| MailError::not_found("The attachment"))?;
+        if let Some(reason) = &info.blocked_reason {
+            return Err(MailError::new(
+                codes::ATTACHMENT_BLOCKED,
+                format!("This attachment is blocked: {reason}"),
+            ));
+        }
+        let (name, bytes) = tabellarius_mail_security::attachment_bytes(&raw, index)
+            .ok_or_else(|| MailError::not_found("The attachment"))?;
+        let name = safe_file_name(&name);
+        std::fs::create_dir_all(dir).map_err(MailError::storage)?;
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+            _ => (name.clone(), String::new()),
+        };
+        for n in 0..1000 {
+            let candidate = if n == 0 {
+                name.clone()
+            } else {
+                format!("{stem} ({n}){ext}")
+            };
+            let path = dir.join(&candidate);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    file.write_all(&bytes).map_err(MailError::storage)?;
+                    mark_of_the_web(&path);
+                    return Ok(candidate);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(MailError::storage(e)),
+            }
+        }
+        Err(MailError::storage("too many files with the same name"))
+    }
+
+    // ---- actions ---------------------------------------------------------------------------
+
+    fn writable(&self, account: &AccountConfig) -> MailResult<()> {
+        if account.can_modify() {
+            Ok(())
+        } else {
+            Err(MailError::new(
+                codes::READ_ONLY,
+                format!(
+                    "{} is connected read-only: the Microsoft app registration does not grant Mail.ReadWrite yet.",
+                    account.email
+                ),
+            ))
+        }
+    }
+
+    /// Groups messages by account, checking each account may be changed. IMAP messages moved
+    /// by this app since the last sync get their new UID first (by Message-ID), so an action
+    /// never silently skips them.
+    async fn by_account(
+        &self,
+        ids: &[String],
+    ) -> MailResult<Vec<(AccountConfig, Vec<CachedMessage>)>> {
+        let numeric: Vec<i64> = ids.iter().map(|i| parse_id(i)).collect::<MailResult<_>>()?;
+        let mut groups: Vec<(AccountConfig, Vec<CachedMessage>)> = Vec::new();
+        for m in self.cache.get_many(&numeric)? {
+            match groups.iter_mut().find(|(a, _)| a.id == m.account_id) {
+                Some((_, list)) => list.push(m),
+                None => {
+                    let account = self.account(&m.account_id)?;
+                    groups.push((account, vec![m]));
+                }
+            }
+        }
+        for (account, list) in &mut groups {
+            if list.iter().any(|m| !m.local_only) {
+                self.writable(account)?;
+            }
+            if !matches!(account.kind, AccountKind::Imap(_)) {
+                continue;
+            }
+            for m in list.iter_mut().filter(|m| !m.local_only && m.uid.is_none()) {
+                let client = self.imap_client(account).await?;
+                let uid = match m.message_id.as_deref() {
+                    Some(mid) => client.find_uid(m.folder, mid).await?,
+                    None => None,
+                };
+                let uid = uid.ok_or_else(|| {
+                    MailError::new(codes::NOT_FOUND, "This message is still being filed on the server; try again after the next sync.")
+                })?;
+                self.cache.set_uid(m.id, uid)?;
+                m.uid = Some(uid);
+            }
+        }
+        Ok(groups)
+    }
+
+    fn uids_by_folder(list: &[CachedMessage]) -> HashMap<FolderRole, Vec<u32>> {
+        let mut out: HashMap<FolderRole, Vec<u32>> = HashMap::new();
+        for m in list.iter().filter(|m| !m.local_only) {
+            if let Some(uid) = m.uid {
+                out.entry(m.folder).or_default().push(uid);
+            }
+        }
+        out
+    }
+
+    pub async fn mark_read(&self, ids: &[String], read: bool) -> MailResult<()> {
+        for (account, list) in self.by_account(ids).await? {
+            let changed: Vec<i64> = list.iter().map(|m| m.id).collect();
+            match &account.kind {
+                AccountKind::Imap(_) => {
+                    let client = self.imap_client(&account).await?;
+                    for (folder, uids) in Self::uids_by_folder(&list) {
+                        client.set_seen(folder, &uids, read).await?;
+                    }
+                }
+                AccountKind::Microsoft { .. } => {
+                    let token = self.access_token(&account).await?;
+                    for m in list.iter().filter(|m| !m.local_only) {
+                        if let Some(remote) = &m.remote_id {
+                            self.graph.set_read(&token, remote, read).await?;
+                        }
+                    }
+                }
+            }
+            self.cache.set_unread(&changed, !read)?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_flag(&self, id: &str, flagged: bool) -> MailResult<()> {
+        for (account, list) in self.by_account(&[id.to_string()]).await? {
+            let m = &list[0];
+            if !m.local_only {
+                match &account.kind {
+                    AccountKind::Imap(_) => {
+                        if let Some(uid) = m.uid {
+                            self.imap_client(&account)
+                                .await?
+                                .set_flagged(m.folder, &[uid], flagged)
+                                .await?;
+                        }
+                    }
+                    AccountKind::Microsoft { .. } => {
+                        if let Some(remote) = &m.remote_id {
+                            let token = self.access_token(&account).await?;
+                            self.graph.set_flag(&token, remote, flagged).await?;
+                        }
+                    }
+                }
+            }
+            self.cache.set_flagged(m.id, flagged)?;
+        }
+        Ok(())
+    }
+
+    pub async fn move_messages(&self, ids: &[String], target: FolderRole) -> MailResult<()> {
+        for (account, list) in self.by_account(ids).await? {
+            for m in list.iter().filter(|m| m.local_only) {
+                self.cache.move_local(m.id, target)?;
+            }
+            let remote: Vec<&CachedMessage> = list
+                .iter()
+                .filter(|m| !m.local_only && m.folder != target)
+                .collect();
+            if remote.is_empty() {
+                continue;
+            }
+            match &account.kind {
+                AccountKind::Imap(_) => {
+                    let client = self.imap_client(&account).await?;
+                    let owned: Vec<CachedMessage> = remote.iter().map(|m| (*m).clone()).collect();
+                    for (folder, uids) in Self::uids_by_folder(&owned) {
+                        client.move_to(folder, &uids, target).await?;
+                    }
+                    for m in &owned {
+                        self.cache.mark_moved(m.id, target, None)?;
+                    }
+                }
+                AccountKind::Microsoft { .. } => {
+                    let token = self.access_token(&account).await?;
+                    let destination = self.graph_folder(&account, &token, target).await?;
+                    for m in remote {
+                        if let Some(remote_id) = &m.remote_id {
+                            let new_id = self
+                                .graph
+                                .move_message(&token, remote_id, &destination)
+                                .await?;
+                            self.cache.mark_moved(m.id, target, Some(&new_id))?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn graph_folder(
+        &self,
+        account: &AccountConfig,
+        token: &str,
+        role: FolderRole,
+    ) -> MailResult<String> {
+        if let Some(state) = self.cache.folder_state(&account.id, role)? {
+            return Ok(state.remote_id);
+        }
+        self.graph.folder_id(token, role).await?.ok_or_else(|| {
+            MailError::invalid(format!("This account has no {} folder.", role.as_str()))
+        })
+    }
+
+    /// Deletes for good (the UI calls this for messages already in Trash, after its undo window).
+    pub async fn delete_permanently(&self, ids: &[String]) -> MailResult<()> {
+        for (account, list) in self.by_account(ids).await? {
+            match &account.kind {
+                AccountKind::Imap(_) => {
+                    let client = self.imap_client(&account).await?;
+                    for (folder, uids) in Self::uids_by_folder(&list) {
+                        client.delete_permanently(folder, &uids).await?;
+                    }
+                }
+                AccountKind::Microsoft { .. } => {
+                    let token = self.access_token(&account).await?;
+                    for m in list.iter().filter(|m| !m.local_only) {
+                        if let Some(remote) = &m.remote_id {
+                            self.graph.delete_message(&token, remote).await?;
+                        }
+                    }
+                }
+            }
+            self.cache
+                .delete(&list.iter().map(|m| m.id).collect::<Vec<_>>())?;
+        }
+        Ok(())
+    }
+
+    pub fn set_trusted(&self, id: &str, trusted: bool) -> MailResult<()> {
+        self.cache.set_trusted(parse_id(id)?, trusted)
+    }
+
+    pub fn save_draft(&self, draft: &DraftInput) -> MailResult<MessageDto> {
+        let account = self.account(&draft.account_id)?;
+        let existing = draft.draft_id.as_deref().map(parse_id).transpose()?;
+        let id = self.cache.save_local(
+            existing,
+            &account.id,
+            FolderRole::Drafts,
+            now_secs(),
+            (&account.display_name, &account.email),
+            if draft.to.trim().is_empty() {
+                "(no recipient)"
+            } else {
+                draft.to.trim()
+            },
+            draft.cc.trim(),
+            if draft.subject.trim().is_empty() {
+                "(no subject)"
+            } else {
+                draft.subject.trim()
+            },
+            &single_line(&draft.text, 200),
+            Some(&draft.text),
+            None,
+            false,
+        )?;
+        self.cache
+            .get(id)?
+            .map(|m| Self::to_dto(&m))
+            .ok_or_else(|| MailError::not_found("The draft"))
+    }
+
+    pub fn discard_draft(&self, id: &str) -> MailResult<()> {
+        let m = self.message(id)?;
+        if !m.local_only {
+            return Err(MailError::invalid("Only local drafts can be discarded."));
+        }
+        self.cache.delete(&[m.id])
+    }
+
+    /// Sends now (the UI waits out its undo window first) and files a copy in Sent.
+    pub async fn send(&self, draft: &DraftInput) -> MailResult<MessageDto> {
+        let account = self.account(&draft.account_id)?;
+        if !account.can_send() {
+            return Err(MailError::new(
+                codes::READ_ONLY,
+                match account.kind {
+                    AccountKind::Imap(_) => "This account has no outgoing (SMTP) server.".to_string(),
+                    AccountKind::Microsoft { .. } => "Sending needs the Mail.Send permission, which the Microsoft app registration does not grant yet.".to_string(),
+                },
+            ));
+        }
+        let outgoing = smtp::build(
+            &account.display_name,
+            &account.email,
+            &draft.to,
+            &draft.cc,
+            &draft.subject,
+            &draft.text,
+        )?;
+        match &account.kind {
+            AccountKind::Imap(settings) => {
+                let smtp_settings = settings.smtp.clone().expect("can_send checked");
+                let client = self.imap_client(&account).await?;
+                smtp::send(
+                    &smtp_settings,
+                    &settings.username,
+                    client.password(),
+                    &outgoing,
+                )
+                .await?;
+                if settings.save_sent_copy
+                    && let Err(e) = client.append_sent(&outgoing.raw).await
+                {
+                    tracing::info!("could not file the sent copy: {}", e.message);
+                }
+            }
+            AccountKind::Microsoft { .. } => {
+                let token = self.access_token(&account).await?;
+                let addresses = |field: &str| -> MailResult<Vec<String>> {
+                    Ok(smtp::parse_recipients(field)?
+                        .into_iter()
+                        .map(|m| m.email.to_string())
+                        .collect())
+                };
+                self.graph
+                    .send_mail(
+                        &token,
+                        &addresses(&draft.to)?,
+                        &addresses(&draft.cc)?,
+                        &draft.subject,
+                        &draft.text,
+                    )
+                    .await?;
+            }
+        }
+        if let Some(draft_id) = draft
+            .draft_id
+            .as_deref()
+            .and_then(|d| d.parse::<i64>().ok())
+        {
+            self.cache.delete(&[draft_id])?;
+        }
+        let id = self.cache.save_local(
+            None,
+            &account.id,
+            FolderRole::Sent,
+            now_secs(),
+            (&account.display_name, &account.email),
+            draft.to.trim(),
+            draft.cc.trim(),
+            if draft.subject.trim().is_empty() {
+                "(no subject)"
+            } else {
+                draft.subject.trim()
+            },
+            &single_line(&draft.text, 200),
+            None,
+            Some(&outgoing.message_id),
+            true,
+        )?;
+        self.store_inspection(id, &outgoing.raw)?;
+        self.events.mail_changed();
+        self.cache
+            .get(id)?
+            .map(|m| Self::to_dto(&m))
+            .ok_or_else(|| MailError::not_found("The message"))
+    }
+
+    // ---- calendar --------------------------------------------------------------------------
+
+    fn microsoft_accounts(&self) -> Vec<AccountConfig> {
+        self.all_accounts()
+            .into_iter()
+            .filter(|a| matches!(a.kind, AccountKind::Microsoft { .. }))
+            .collect()
+    }
+
+    /// Calendars and event instances of every Microsoft account between two instants.
+    pub async fn calendar_load(&self, from: &str, to: &str) -> MailResult<CalendarData> {
+        let from = chrono::DateTime::parse_from_rfc3339(from)
+            .map_err(|_| MailError::invalid("Bad start."))?
+            .to_utc();
+        let to = chrono::DateTime::parse_from_rfc3339(to)
+            .map_err(|_| MailError::invalid("Bad end."))?
+            .to_utc();
+        if to <= from || to - from > chrono::Duration::days(800) {
+            return Err(MailError::invalid("The calendar range is not valid."));
+        }
+        let fmt = |d: chrono::DateTime<chrono::Utc>| d.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let mut data = CalendarData {
+            calendars: Vec::new(),
+            events: Vec::new(),
+        };
+        for account in self.microsoft_accounts() {
+            let token = match self.access_token(&account).await {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let calendars = match self.graph.calendars(&token).await {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::info!("calendars unavailable: {}", e.message);
+                    continue;
+                }
+            };
+            for cal in calendars {
+                let color = cal
+                    .hex_color
+                    .clone()
+                    .filter(|c| {
+                        c.len() == 7
+                            && c.starts_with('#')
+                            && c[1..].chars().all(|h| h.is_ascii_hexdigit())
+                    })
+                    .unwrap_or_else(|| account.color.clone());
+                data.calendars.push(serde_json::json!({
+                    "id": calendar::scoped(&account.id, &cal.id),
+                    "accountId": account.id,
+                    "name": crate::headers::clean(&cal.name, 200),
+                    "color": color,
+                    "visible": true,
+                    "isDefault": cal.is_default_calendar.unwrap_or(false),
+                }));
+                for e in self
+                    .graph
+                    .calendar_view(&token, &cal.id, &fmt(from), &fmt(to))
+                    .await?
+                {
+                    if let Some(event) = calendar::event_from_graph(&account.id, &cal.id, &e) {
+                        data.events.push(event);
+                    }
+                }
+            }
+        }
+        Ok(data)
+    }
+
+    async fn calendar_account(
+        &self,
+        scoped_id: &str,
+    ) -> MailResult<(AccountConfig, Zeroizing<String>, String)> {
+        let (account_id, id) = calendar::unscope(scoped_id)?;
+        let account = self.account(account_id)?;
+        if !account.can_write_calendar() {
+            return Err(MailError::new(
+                codes::READ_ONLY,
+                "This calendar is read-only.",
+            ));
+        }
+        let token = self.access_token(&account).await?;
+        Ok((account, token, id.to_string()))
+    }
+
+    fn calendar_of(&self, event: &Value) -> String {
+        event
+            .get("calendarId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    pub async fn calendar_create(
+        &self,
+        calendar_id: &str,
+        draft: &EventDraftInput,
+    ) -> MailResult<Value> {
+        let (account, token, cal) = self.calendar_account(calendar_id).await?;
+        let created = self
+            .graph
+            .create_event(&token, &cal, calendar::graph_event(draft)?)
+            .await?;
+        calendar::event_from_graph(&account.id, &cal, &created)
+            .ok_or_else(|| MailError::protocol("created event unreadable"))
+    }
+
+    pub async fn calendar_update(&self, uid: &str, draft: &EventDraftInput) -> MailResult<Value> {
+        let (account, token, id) = self.calendar_account(uid).await?;
+        let updated = self
+            .graph
+            .update_event(&token, &id, calendar::graph_event(draft)?)
+            .await?;
+        let cal = calendar::unscope(&draft.calendar_id)
+            .map(|(_, c)| c.to_string())
+            .unwrap_or_default();
+        let mut event = calendar::event_from_graph(&account.id, &cal, &updated)
+            .ok_or_else(|| MailError::protocol("updated event unreadable"))?;
+        if cal.is_empty() {
+            event["calendarId"] = Value::String(self.calendar_of(&event));
+        }
+        Ok(event)
+    }
+
+    pub async fn calendar_move(
+        &self,
+        uid: &str,
+        start: &str,
+        end: &str,
+        tzid: Option<&str>,
+        calendar_id: &str,
+    ) -> MailResult<Value> {
+        let (account, token, id) = self.calendar_account(uid).await?;
+        let updated = self
+            .graph
+            .update_event(&token, &id, calendar::graph_times(start, end, tzid)?)
+            .await?;
+        let cal = calendar::unscope(calendar_id)
+            .map(|(_, c)| c.to_string())
+            .unwrap_or_default();
+        calendar::event_from_graph(&account.id, &cal, &updated)
+            .ok_or_else(|| MailError::protocol("moved event unreadable"))
+    }
+
+    pub async fn calendar_delete(&self, uid: &str) -> MailResult<()> {
+        let (_, token, id) = self.calendar_account(uid).await?;
+        self.graph.delete_event(&token, &id).await
+    }
+
+    pub async fn calendar_respond(
+        &self,
+        account_id: &str,
+        ical_uid: &str,
+        response: &str,
+    ) -> MailResult<()> {
+        let account = self.account(account_id)?;
+        if !account.can_write_calendar() {
+            return Err(MailError::new(
+                codes::READ_ONLY,
+                "This account's calendar is read-only.",
+            ));
+        }
+        let action = calendar::response_action(response)?;
+        let token = self.access_token(&account).await?;
+        let event = self
+            .graph
+            .event_by_ical_uid(&token, ical_uid)
+            .await?
+            .ok_or_else(|| MailError::new(codes::NOT_FOUND, "The invitation is not in this account's calendar yet; try again after it syncs."))?;
+        self.graph.respond(&token, &event, action).await?;
+        self.events.calendar_changed();
+        Ok(())
+    }
+
+    // ---- background ------------------------------------------------------------------------
+
+    /// Starts change watchers for every account (IMAP IDLE on the inbox, else polling).
+    pub fn start_watchers(self: &Arc<Self>) {
+        for account in self.all_accounts() {
+            self.start_watcher(&account);
+        }
+    }
+
+    fn start_watcher(self: &Arc<Self>, account: &AccountConfig) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let engine = Arc::downgrade(self);
+        let id = account.id.clone();
+        let imap = matches!(account.kind, AccountKind::Imap(_));
+        let handle = runtime.spawn(async move {
+            let mut backoff = Duration::from_secs(30);
+            loop {
+                let Some(e) = engine.upgrade() else { return };
+                let waited = if imap {
+                    let Ok(account) = e.account(&id) else { return };
+                    match e.imap_client(&account).await {
+                        Ok(client) => {
+                            drop(e);
+                            client.wait_for_inbox_change(POLL_EVERY).await
+                        }
+                        Err(err) => Err(err),
+                    }
+                } else {
+                    drop(e);
+                    tokio::time::sleep(POLL_EVERY).await;
+                    Ok(())
+                };
+                let Some(e) = engine.upgrade() else { return };
+                match waited {
+                    Ok(()) => {
+                        backoff = Duration::from_secs(30);
+                        e.sync_quietly(&id).await;
+                    }
+                    Err(_) => {
+                        drop(e);
+                        tokio::time::sleep(backoff).await;
+                        backoff = (backoff * 2).min(Duration::from_secs(15 * 60));
+                    }
+                }
+            }
+        });
+        if let Some(old) = self
+            .watchers
+            .lock()
+            .expect("watchers lock")
+            .insert(account.id.clone(), handle)
+        {
+            old.abort();
+        }
+    }
+
+    /// Stops background work (app exit).
+    pub fn shutdown(&self) {
+        for (_, handle) in self.watchers.lock().expect("watchers lock").drain() {
+            handle.abort();
+        }
+    }
+}
+
+/// Authentication-Results stampers of Microsoft's mail service.
+const MICROSOFT_AUTH_SERVERS: [&str; 3] =
+    ["protection.outlook.com", "outlook.com", "microsoft.com"];
+
+/// Whose Authentication-Results an IMAP account trusts: the preset's known stampers (Gmail:
+/// mx.google.com), else the registrable domain of the configured IMAP host (last two labels;
+/// a public-suffix list would be more exact). Loopback and IP hosts trust nobody.
+fn imap_auth_servers(settings: &ImapAccountSettings) -> Vec<String> {
+    match settings.preset_id.as_deref() {
+        Some("gmail") => return vec!["mx.google.com".into(), "google.com".into()],
+        Some("icloud") => return vec!["icloud.com".into(), "apple.com".into()],
+        _ => {}
+    }
+    let host = settings
+        .imap
+        .host
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if is_loopback_host(&host) || host.parse::<std::net::IpAddr>().is_ok() {
+        return Vec::new();
+    }
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    if labels.len() < 2 {
+        return Vec::new();
+    }
+    vec![labels[labels.len() - 2..].join(".")]
+}
+
+fn graph_header(m: &crate::graph::GraphMessage) -> HeaderRow {
+    let address = |r: &crate::graph::Recipient| r.email_address.address.clone().unwrap_or_default();
+    let list = |rs: &[crate::graph::Recipient]| {
+        rs.iter()
+            .take(50)
+            .map(address)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    HeaderRow {
+        uid: None,
+        remote_id: Some(m.id.clone()),
+        message_id: m
+            .internet_message_id
+            .as_deref()
+            .map(|i| i.trim_matches(|c| c == '<' || c == '>').to_string()),
+        date: m
+            .received_date_time
+            .as_deref()
+            .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok())
+            .map(|d| d.timestamp())
+            .unwrap_or_else(now_secs),
+        from_name: crate::headers::clean(
+            m.from
+                .as_ref()
+                .and_then(|f| f.email_address.name.as_deref())
+                .unwrap_or(""),
+            200,
+        ),
+        from_email: crate::headers::clean(&m.from.as_ref().map(address).unwrap_or_default(), 254),
+        to: crate::headers::clean(&list(&m.to_recipients), 2000),
+        cc: crate::headers::clean(&list(&m.cc_recipients), 2000),
+        subject: crate::headers::clean(m.subject.as_deref().unwrap_or(""), 1000),
+        size: 0,
+        unread: !m.is_read.unwrap_or(false),
+        flagged: m.flag.as_ref().and_then(|f| f.flag_status.as_deref()) == Some("flagged"),
+        preview: single_line(m.body_preview.as_deref().unwrap_or(""), 200),
+    }
+}
+
+/// Tags a saved attachment as downloaded from the Internet (Mark of the Web, zone 3), so
+/// Windows SmartScreen, Office Protected View and other zone-aware tools treat it as untrusted.
+/// The source URL is not recorded. Volumes without alternate data streams (FAT, exFAT) cannot
+/// hold the mark; that is logged, not fatal.
+#[cfg(windows)]
+fn mark_of_the_web(path: &Path) {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    if let Err(e) = std::fs::write(&stream, ZONE_IDENTIFIER) {
+        tracing::warn!("could not mark a saved attachment as downloaded: {e}");
+    }
+}
+
+#[cfg(not(windows))]
+fn mark_of_the_web(_path: &Path) {}
+
+/// Content of the `Zone.Identifier` stream: Internet zone, no referrer or host URL.
+pub const ZONE_IDENTIFIER: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// A file name safe on Windows: no path parts, reserved characters or device names.
+pub fn safe_file_name(name: &str) -> String {
+    let leaf = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = leaf
+        .chars()
+        .filter(|c| !c.is_control() && !is_bidi_or_invisible(*c))
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(150)
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
+    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    if cleaned.is_empty() || cleaned.starts_with('.') || reserved {
+        format!(
+            "attachment-{}",
+            if cleaned.is_empty() {
+                "file".to_string()
+            } else {
+                cleaned.replace('.', "_")
+            }
+        )
+    } else {
+        cleaned
+    }
+}
+
+fn is_bidi_or_invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// How a Microsoft account keeps signed in.
+enum MicrosoftCredential {
+    /// Browser sign-in: the refresh token, kept in the credential store.
+    RefreshToken(Zeroizing<String>),
+    /// Windows account broker: its account id (no secret stored).
+    Broker(String),
+}
+
+struct MicrosoftSignIn {
+    access_token: Zeroizing<String>,
+    expires_in: Option<u64>,
+    granted_scopes: Vec<String>,
+    credential: MicrosoftCredential,
+}
+
+/// The configured scopes, as granted scopes when the broker does not report them
+/// (`offline_access` is a refresh-token matter, not a capability).
+fn requested_scopes(scopes: &str) -> Vec<String> {
+    scopes
+        .split_whitespace()
+        .filter(|s| !s.eq_ignore_ascii_case("offline_access"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attachment_names_are_made_safe() {
+        assert_eq!(safe_file_name("..\\..\\evil.exe"), "evil.exe");
+        assert_eq!(safe_file_name("report\u{202E}fdp.exe"), "reportfdp.exe");
+        assert_eq!(safe_file_name("a:b?.txt"), "a_b_.txt");
+        assert_eq!(safe_file_name("CON.txt"), "attachment-CON_txt");
+        assert_eq!(safe_file_name(""), "attachment-file");
+        assert_eq!(safe_file_name("notes. "), "notes");
+    }
+
+    #[test]
+    fn imap_accounts_trust_only_their_provider() {
+        let settings = |host: &str, preset: Option<&str>| ImapAccountSettings {
+            imap: ServerSettings {
+                host: host.into(),
+                port: 993,
+                security: Security::Tls,
+            },
+            smtp: None,
+            username: String::new(),
+            save_sent_copy: true,
+            preset_id: preset.map(str::to_string),
+        };
+        assert_eq!(
+            imap_auth_servers(&settings("imap.gmail.com", Some("gmail"))),
+            vec!["mx.google.com", "google.com"]
+        );
+        assert_eq!(
+            imap_auth_servers(&settings("imap.mail.example.com", None)),
+            vec!["example.com"]
+        );
+        assert!(imap_auth_servers(&settings("127.0.0.1", None)).is_empty());
+        assert!(imap_auth_servers(&settings("localhost", None)).is_empty());
+    }
+
+    #[test]
+    fn the_mark_of_the_web_is_the_internet_zone() {
+        assert_eq!(ZONE_IDENTIFIER, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+
+    #[test]
+    fn plain_text_becomes_paragraphs() {
+        let body = text_body("Hi\nthere\n\nBye");
+        assert_eq!(body.len(), 2);
+        assert_eq!(body[0].inlines.len(), 3);
+    }
+}

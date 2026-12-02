@@ -1,20 +1,20 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { EmptyState, Icon } from '@tab/ui';
 
+import { I18n, TPipe } from '../i18n';
 import { CalendarStore } from './calendar-store';
-import { CalendarView, formatDate } from './calendar-view';
+import { AGENDA_DAYS, CalendarView, formatDate } from './calendar-view';
 import { formatClockMinutes } from './format';
 import { Occurrence } from './models';
 import { describeRule } from './recurrence';
-import { DATE_LOCALE } from './tz';
 
-const DAY_FORMAT = new Intl.DateTimeFormat(DATE_LOCALE, { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+const DAY_FORMAT: Intl.DateTimeFormatOptions = { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' };
 
 /** Agenda: the next 30 days as a list grouped by day. */
 @Component({
   selector: 'tab-agenda-list',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [EmptyState, Icon],
+  imports: [EmptyState, Icon, TPipe],
   template: `
     @for (group of groups(); track group.day) {
       <section class="ag-day" [attr.aria-label]="group.label">
@@ -23,7 +23,7 @@ const DAY_FORMAT = new Intl.DateTimeFormat(DATE_LOCALE, { weekday: 'long', day: 
           @for (o of group.items; track o.key) {
             <li>
               <button class="ag-ev" type="button" [style.--c]="color(o)" (click)="open(o)">
-                <span class="when mono">{{ o.allDay ? 'ALL DAY' : time(o) }}</span>
+                <span class="when mono">{{ o.allDay ? ('cal.allDayCaps' | t) : time(o) }}</span>
                 <span class="what">
                   <strong>{{ o.event.title }}</strong>
                   <small>
@@ -45,7 +45,7 @@ const DAY_FORMAT = new Intl.DateTimeFormat(DATE_LOCALE, { weekday: 'long', day: 
         </ul>
       </section>
     } @empty {
-      <tab-empty-state heading="Nothing planned">No events in the next 30 days on the calendars you are showing.</tab-empty-state>
+      <tab-empty-state [heading]="'cal.agenda.emptyTitle' | t">{{ 'cal.agenda.empty' | t: { n: agendaDays } }}</tab-empty-state>
     }
   `,
   styles: `
@@ -131,14 +131,17 @@ const DAY_FORMAT = new Intl.DateTimeFormat(DATE_LOCALE, { weekday: 'long', day: 
 export class AgendaList {
   protected readonly view = inject(CalendarView);
   private readonly store = inject(CalendarStore);
+  private readonly i18n = inject(I18n);
+  protected readonly agendaDays = AGENDA_DAYS;
 
   protected readonly groups = computed(() => {
+    const format = this.i18n.dateFormat(DAY_FORMAT);
     const groups: { day: string; label: string; items: Occurrence[] }[] = [];
     for (const day of this.view.days()) {
       const items = this.view
         .occurrences()
         .filter((o) => (o.allDay ? o.startDate! <= day && o.endDate! > day : this.view.dateOf(o.start) === day));
-      if (items.length) groups.push({ day, label: formatDate(day, DAY_FORMAT), items });
+      if (items.length) groups.push({ day, label: formatDate(day, format), items });
     }
     return groups;
   });
@@ -156,7 +159,7 @@ export class AgendaList {
   }
 
   protected rule(o: Occurrence): string {
-    return describeRule(o.event.rrule);
+    return describeRule(o.event.rrule, this.i18n);
   }
 
   protected open(o: Occurrence): void {

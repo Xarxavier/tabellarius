@@ -1,9 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 
+import { I18n } from '../i18n';
 import { CLOCK } from '../mail/mail-store';
-import { findConflicts, visibleOccurrences } from './calendar-store';
+import { DISPLAY_TIME_ZONE, findConflicts, visibleOccurrences } from './calendar-store';
 import { ICS_LIMITS, parseInvite } from './ics';
-import { DISPLAY_TIME_ZONE, InMemoryCalendarStore } from './in-memory-calendar-store';
+import { InMemoryCalendarStore } from '../testing/in-memory-calendar-store';
 import { CalendarEvent } from './models';
 import { describeRule, expandEvent, formatRRule, MAX_EXPANSION_STEPS, parseRRule } from './recurrence';
 import { instantOf, isValidTimeZone, offsetMinutes, parseLocal, wallTimeOf } from './tz';
@@ -73,7 +74,11 @@ describe('recurrence', () => {
     expect(() => parseRRule('FREQ=HOURLY')).toThrow();
     expect(() => parseRRule('FREQ=DAILY;BYSETPOS=1')).toThrow();
     expect(() => parseRRule('FREQ=DAILY;COUNT=999999')).toThrow();
-    expect(describeRule(parseRRule('FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR'))).toBe('Every weekday');
+    const text = TestBed.inject(I18n);
+    expect(describeRule(parseRRule('FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR'), text)).toBe('Every weekday');
+    expect(describeRule(parseRRule('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=6'), text)).toBe('Every 2 weeks on Mon, Wed, 6 times');
+    expect(describeRule(parseRRule('FREQ=DAILY;UNTIL=20260331T235959Z'), text)).toBe('Every day, until 31 Mar 2026');
+    expect(describeRule(null, text)).toBe('Does not repeat');
   });
 
   it('keeps the wall-clock time of a weekly meeting across DST', () => {

@@ -3,6 +3,7 @@ import {
   Component,
   computed,
   DestroyRef,
+  effect,
   ElementRef,
   inject,
   signal,
@@ -15,9 +16,10 @@ import { CalendarPage } from './calendar/calendar-page';
 import { CalendarStore, visibleOccurrences } from './calendar/calendar-store';
 import { CalendarView } from './calendar/calendar-view';
 import { EventEditor } from './calendar/event-editor';
+import { I18n, LANGUAGE_NAMES, TPipe } from './i18n';
 import { DesktopBridge } from './desktop-bridge';
+import { AddAccounts } from './mail/add-accounts';
 import { Compose } from './mail/compose';
-import { formatClock } from './mail/mail-queries';
 import { CLOCK, MailStore } from './mail/mail-store';
 import { MailboxView } from './mail/mailbox-view';
 import { MessageList } from './mail/message-list';
@@ -29,7 +31,9 @@ import { KeyboardService } from './shell/keyboard.service';
 import { buildPaletteEntries, PaletteCommand } from './shell/palette-items';
 import { Settings } from './shell/settings';
 import { ShellState } from './shell/shell-state';
+import { SnapMaximize } from './shell/snap-maximize';
 import { SyncOverlay } from './shell/sync-overlay';
+import { WindowState } from './shell/window-state';
 import { LockScreen } from './vault/lock-screen';
 import { Vault } from './vault/vault';
 
@@ -41,6 +45,7 @@ const FIRST_SYNC_DELAY_MS = 350;
   selector: 'tab-root',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    AddAccounts,
     AssistantPanel,
     CalendarPage,
     EventEditor,
@@ -52,9 +57,15 @@ const FIRST_SYNC_DELAY_MS = 350;
     MessageList,
     ReadingSheet,
     Settings,
+    SnapMaximize,
     SyncOverlay,
     ToastHost,
+    TPipe,
   ],
+  host: {
+    // Maximized windows have square corners (see app.css).
+    '[attr.data-maximized]': 'windowState.maximized() ? "" : null',
+  },
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
@@ -62,11 +73,13 @@ export class App {
   protected readonly shell = inject(ShellState);
   protected readonly sync = inject(SyncService);
   protected readonly vault = inject(Vault);
+  protected readonly windowState = inject(WindowState);
   private readonly store = inject(MailStore);
   protected readonly calendar = inject(CalendarView);
   private readonly calendarStore = inject(CalendarStore);
   private readonly view = inject(MailboxView);
   private readonly appearance = inject(Appearance);
+  private readonly i18n = inject(I18n);
   private readonly toasts = inject(ToastService);
   private readonly bridge = inject(DesktopBridge);
   private readonly now = inject(CLOCK);
@@ -88,6 +101,7 @@ export class App {
       module: this.shell.module(),
       upcoming: this.upcoming(),
       displayTz: this.calendar.displayTz(),
+      i18n: this.i18n,
     }),
   );
 
@@ -105,9 +119,12 @@ export class App {
   protected readonly paletteItems = computed(() => this.paletteEntries().map((e) => e.item));
 
   protected readonly syncLabel = computed(() => {
-    if (this.sync.syncing()) return 'Syncing…';
+    if (this.sync.syncing()) return this.i18n.t('shell.syncing');
     const at = this.sync.lastSyncedAt();
-    return at ? `Synced ${formatClock(at)}` : 'Not synced yet';
+    if (!at) return this.i18n.t('shell.notSynced');
+    return this.i18n.t('shell.syncedAt', {
+      t: this.i18n.dateFormat({ hour: '2-digit', minute: '2-digit' }).format(at),
+    });
   });
 
   constructor() {
@@ -117,8 +134,19 @@ export class App {
       () => (this.shell.paletteOpen() ? this.closePalette(true) : this.openPalette()),
       { inInputs: true },
     );
-    const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const timer = setTimeout(() => void this.sync.start(), reduced ? 0 : FIRST_SYNC_DELAY_MS);
+    // First run (no accounts yet): the add-account flow replaces the mail view.
+    effect(() => {
+      if (this.store.loaded() && !this.store.accounts().length) this.shell.addingAccount.set(true);
+    });
+    const reduced =
+      typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const timer = setTimeout(
+      async () => {
+        await this.store.ready();
+        if (this.store.accounts().length) void this.sync.start();
+      },
+      reduced ? 0 : FIRST_SYNC_DELAY_MS,
+    );
     inject(DestroyRef).onDestroy(() => {
       unregister();
       clearTimeout(timer);
@@ -166,9 +194,18 @@ export class App {
       case 'settings':
         this.toggleSettings();
         break;
-      case 'density':
-        this.toasts.show(`Density: ${this.appearance.toggleDensity()}`);
+      case 'density': {
+        const density = this.appearance.toggleDensity();
+        this.toasts.show(
+          this.i18n.t('toast.density', { d: this.i18n.t(`settings.density.${density}`) }),
+        );
         break;
+      }
+      case 'language': {
+        this.i18n.setPreference(command.language);
+        this.toasts.show(this.i18n.t('toast.language', { l: LANGUAGE_NAMES[command.language] }));
+        break;
+      }
       case 'lock':
         this.lockVault();
         break;
@@ -213,6 +250,12 @@ export class App {
     }
   }
 
+  /** Leaving the add-account flow: bring the mail in if it never synced. */
+  protected accountsDone(): void {
+    this.shell.addingAccount.set(false);
+    if (!this.sync.lastSyncedAt()) void this.sync.start();
+  }
+
   protected setAssistant(open: boolean): void {
     this.shell.assistantOpen.set(open);
     if (!open) requestAnimationFrame(() => this.orbButton()?.nativeElement.focus());
@@ -233,7 +276,7 @@ export class App {
 
   protected windowControl(action: 'minimize' | 'maximize' | 'close'): void {
     if (!this.bridge.available) {
-      this.toasts.show('Window controls work in the desktop app');
+      this.toasts.show(this.i18n.t('shell.windowControlsDesktopOnly'));
       return;
     }
     if (action === 'minimize') void this.bridge.minimize();
@@ -243,7 +286,8 @@ export class App {
 
   private focusList(): void {
     const root = this.host.nativeElement as HTMLElement;
-    const target = root.querySelector<HTMLElement>('.card-main[tabindex="0"]') ?? this.cmdButton().nativeElement;
+    const target =
+      root.querySelector<HTMLElement>('.card-main[tabindex="0"]') ?? this.cmdButton().nativeElement;
     target.focus();
   }
 }

@@ -1,0 +1,560 @@
+//! Microsoft Graph adapter: well-known mail folders, per-folder delta sync, MIME bodies
+//! (`$value`, fed to the same detector as IMAP), user actions, sendMail and calendars.
+
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::error::{MailError, MailResult, codes};
+use crate::model::FolderRole;
+
+pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
+/// First sync window for mail (delta only returns messages received since).
+pub const FIRST_SYNC_DAYS: i64 = 180;
+const PAGE_SIZE: &str = "odata.maxpagesize=100";
+
+pub fn well_known_name(role: FolderRole) -> &'static str {
+    match role {
+        FolderRole::Inbox => "inbox",
+        FolderRole::Sent => "sentitems",
+        FolderRole::Drafts => "drafts",
+        FolderRole::Archive => "archive",
+        FolderRole::Spam => "junkemail",
+        FolderRole::Trash => "deleteditems",
+    }
+}
+
+#[derive(Clone)]
+pub struct GraphClient {
+    http: reqwest::Client,
+    base: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Me {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub mail: Option<String>,
+    #[serde(default)]
+    pub user_principal_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EmailAddress {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub address: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Recipient {
+    #[serde(rename = "emailAddress")]
+    pub email_address: EmailAddress,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Flag {
+    #[serde(default)]
+    pub flag_status: Option<String>,
+}
+
+/// A message in a delta page (removed ones carry `@removed`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphMessage {
+    pub id: String,
+    #[serde(rename = "@removed", default)]
+    pub removed: Option<Value>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub from: Option<Recipient>,
+    #[serde(default)]
+    pub to_recipients: Vec<Recipient>,
+    #[serde(default)]
+    pub cc_recipients: Vec<Recipient>,
+    #[serde(default)]
+    pub received_date_time: Option<String>,
+    #[serde(default)]
+    pub is_read: Option<bool>,
+    #[serde(default)]
+    pub flag: Option<Flag>,
+    #[serde(default)]
+    pub internet_message_id: Option<String>,
+    #[serde(default)]
+    pub body_preview: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Page<T> {
+    #[serde(default = "Vec::new")]
+    value: Vec<T>,
+    #[serde(rename = "@odata.nextLink", default)]
+    next_link: Option<String>,
+    #[serde(rename = "@odata.deltaLink", default)]
+    delta_link: Option<String>,
+}
+
+/// One page of a delta round.
+pub struct DeltaPage {
+    pub messages: Vec<GraphMessage>,
+    pub next_link: Option<String>,
+    pub delta_link: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphCalendar {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub hex_color: Option<String>,
+    #[serde(default)]
+    pub is_default_calendar: Option<bool>,
+    #[serde(default)]
+    pub can_edit: Option<bool>,
+}
+
+fn status_error(status: reqwest::StatusCode, what: &str) -> MailError {
+    match status.as_u16() {
+        401 => MailError::new(
+            codes::SIGN_IN_REQUIRED,
+            "Sign in to this Microsoft account again.",
+        ),
+        403 => MailError::new(
+            codes::PERMISSION_MISSING,
+            format!("Microsoft did not allow {what}: the app registration lacks the permission."),
+        ),
+        404 => MailError::not_found("The item"),
+        _ => MailError::protocol(format!("Graph {what}: HTTP {status}")),
+    }
+}
+
+impl GraphClient {
+    pub fn new(http: reqwest::Client, base: impl Into<String>) -> Self {
+        Self {
+            http,
+            base: base.into().trim_end_matches('/').to_string(),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        if path.starts_with("https://") || path.starts_with("http://") {
+            path.to_string()
+        } else {
+            format!("{}{path}", self.base)
+        }
+    }
+
+    /// Absolute links from Graph (nextLink/deltaLink) must stay on the Graph host.
+    fn checked_link(&self, link: &str) -> MailResult<String> {
+        if link.starts_with(&format!("{}/", self.base)) {
+            Ok(link.to_string())
+        } else {
+            Err(MailError::protocol("Graph returned a link to another host"))
+        }
+    }
+
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+        what: &str,
+    ) -> MailResult<reqwest::Response> {
+        let mut attempt = 0;
+        loop {
+            let response = request
+                .try_clone()
+                .expect("cloneable request")
+                .timeout(Duration::from_secs(60))
+                .send()
+                .await
+                .map_err(MailError::connect)?;
+            let status = response.status();
+            if (status.as_u16() == 429 || status.as_u16() == 503) && attempt < 2 {
+                attempt += 1;
+                let wait = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(2)
+                    .min(30);
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(status_error(status, what));
+            }
+            return Ok(response);
+        }
+    }
+
+    async fn get_json<T: DeserializeOwned>(
+        &self,
+        token: &str,
+        path: &str,
+        what: &str,
+    ) -> MailResult<T> {
+        let request = self
+            .http
+            .get(self.url(path))
+            .bearer_auth(token)
+            .header("Prefer", PAGE_SIZE);
+        self.send(request, what)
+            .await?
+            .json()
+            .await
+            .map_err(MailError::protocol)
+    }
+
+    pub async fn me(&self, token: &str) -> MailResult<Me> {
+        self.get_json(
+            token,
+            "/me?$select=displayName,mail,userPrincipalName",
+            "reading your profile",
+        )
+        .await
+    }
+
+    /// Id of a well-known folder; `None` when the mailbox has none (for example no Archive).
+    pub async fn folder_id(&self, token: &str, role: FolderRole) -> MailResult<Option<String>> {
+        #[derive(Deserialize)]
+        struct Folder {
+            id: String,
+        }
+        match self
+            .get_json::<Folder>(
+                token,
+                &format!("/me/mailFolders/{}?$select=id", well_known_name(role)),
+                "reading folders",
+            )
+            .await
+        {
+            Ok(f) => Ok(Some(f.id)),
+            Err(e) if e.code == codes::NOT_FOUND => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// First page of a delta round: from the stored delta link, or a new round limited to
+    /// messages received since `since` (RFC 3339).
+    pub async fn delta(
+        &self,
+        token: &str,
+        folder_id: &str,
+        link: Option<&str>,
+        since: &str,
+    ) -> MailResult<DeltaPage> {
+        let url = match link {
+            Some(link) => self.checked_link(link)?,
+            None => format!(
+                "{}/me/mailFolders/{folder_id}/messages/delta?$select=subject,from,toRecipients,ccRecipients,receivedDateTime,isRead,flag,internetMessageId,bodyPreview&$filter=receivedDateTime+ge+{since}",
+                self.base
+            ),
+        };
+        let page: Page<GraphMessage> = self.get_json(token, &url, "syncing mail").await?;
+        Ok(DeltaPage {
+            messages: page.value,
+            next_link: page.next_link.map(|l| self.checked_link(&l)).transpose()?,
+            delta_link: page.delta_link.map(|l| self.checked_link(&l)).transpose()?,
+        })
+    }
+
+    /// The message as MIME.
+    pub async fn mime(&self, token: &str, id: &str) -> MailResult<Vec<u8>> {
+        let request = self
+            .http
+            .get(self.url(&format!("/me/messages/{}/$value", enc(id))))
+            .bearer_auth(token);
+        let mut response = self.send(request, "reading the message").await?;
+        let max = tabellarius_mail_security::MAX_MESSAGE_BYTES;
+        let too_large = || {
+            MailError::new(
+                codes::TOO_LARGE,
+                "This message is too large to download safely.",
+            )
+        };
+        if response
+            .content_length()
+            .is_some_and(|len| len > max as u64)
+        {
+            return Err(too_large());
+        }
+        // Streamed with a cap: a missing or wrong Content-Length cannot make us buffer more.
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(MailError::connect)? {
+            if bytes.len() + chunk.len() > max {
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
+    async fn write(
+        &self,
+        method: reqwest::Method,
+        token: &str,
+        path: &str,
+        body: Option<Value>,
+        what: &str,
+    ) -> MailResult<Option<Value>> {
+        let mut request = self.http.request(method, self.url(path)).bearer_auth(token);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = self.send(request, what).await?;
+        if response.status().as_u16() == 204 || response.status().as_u16() == 202 {
+            return Ok(None);
+        }
+        let text = response.text().await.map_err(MailError::connect)?;
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        serde_json::from_str(&text)
+            .map(Some)
+            .map_err(MailError::protocol)
+    }
+
+    pub async fn set_read(&self, token: &str, id: &str, read: bool) -> MailResult<()> {
+        self.write(
+            reqwest::Method::PATCH,
+            token,
+            &format!("/me/messages/{}", enc(id)),
+            Some(json!({ "isRead": read })),
+            "changing the message",
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn set_flag(&self, token: &str, id: &str, flagged: bool) -> MailResult<()> {
+        let status = if flagged { "flagged" } else { "notFlagged" };
+        self.write(
+            reqwest::Method::PATCH,
+            token,
+            &format!("/me/messages/{}", enc(id)),
+            Some(json!({ "flag": { "flagStatus": status } })),
+            "changing the message",
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Moves a message; returns its new id (Graph ids change on move).
+    pub async fn move_message(
+        &self,
+        token: &str,
+        id: &str,
+        destination: &str,
+    ) -> MailResult<String> {
+        let moved = self
+            .write(
+                reqwest::Method::POST,
+                token,
+                &format!("/me/messages/{}/move", enc(id)),
+                Some(json!({ "destinationId": destination })),
+                "moving the message",
+            )
+            .await?;
+        moved
+            .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+            .ok_or_else(|| MailError::protocol("move answered without an id"))
+    }
+
+    pub async fn delete_message(&self, token: &str, id: &str) -> MailResult<()> {
+        self.write(
+            reqwest::Method::DELETE,
+            token,
+            &format!("/me/messages/{}", enc(id)),
+            None,
+            "deleting the message",
+        )
+        .await
+        .map(drop)
+    }
+
+    /// sendMail with a plain-text body; Graph files the copy in Sent Items.
+    pub async fn send_mail(
+        &self,
+        token: &str,
+        to: &[String],
+        cc: &[String],
+        subject: &str,
+        text: &str,
+    ) -> MailResult<()> {
+        let recipients = |list: &[String]| -> Vec<Value> {
+            list.iter()
+                .map(|a| json!({ "emailAddress": { "address": a } }))
+                .collect()
+        };
+        let body = json!({
+            "message": {
+                "subject": subject,
+                "body": { "contentType": "Text", "content": text },
+                "toRecipients": recipients(to),
+                "ccRecipients": recipients(cc),
+            },
+            "saveToSentItems": true,
+        });
+        self.write(
+            reqwest::Method::POST,
+            token,
+            "/me/sendMail",
+            Some(body),
+            "sending mail",
+        )
+        .await
+        .map(drop)
+    }
+
+    // ---- calendar --------------------------------------------------------------------------
+
+    pub async fn calendars(&self, token: &str) -> MailResult<Vec<GraphCalendar>> {
+        let page: Page<GraphCalendar> = self
+            .get_json(
+                token,
+                "/me/calendars?$select=id,name,hexColor,isDefaultCalendar,canEdit&$top=50",
+                "reading calendars",
+            )
+            .await?;
+        Ok(page.value)
+    }
+
+    /// Event instances (recurrences expanded) between two instants, times in UTC.
+    pub async fn calendar_view(
+        &self,
+        token: &str,
+        calendar_id: &str,
+        start: &str,
+        end: &str,
+    ) -> MailResult<Vec<Value>> {
+        let mut url = Some(format!(
+            "{}/me/calendars/{}/calendarView?startDateTime={start}&endDateTime={end}&$top=200&$select=id,iCalUId,subject,isAllDay,start,end,location,organizer,attendees,bodyPreview,isReminderOn,reminderMinutesBeforeStart,responseStatus,isOrganizer",
+            self.base,
+            enc(calendar_id)
+        ));
+        let mut out = Vec::new();
+        while let Some(next) = url.take() {
+            let request = self
+                .http
+                .get(self.checked_link(&next)?)
+                .bearer_auth(token)
+                .header(
+                    "Prefer",
+                    "outlook.timezone=\"UTC\", outlook.body-content-type=\"text\"",
+                );
+            let page: Page<Value> = self
+                .send(request, "reading events")
+                .await?
+                .json()
+                .await
+                .map_err(MailError::protocol)?;
+            out.extend(page.value);
+            if out.len() >= 5000 {
+                break;
+            }
+            url = page.next_link;
+        }
+        Ok(out)
+    }
+
+    pub async fn create_event(
+        &self,
+        token: &str,
+        calendar_id: &str,
+        event: Value,
+    ) -> MailResult<Value> {
+        self.write(
+            reqwest::Method::POST,
+            token,
+            &format!("/me/calendars/{}/events", enc(calendar_id)),
+            Some(event),
+            "creating the event",
+        )
+        .await?
+        .ok_or_else(|| MailError::protocol("create answered without the event"))
+    }
+
+    pub async fn update_event(&self, token: &str, id: &str, patch: Value) -> MailResult<Value> {
+        self.write(
+            reqwest::Method::PATCH,
+            token,
+            &format!("/me/events/{}", enc(id)),
+            Some(patch),
+            "changing the event",
+        )
+        .await?
+        .ok_or_else(|| MailError::protocol("update answered without the event"))
+    }
+
+    pub async fn delete_event(&self, token: &str, id: &str) -> MailResult<()> {
+        self.write(
+            reqwest::Method::DELETE,
+            token,
+            &format!("/me/events/{}", enc(id)),
+            None,
+            "deleting the event",
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Finds an event by its iCalendar UID (invitations).
+    pub async fn event_by_ical_uid(
+        &self,
+        token: &str,
+        ical_uid: &str,
+    ) -> MailResult<Option<String>> {
+        #[derive(Deserialize)]
+        struct Id {
+            id: String,
+        }
+        let filter = format!("iCalUId eq '{}'", ical_uid.replace('\'', "''"));
+        let mut url =
+            url::Url::parse(&format!("{}/me/events", self.base)).map_err(MailError::protocol)?;
+        url.query_pairs_mut()
+            .append_pair("$filter", &filter)
+            .append_pair("$select", "id")
+            .append_pair("$top", "1");
+        let page: Page<Id> = self
+            .get_json(token, url.as_str(), "finding the invitation")
+            .await?;
+        Ok(page.value.into_iter().next().map(|e| e.id))
+    }
+
+    /// accept / tentativelyAccept / decline.
+    pub async fn respond(&self, token: &str, event_id: &str, action: &str) -> MailResult<()> {
+        self.write(
+            reqwest::Method::POST,
+            token,
+            &format!("/me/events/{}/{action}", enc(event_id)),
+            Some(json!({ "sendResponse": true })),
+            "answering the invitation",
+        )
+        .await
+        .map(drop)
+    }
+}
+
+/// Graph ids are URL-safe base64 but may contain `=`, `+` or `/`; escape for a path segment.
+fn enc(id: &str) -> String {
+    url::form_urlencoded::byte_serialize(id.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
+}
+
+/// Payload of a Graph `dateTimeTimeZone` in UTC.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DateTimeZone {
+    #[serde(rename = "dateTime")]
+    pub date_time: String,
+    #[serde(rename = "timeZone")]
+    pub time_zone: String,
+}

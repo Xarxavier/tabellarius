@@ -1,20 +1,21 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 
+import { I18n, TPipe } from '../i18n';
 import { CalendarStore } from './calendar-store';
 import { CalendarView } from './calendar-view';
 import { formatClockMinutes, occurrenceLabel } from './format';
 import { Occurrence } from './models';
 
 const SHOWN_PER_DAY = 3;
-const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 /** Month view: 6 × 7 grid, up to three events per day plus a "+n more" link to the day. */
 @Component({
   selector: 'tab-month-grid',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [TPipe],
   template: `
     <div class="mg-head" aria-hidden="true">
-      @for (w of weekdays; track w) {
+      @for (w of weekdays(); track $index) {
         <span>{{ w }}</span>
       }
     </div>
@@ -30,7 +31,7 @@ const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
               [class.today]="day === view.today()"
               (dblclick)="view.createAt(day)"
             >
-              <button class="dn" type="button" [attr.aria-label]="'Open day ' + day" (click)="openDay(day)">{{ +day.slice(8) }}</button>
+              <button class="dn" type="button" [attr.aria-label]="openDayLabel(day)" (click)="openDay(day)">{{ +day.slice(8) }}</button>
               @for (o of items.slice(0, shown); track o.key) {
                 <button class="chip-ev" type="button" [style.--c]="color(o)" [class.all]="o.allDay" [attr.aria-label]="label(o)" (click)="open(o)">
                   @if (!o.allDay) {
@@ -39,7 +40,7 @@ const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
                 </button>
               }
               @if (items.length > shown) {
-                <button class="more" type="button" (click)="openDay(day)">+{{ items.length - shown }} more</button>
+                <button class="more" type="button" (click)="openDay(day)">{{ 'cal.more' | t: { n: items.length - shown } }}</button>
               }
             </div>
           }
@@ -167,7 +168,12 @@ const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 export class MonthGrid {
   protected readonly view = inject(CalendarView);
   private readonly store = inject(CalendarStore);
-  protected readonly weekdays = WEEKDAY_LABELS;
+  private readonly i18n = inject(I18n);
+  /** Short weekday names from Monday ("Mon", "lun"). 2024-01-01 was a Monday. */
+  protected readonly weekdays = computed(() => {
+    const format = this.i18n.dateFormat({ weekday: 'short', timeZone: 'UTC' });
+    return Array.from({ length: 7 }, (_, i) => format.format(new Date(Date.UTC(2024, 0, 1 + i, 12))));
+  });
   protected readonly shown = SHOWN_PER_DAY;
 
   protected readonly weeks = computed(() => {
@@ -200,7 +206,12 @@ export class MonthGrid {
   }
 
   protected label(o: Occurrence): string {
-    return occurrenceLabel(o, this.view.displayTz());
+    return occurrenceLabel(o, this.view.displayTz(), this.i18n);
+  }
+
+  protected openDayLabel(day: string): string {
+    const date = this.i18n.dateFormat({ weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(day + 'T12:00:00Z'));
+    return this.i18n.t('cal.openDay', { date });
   }
 
   protected openDay(day: string): void {

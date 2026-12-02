@@ -1,14 +1,29 @@
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { Icon, IconName } from '@tab/ui';
 
+import { I18n, MessagePart } from '../i18n';
 import { ConfusableText } from './confusable-text';
-import { codePointLabel, Finding, FINDING_TITLES } from './security';
+import {
+  CharacterSubstitution,
+  codePointLabel,
+  FILE_TYPES,
+  Finding,
+  FINDING_TITLES,
+  HIDDEN_TEXT,
+  SCRIPT_NAMES,
+  UNCHECKED_TEXT,
+  UNICODE_LABELS,
+} from './security';
 
 const ICONS: Record<Finding['kind'], IconName> = {
   lookalikeDomain: 'at',
   linkMismatch: 'link',
   hiddenText: 'eyeOff',
   riskyAttachment: 'fileWarn',
+  invisibleUnicode: 'eyeOff',
+  alternativeMismatch: 'eyeOff',
+  senderMismatch: 'at',
+  unchecked: 'warning',
 };
 
 /** One finding of the security scan, explained in plain words from its typed evidence. */
@@ -24,21 +39,26 @@ const ICONS: Record<Finding['kind'], IconName> = {
       <strong>{{ title() }}</strong>
       @let f = finding();
       <p>
-        @switch (f.kind) {
-          @case ('lookalikeDomain') {
-            <code><tab-confusable-text [text]="f.domain" /></code>
-            uses {{ substitutionText() }}. It is not {{ f.imitates }}.
-          }
-          @case ('linkMismatch') {
-            Shows <code>{{ f.shownUrl }}</code> — really opens
-            <code class="real">{{ f.actualUrl }}</code>
-          }
-          @case ('hiddenText') {
-            {{ hiddenText() }}
-          }
-          @case ('riskyAttachment') {
-            <code>{{ disguisedName() }}<span class="ext">.{{ f.actualExtension }}</span></code>
-            is a {{ f.actualType }} disguised as a {{ f.disguisedAs }}. Download is disabled.
+        @for (part of parts(); track $index) {
+          @switch (part.slot) {
+            @case (undefined) {{{ part.text }}}
+            @case ('domain') {
+              @if (f.kind === 'lookalikeDomain') {<code><tab-confusable-text [text]="f.domain" /></code>}
+            }
+            @case ('file') {
+              @if (f.kind === 'riskyAttachment') {<code>{{ disguisedName() }}<span class="ext">.{{ f.actualExtension }}</span></code>}
+            }
+            @case ('words') {
+              @if (f.kind === 'alternativeMismatch') {<code>{{ f.missingWords.join(' ') }}</code>}
+            }
+            @case ('shown') {
+              @if (f.kind === 'linkMismatch') {<code>{{ f.shownUrl }}</code>}
+              @if (f.kind === 'senderMismatch') {<code><tab-confusable-text [text]="f.shown" /></code>}
+            }
+            @case ('actual') {
+              @if (f.kind === 'linkMismatch') {<code class="real">{{ f.actualUrl }}</code>}
+              @if (f.kind === 'senderMismatch') {<code class="real"><tab-confusable-text [text]="f.actual" /></code>}
+            }
           }
         }
       </p>
@@ -101,36 +121,69 @@ const ICONS: Record<Finding['kind'], IconName> = {
   `,
 })
 export class FindingView {
+  private readonly i18n = inject(I18n);
   readonly finding = input.required<Finding>();
   readonly index = input(0);
 
   protected readonly number = computed(() => String(this.index() + 1).padStart(2, '0'));
   protected readonly icon = computed(() => ICONS[this.finding().kind]);
-  protected readonly title = computed(() => FINDING_TITLES[this.finding().kind]);
+  protected readonly title = computed(() => this.i18n.t(FINDING_TITLES[this.finding().kind]));
 
-  protected readonly substitutionText = computed(() => {
+  /**
+   * The explanation as text parts; slots (`domain`, `file`, `shown`, `actual`, `words`) are the
+   * evidence, rendered as code in the word order of the active language.
+   */
+  protected readonly parts = computed<MessagePart[]>(() => {
     const f = this.finding();
-    if (f.kind !== 'lookalikeDomain') return '';
-    return f.substitutions
-      .map((s) => `a ${s.script} “${s.found}” (${codePointLabel(s.found)}) in place of a Latin “${s.imitates}”`)
-      .join(' and ');
+    const i18n = this.i18n;
+    switch (f.kind) {
+      case 'lookalikeDomain':
+        return i18n.parts('mail.finding.lookalikeDomain', {
+          substitutions: this.substitutionText(f.substitutions),
+          imitates: f.imitates,
+        });
+      case 'linkMismatch':
+        return i18n.parts('mail.finding.linkMismatch');
+      case 'hiddenText': {
+        const words = i18n.t('mail.finding.hidden.words', { n: f.wordCount });
+        const invisible = f.invisibleCharacters
+          ? i18n.t('mail.finding.hidden.plusInvisible', { n: f.invisibleCharacters })
+          : '';
+        return [{ text: `${i18n.t(HIDDEN_TEXT[f.technique], { words })}${invisible}.` }];
+      }
+      case 'riskyAttachment': {
+        const known = FILE_TYPES[f.actualType];
+        const type = known ? i18n.t(known) : i18n.t('mail.fileType.other', { type: f.actualType });
+        return f.disguisedAs
+          ? i18n.parts('mail.finding.riskyAttachment', { type, disguise: f.disguisedAs })
+          : i18n.parts('mail.finding.riskyAttachment.plain', { type });
+      }
+      case 'invisibleUnicode':
+        return i18n.parts('mail.finding.invisibleUnicode', {
+          characters: i18n.t(UNICODE_LABELS[f.category], { n: f.count }),
+        });
+      case 'alternativeMismatch':
+        return i18n.parts('mail.finding.alternativeMismatch');
+      case 'senderMismatch':
+        return i18n.parts(f.reason === 'displayNameSpoof' ? 'mail.finding.displayNameSpoof' : 'mail.finding.replyToMismatch');
+      case 'unchecked':
+        return [{ text: i18n.t(UNCHECKED_TEXT[f.reason]) }];
+    }
   });
 
-  protected readonly hiddenText = computed(() => {
-    const f = this.finding();
-    if (f.kind !== 'hiddenText') return '';
-    const words = `${f.wordCount} ${f.wordCount === 1 ? 'word' : 'words'}`;
-    const how: Record<typeof f.technique, string> = {
-      zeroFontSize: `${words} set to a 0 px font`,
-      whiteOnWhite: `${words} of white-on-white text`,
-      zeroWidthCharacters: `${words} split with zero-width characters`,
-      offscreen: `${words} positioned off-screen`,
-    };
-    const invisible = f.invisibleCharacters
-      ? `, plus ${f.invisibleCharacters} zero-width ${f.invisibleCharacters === 1 ? 'character' : 'characters'} — typically used to slip past spam filters`
-      : '';
-    return `${how[f.technique]}${invisible}.`;
-  });
+  private substitutionText(substitutions: readonly CharacterSubstitution[]): string {
+    const i18n = this.i18n;
+    const items = substitutions.map((s) => {
+      const script = SCRIPT_NAMES[s.script];
+      return i18n.t('mail.finding.substitution', {
+        script: script ? i18n.t(script) : s.script,
+        found: s.found,
+        code: codePointLabel(s.found),
+        imitates: s.imitates,
+      });
+    });
+    return new Intl.ListFormat(i18n.locale(), { type: 'conjunction' }).format(items);
+  }
 
   protected readonly disguisedName = computed(() => {
     const f = this.finding();

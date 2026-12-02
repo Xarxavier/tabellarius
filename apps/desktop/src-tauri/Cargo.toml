@@ -19,14 +19,45 @@ async-trait.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde.workspace = true
 serde_json.workspace = true
+# OS display language for the UI's default (src/locale.rs, command `app_locale`).
+sys-locale = "0.3"
 tabellarius-application.workspace = true
+tabellarius-mail.workspace = true
 tauri = { version = "2", features = [] }
 tokio = { workspace = true }
+tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+zeroize = "1"
+
+# Win32 calls for the Snap Layouts caption overlay (src/window_snap.rs) and the Web Account
+# Manager (src/wam.rs: WinRT `Security.Authentication.Web.Core` + the window interop). Same
+# versions Tauri already pulls in, so they add no new crate to the build.
+[target.'cfg(windows)'.dependencies]
+windows-future = "0.3"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Security_Authentication_Web_Core",
+    "Security_Credentials",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_WinRT",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile = "3"
 
-[lints]
-workspace = true
+# The workspace lints, except `unsafe_code` is "deny" instead of "forbid" here: the Windows
+# Snap Layouts overlay needs a window procedure (Win32 FFI) and the Web Account Manager dialog
+# needs the window interop (raw HWND). They are the only modules allowed to opt in, with
+# `#[allow(unsafe_code)]` (`mod native` in src/window_snap.rs and src/wam.rs). Keep the rest in
+# sync with [workspace.lints] in the root Cargo.toml.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

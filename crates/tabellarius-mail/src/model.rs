@@ -1,0 +1,413 @@
+//! Account configuration (non-secret, stored in `accounts.json`) and the DTOs the desktop UI
+//! receives (camelCase JSON, see "Mail engine" in docs/ARCHITECTURE.md).
+
+use serde::{Deserialize, Serialize};
+use tabellarius_mail_security::{AttachmentInfo, BodyParagraph, ExternalImage, SecurityAssessment};
+
+/// Transport security of a mail server connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Security {
+    /// Implicit TLS (IMAPS 993, SMTPS 465).
+    Tls,
+    /// Plain connection upgraded with STARTTLS (IMAP 143, submission 587). Required, never optional.
+    StartTls,
+    /// No encryption. Accepted only for loopback hosts (local test servers).
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerSettings {
+    pub host: String,
+    pub port: u16,
+    pub security: Security,
+}
+
+/// True for `localhost` and loopback IP literals.
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+impl ServerSettings {
+    /// Host name syntax, port range and the "no plaintext except loopback" rule.
+    pub fn validate(&self, what: &str) -> Result<(), crate::MailError> {
+        let host = self.host.trim();
+        let valid_host = !host.is_empty()
+            && host.len() <= 253
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'));
+        if !valid_host {
+            return Err(crate::MailError::invalid(format!(
+                "The {what} server name is not valid."
+            )));
+        }
+        if self.port == 0 {
+            return Err(crate::MailError::invalid(format!(
+                "The {what} port is not valid."
+            )));
+        }
+        if self.security == Security::None && !is_loopback_host(host) {
+            return Err(crate::MailError::invalid(format!(
+                "The {what} server must use TLS or STARTTLS; unencrypted connections are only allowed to this computer."
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImapAccountSettings {
+    pub imap: ServerSettings,
+    pub smtp: Option<ServerSettings>,
+    pub username: String,
+    /// Append a copy of sent mail to the Sent folder (off for servers that do it themselves).
+    pub save_sent_copy: bool,
+    /// Preset the account was created from, for the provider description ("Gmail").
+    #[serde(default)]
+    pub preset_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum AccountKind {
+    Imap(ImapAccountSettings),
+    /// Microsoft Graph (Outlook.com, Hotmail, Microsoft 365). Signed in either in the browser
+    /// (the refresh token is a secret in the credential store) or through the system account
+    /// broker (`broker_account_id` set; the broker keeps the credentials, nothing is stored).
+    Microsoft {
+        /// Scopes the user actually granted (from the token response).
+        granted_scopes: Vec<String>,
+        /// The broker's opaque id of the account connected to Windows (see `broker.rs`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        broker_account_id: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountConfig {
+    pub id: String,
+    pub label: String,
+    pub email: String,
+    pub display_name: String,
+    pub color: String,
+    pub kind: AccountKind,
+}
+
+impl AccountConfig {
+    pub fn can_modify(&self) -> bool {
+        match &self.kind {
+            AccountKind::Imap(_) => true,
+            AccountKind::Microsoft { granted_scopes, .. } => {
+                has_scope(granted_scopes, "Mail.ReadWrite")
+            }
+        }
+    }
+
+    pub fn can_send(&self) -> bool {
+        match &self.kind {
+            AccountKind::Imap(settings) => settings.smtp.is_some(),
+            AccountKind::Microsoft { granted_scopes, .. } => has_scope(granted_scopes, "Mail.Send"),
+        }
+    }
+
+    pub fn can_write_calendar(&self) -> bool {
+        match &self.kind {
+            AccountKind::Imap(_) => false,
+            AccountKind::Microsoft { granted_scopes, .. } => {
+                has_scope(granted_scopes, "Calendars.ReadWrite")
+            }
+        }
+    }
+
+    /// Provider description shown next to the address ("Gmail", "IMAP", "Microsoft").
+    pub fn kind_label(&self) -> String {
+        match &self.kind {
+            AccountKind::Imap(settings) => settings
+                .preset_id
+                .as_deref()
+                .and_then(crate::presets::by_id)
+                .map(|p| p.label.to_string())
+                .unwrap_or_else(|| "IMAP".to_string()),
+            AccountKind::Microsoft { .. } => "Microsoft".to_string(),
+        }
+    }
+}
+
+/// Scope names in token responses may come fully qualified
+/// (`https://graph.microsoft.com/Mail.Read`).
+pub fn has_scope(granted: &[String], scope: &str) -> bool {
+    granted.iter().any(|g| {
+        g.eq_ignore_ascii_case(scope)
+            || g.rsplit('/')
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case(scope))
+    })
+}
+
+/// The folders the UI shows. Mapped from IMAP SPECIAL-USE / names and Graph well-known folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FolderRole {
+    Inbox,
+    Sent,
+    Drafts,
+    Archive,
+    Spam,
+    Trash,
+}
+
+impl FolderRole {
+    pub const ALL: [FolderRole; 6] = [
+        FolderRole::Inbox,
+        FolderRole::Sent,
+        FolderRole::Drafts,
+        FolderRole::Archive,
+        FolderRole::Spam,
+        FolderRole::Trash,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FolderRole::Inbox => "inbox",
+            FolderRole::Sent => "sent",
+            FolderRole::Drafts => "drafts",
+            FolderRole::Archive => "archive",
+            FolderRole::Spam => "spam",
+            FolderRole::Trash => "trash",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<FolderRole> {
+        Self::ALL.into_iter().find(|r| r.as_str() == value)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountStatus {
+    Connected,
+    Error,
+    SignInRequired,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDto {
+    pub id: String,
+    pub label: String,
+    pub email: String,
+    pub kind: String,
+    pub color: String,
+    pub provider: &'static str,
+    pub can_modify: bool,
+    pub can_send: bool,
+    pub status: AccountStatus,
+    pub status_message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddressDto {
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDto {
+    pub id: String,
+    pub account_id: String,
+    pub folder: FolderRole,
+    /// RFC 3339.
+    pub date: String,
+    pub from: AddressDto,
+    pub to: String,
+    pub cc: String,
+    pub subject: String,
+    pub preview: String,
+    pub body_loaded: bool,
+    pub unread: bool,
+    pub flagged: bool,
+    pub verified: bool,
+    pub attachments: Vec<AttachmentInfo>,
+    pub images: Vec<ExternalImage>,
+    pub security: Option<SecurityAssessment>,
+    pub invite: Option<String>,
+    pub trusted: bool,
+    pub draft_text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageBodyDto {
+    pub body: Vec<BodyParagraph>,
+    pub security: Option<SecurityAssessment>,
+    pub attachments: Vec<AttachmentInfo>,
+    pub images: Vec<ExternalImage>,
+    pub invite: Option<String>,
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncStage {
+    Connecting,
+    Headers,
+    Scanning,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSyncProgress {
+    pub account_id: String,
+    pub fraction: f64,
+    pub stage: SyncStage,
+    pub fetched: u64,
+    pub total: u64,
+}
+
+/// What the compose window produces (mirrors the TS `Draft`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftInput {
+    #[serde(default)]
+    pub draft_id: Option<String>,
+    pub account_id: String,
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub cc: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// Input of `mail_add_imap_account`. The password is used once and goes to the credential store.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImapAccountInput {
+    pub email: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub username: String,
+    /// Zeroed when dropped.
+    pub password: zeroize::Zeroizing<String>,
+    pub imap: ServerSettings,
+    pub smtp: Option<ServerSettings>,
+    #[serde(default)]
+    pub preset_id: Option<String>,
+}
+
+impl std::fmt::Debug for ImapAccountInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImapAccountInput")
+            .field("email", &self.email)
+            .field("imap", &self.imap)
+            .field("smtp", &self.smtp)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Basic `local@domain` shape check (not RFC 5322; servers decide the rest).
+pub fn looks_like_email(value: &str) -> bool {
+    let value = value.trim();
+    let Some((local, domain)) = value.rsplit_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && value.len() <= 254
+        && !value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ',' | ';'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plaintext_is_only_allowed_to_loopback() {
+        let plain = |host: &str| ServerSettings {
+            host: host.into(),
+            port: 143,
+            security: Security::None,
+        };
+        assert!(plain("localhost").validate("IMAP").is_ok());
+        assert!(plain("127.0.0.1").validate("IMAP").is_ok());
+        assert!(plain("::1").validate("IMAP").is_ok());
+        assert!(plain("imap.example.com").validate("IMAP").is_err());
+        assert!(
+            ServerSettings {
+                host: "imap.example.com".into(),
+                port: 993,
+                security: Security::Tls
+            }
+            .validate("IMAP")
+            .is_ok()
+        );
+        assert!(
+            ServerSettings {
+                host: "bad host".into(),
+                port: 993,
+                security: Security::Tls
+            }
+            .validate("IMAP")
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn scopes_match_short_and_qualified_names() {
+        let granted = vec![
+            "https://graph.microsoft.com/Mail.Read".to_string(),
+            "User.Read".to_string(),
+        ];
+        assert!(has_scope(&granted, "Mail.Read"));
+        assert!(has_scope(&granted, "user.read"));
+        assert!(!has_scope(&granted, "Mail.ReadWrite"));
+    }
+
+    #[test]
+    fn email_shape() {
+        assert!(looks_like_email("you@example.com"));
+        assert!(!looks_like_email("you@example"));
+        assert!(!looks_like_email("you example@example.com"));
+        assert!(!looks_like_email("@example.com"));
+    }
+
+    #[test]
+    fn the_input_debug_never_prints_the_password() {
+        let input = ImapAccountInput {
+            email: "you@example.com".into(),
+            display_name: String::new(),
+            label: String::new(),
+            username: String::new(),
+            password: zeroize::Zeroizing::new("hunter2".into()),
+            imap: ServerSettings {
+                host: "imap.example.com".into(),
+                port: 993,
+                security: Security::Tls,
+            },
+            smtp: None,
+            preset_id: None,
+        };
+        assert!(!format!("{input:?}").contains("hunter2"));
+    }
+}

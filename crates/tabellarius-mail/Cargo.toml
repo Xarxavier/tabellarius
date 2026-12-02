@@ -1,0 +1,45 @@
+[package]
+name = "tabellarius-mail"
+description = "Desktop mail engine: accounts, credential storage, local cache, IMAP/SMTP and Microsoft Graph sync."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+futures = "0.3"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
+mail-parser = "1"
+rand.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tabellarius-mail-security.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+webpki-roots = "1"
+zeroize = { version = "1", features = ["serde"] }
+subtle.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+keyring-core = "1"
+windows-native-keyring-store = "1"
+
+[dev-dependencies]
+axum.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true

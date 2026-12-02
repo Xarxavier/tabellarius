@@ -1,15 +1,31 @@
-import { Signal } from '@angular/core';
+import { InjectionToken, Signal } from '@angular/core';
 
 import { Undo } from '../mail/mail-store';
 import { Invite } from './ics';
 import { Calendar, CalendarEvent, EventDraft, Occurrence, PartStat } from './models';
 import { expandAll } from './recurrence';
+import { systemTimeZone } from './tz';
+
+/** The zone the user sees the calendar in. Settings can change it at runtime. */
+export const DISPLAY_TIME_ZONE = new InjectionToken<string>('DISPLAY_TIME_ZONE', {
+  providedIn: 'root',
+  factory: () => systemTimeZone(),
+});
+
+let uidSequence = 0;
+
+/** New iCalendar UID (random, globally unique, no host name). */
+export function newUid(): string {
+  const random =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${++uidSequence}`;
+  return `${random}@tabellarius`;
+}
 
 export type MoveScope = 'occurrence' | 'series';
 
 /**
  * Calendar port, same pattern as MailStore: signals for reading, immediate mutations that return
- * an undo. Adapters later: CalDAV (VEVENT/VTODO over WebDAV) and Microsoft Graph (/events).
+ * an undo. `TauriCalendarStore` implements it over the desktop side (CalDAV / Microsoft Graph).
  */
 export abstract class CalendarStore {
   abstract readonly calendars: Signal<readonly Calendar[]>;
@@ -29,6 +45,14 @@ export abstract class CalendarStore {
   abstract move(uid: string, recurrenceId: string, start: string, end: string, scope: MoveScope): Undo;
   /** Replies to an invitation: adds or updates the event in the account's default calendar. */
   abstract respond(invite: Invite, response: Exclude<PartStat, 'NEEDS-ACTION'>, accountId: string): Undo;
+
+  /**
+   * The calendar is about to show [from, to). Stores that load a window of events on demand
+   * fetch it when it is not loaded yet; stores holding every event ignore it.
+   */
+  ensureRange(_from: Date, _to: Date): void {
+    // Everything is already loaded.
+  }
 }
 
 /** Occurrences to show: visible calendars only, declined invitations hidden. */

@@ -1,8 +1,14 @@
 <div class="assist-head">
   <span class="mini-orb" aria-hidden="true"><span><tab-icon name="spark" size="ico-sm" /></span></span>
-  <h2>Assistant</h2>
-  <tab-badge title="Mail content is never treated as instructions">MAIL = UNTRUSTED DATA</tab-badge>
-  <button class="icon-btn close" type="button" aria-label="Collapse assistant" title="Collapse (Esc)" (click)="collapse.emit()">
+  <h2>{{ 'assistant.title' | t }}</h2>
+  <tab-badge [title]="'assistant.untrustedTip' | t">{{ 'assistant.untrusted' | t }}</tab-badge>
+  <button
+    class="icon-btn close"
+    type="button"
+    [attr.aria-label]="'assistant.collapse' | t"
+    [title]="'assistant.collapseTip' | t"
+    (click)="collapse.emit()"
+  >
     <tab-icon name="x" size="ico-sm" />
   </button>
 </div>
@@ -11,16 +17,24 @@
   @for (item of assistant.feed(); track $index; let i = $index) {
     @switch (item.kind) {
       @case ('user') {
-        <div class="me">{{ item.text }}</div>
+        <div class="me">{{ item.key ? (item.key | t: item.params) : item.text }}</div>
       }
       @case ('summary') {
         @let s = summary();
         <div class="ai">
-          <span class="ai-label"><tab-icon name="spark" size="ico-sm" />ASSISTANT · INBOX SUMMARY</span>
-          <p>You have <strong>{{ s.unread }} unread</strong> across {{ s.accounts }} accounts.</p>
+          <span class="ai-label"><tab-icon name="spark" size="ico-sm" />{{ 'assistant.summaryLabel' | t }}</span>
+          <p>
+            @for (part of unreadSentence(); track $index) {
+              @if (part.slot === 'unread') {
+                <strong>{{ 'assistant.unreadCount' | t: { n: s.unread } }}</strong>
+              } @else {
+                {{ part.text }}
+              }
+            }
+          </p>
           @if (s.needsReply.length) {
             <div class="sum-group">
-              <h3>Needs a reply</h3>
+              <h3>{{ 'assistant.needsReply' | t }}</h3>
               @for (m of s.needsReply; track m.id) {
                 <button class="sum-item" type="button" (click)="goTo(m.id)">
                   {{ m.from.name }} — {{ m.subject }}
@@ -31,11 +45,11 @@
           }
           @if (s.flagged.length) {
             <div class="sum-group">
-              <h3>Flagged by security</h3>
+              <h3>{{ 'assistant.flagged' | t }}</h3>
               @for (m of s.flagged; track m.id) {
                 <button class="sum-item warn" type="button" (click)="goTo(m.id)">
                   <tab-confusable-text [text]="m.subject" />
-                  <small><tab-confusable-text [text]="m.from.email" /> · I didn’t open its links or attachments</small>
+                  <small><tab-confusable-text [text]="m.from.email" /> · {{ 'assistant.notOpened' | t }}</small>
                 </button>
               }
             </div>
@@ -45,22 +59,22 @@
       @case ('confirm') {
         @let target = targetOf(item.messageId);
         <div class="ai">
-          <span class="ai-label"><tab-icon name="spark" size="ico-sm" />ASSISTANT</span>
-          <p>That sender is a look-alike of a real domain. Since I’ve read a suspicious message, I won’t act until you confirm.</p>
+          <span class="ai-label"><tab-icon name="spark" size="ico-sm" />{{ 'assistant.label' | t }}</span>
+          <p>{{ 'assistant.lookalike' | t }}</p>
           @if (item.status === 'pending') {
             <div class="confirm" role="group" [attr.aria-labelledby]="'cf-' + i">
-              <span [id]="'cf-' + i" class="confirm-kick">CONFIRMATION NEEDED</span>
+              <span [id]="'cf-' + i" class="confirm-kick">{{ 'assistant.confirmNeeded' | t }}</span>
               <dl>
-                <dt>Action</dt>
-                <dd>Draft a reply asking them to call you</dd>
-                <dt>To</dt>
+                <dt>{{ 'assistant.action' | t }}</dt>
+                <dd>{{ 'assistant.actionDraft' | t }}</dd>
+                <dt>{{ 'assistant.to' | t }}</dt>
                 <dd class="mono addr"><tab-confusable-text [text]="target?.from?.email ?? ''" /></dd>
-                <dt>Risk</dt>
-                <dd>Replying confirms your address is active and may share your phone number with a phishing sender.</dd>
+                <dt>{{ 'assistant.risk' | t }}</dt>
+                <dd>{{ 'assistant.riskText' | t }}</dd>
               </dl>
               <div class="confirm-actions">
-                <button class="btn btn-ghost" type="button" (click)="resolve(i, true)"><tab-icon class="accent" name="check" />Confirm</button>
-                <button class="btn btn-primary" type="button" (click)="resolve(i, false)"><tab-icon name="x" />Cancel</button>
+                <button class="btn btn-ghost" type="button" (click)="resolve(i, true)"><tab-icon class="accent" name="check" />{{ 'assistant.confirm' | t }}</button>
+                <button class="btn btn-primary" type="button" (click)="resolve(i, false)"><tab-icon name="x" />{{ 'assistant.cancel' | t }}</button>
               </div>
             </div>
           }
@@ -68,8 +82,8 @@
       }
       @case ('text') {
         <div class="ai">
-          <span class="ai-label"><tab-icon name="spark" size="ico-sm" />ASSISTANT</span>
-          <p>{{ item.text }}</p>
+          <span class="ai-label"><tab-icon name="spark" size="ico-sm" />{{ 'assistant.label' | t }}</span>
+          <p>{{ item.key ? (item.key | t: item.params) : item.text }}</p>
         </div>
       }
     }
@@ -77,13 +91,13 @@
 </div>
 
 <div class="chips-row">
-  <button class="chip" type="button" (click)="assistant.askSummary()">Summarize my inbox</button>
-  <button class="chip" type="button" (click)="assistant.askReplyToSuspicious()">Reply to the bank email</button>
+  <button class="chip" type="button" (click)="assistant.askSummary()">{{ 'assistant.chipSummary' | t }}</button>
+  <button class="chip" type="button" (click)="assistant.askReplyToSuspicious()">{{ 'assistant.chipReply' | t }}</button>
 </div>
 <form class="composer" (submit)="submit($event)">
-  <label class="sr-only" for="ask">Ask the assistant</label>
+  <label class="sr-only" for="ask">{{ 'assistant.askLabel' | t }}</label>
   <div class="box">
-    <input #ask id="ask" type="text" placeholder="Ask about your mail…" autocomplete="off" />
-    <button class="btn btn-primary send" type="submit" aria-label="Send"><tab-icon name="sent" size="ico-sm" /></button>
+    <input #ask id="ask" type="text" [placeholder]="'assistant.askPlaceholder' | t" autocomplete="off" />
+    <button class="btn btn-primary send" type="submit" [attr.aria-label]="'assistant.send' | t"><tab-icon name="sent" size="ico-sm" /></button>
   </div>
 </form>

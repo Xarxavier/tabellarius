@@ -32,7 +32,30 @@ export interface Invite {
   readonly attendees: readonly Attendee[];
 }
 
-export type InviteResult = { readonly ok: true; readonly invite: Invite } | { readonly ok: false; readonly error: string };
+/** Why an invitation could not be read (stable values; the UI shows a translation of each). */
+export type InviteError =
+  | 'not text'
+  | 'too large'
+  | 'too many lines'
+  | 'line too long'
+  | 'malformed line'
+  | 'nesting too deep'
+  | 'more than one event'
+  | 'unbalanced components'
+  | 'unterminated component'
+  | 'not a meeting request'
+  | 'no event'
+  | 'missing or invalid UID'
+  | 'missing or unsupported DTSTART'
+  | 'invalid DTSTART'
+  | 'unsupported DTEND'
+  | 'invalid DURATION'
+  | 'end before start'
+  | 'invalid DTEND'
+  | 'unsupported RRULE'
+  | 'too many attendees';
+
+export type InviteResult = { readonly ok: true; readonly invite: Invite } | { readonly ok: false; readonly error: InviteError };
 
 interface Property {
   readonly name: string;
@@ -40,7 +63,7 @@ interface Property {
   readonly value: string;
 }
 
-const fail = (error: string): InviteResult => ({ ok: false, error });
+const fail = (error: InviteError): InviteResult => ({ ok: false, error });
 
 /** Removes control characters (keeps tab and newline) and caps the length. */
 function cleanText(value: string, max: number): string {
