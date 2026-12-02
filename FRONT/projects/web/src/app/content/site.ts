@@ -28,8 +28,8 @@ export const features = [
     body: 'Suspicious senders, look-alike links, invisible text and tracking pixels are flagged before you, or your assistant, act on a message.',
   },
   {
-    title: 'Encrypted credential vault',
-    body: 'Account passwords and tokens stay on your computer, encrypted with a passphrase only you know.',
+    title: 'Encrypted on your PC',
+    body: 'Account passwords and tokens stay in the Windows Credential Manager. Mail and account settings cached on your PC are encrypted with a key tied to your Windows account.',
   },
   {
     title: 'Ready for your assistant',

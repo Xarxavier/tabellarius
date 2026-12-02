@@ -1,27 +1,36 @@
-//! Local mail cache (SQLite, `mail-cache.sqlite3` in the app's local data folder): folder sync
-//! state, message headers and flags, the detector's result and capped raw bodies. Everything here
-//! can be rebuilt from the servers; deleting the file only costs a full resync.
+//! Local mail store (`mail-cache.sqlite3` in the app's local data folder), encrypted with
+//! SQLCipher (AES-256, key from `at_rest.rs`): account settings, folder sync state, message
+//! headers and flags, the detector's result, capped raw bodies and local drafts. Mail can be
+//! rebuilt from the servers; deleting the file costs a full resync and the account list.
+//! Personal data kept on this PC belongs here (trusted senders, signatures), not in plain files.
 
 use std::path::Path;
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use zeroize::Zeroizing;
 
+use crate::at_rest::{self, KeyProtector, KeyState, StoreKey};
 use crate::error::{MailError, MailResult};
-use crate::model::FolderRole;
+use crate::model::{AccountConfig, FolderRole};
 
 pub const CACHE_FILE: &str = "mail-cache.sqlite3";
+/// SQLite's companion files, removed together with the store.
+const COMPANION_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
+/// The first bytes of an unencrypted SQLite file (SQLCipher encrypts the header too).
+const PLAIN_SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
 /// Raw messages larger than this are not kept (fetched again when needed).
 pub const MAX_RAW_BYTES: usize = 4 * 1024 * 1024;
 /// Total raw bytes kept; the oldest bodies are dropped beyond it (headers and results stay).
 pub const MAX_TOTAL_RAW_BYTES: i64 = 512 * 1024 * 1024;
 
-const SCHEMA_VERSION: i32 = 1;
+/// 2: encrypted store with the account list (1 was the unencrypted cache, discarded on upgrade).
+const SCHEMA_VERSION: i32 = 2;
 
 /// Version of the detector's results kept in `messages.inspection`. Raising it re-inspects the
-/// cached results it changed (see [`Cache::refresh_inspections`]); the schema stays readable by
-/// older versions, which ignore the `meta` table.
+/// cached results it changed (see [`Cache::refresh_inspections`]). Independent of
+/// `SCHEMA_VERSION`: it only invalidates stored results, never the tables.
 const INSPECTOR_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
@@ -67,7 +76,34 @@ create table if not exists meta (
     key text primary key,
     value integer not null
 );
+create table if not exists accounts (
+    id text primary key,
+    position integer not null,
+    config text not null
+);
 ";
+
+/// How the store was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheStart {
+    /// The existing store, with its key.
+    Opened,
+    /// No store yet (first run, or the file was deleted).
+    Created,
+    /// The store on disk could not be used and was replaced by an empty one; the next sync is a
+    /// full first sync (no folder state is left).
+    Rebuilt(RebuildReason),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebuildReason {
+    /// An unencrypted cache from an earlier version.
+    Unencrypted,
+    /// The key could not be unwrapped (another Windows user or PC, or a damaged key file).
+    KeyUnavailable,
+    /// The key was unwrapped but does not open the file (damaged or replaced file).
+    Unreadable,
+}
 
 /// Sync state of one folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -157,11 +193,42 @@ pub struct Cache {
 }
 
 impl Cache {
-    pub fn open(dir: &Path) -> MailResult<Self> {
+    /// Opens the encrypted store in `dir`, creating its key on first run. A store that cannot be
+    /// opened with the key (an unencrypted cache from an earlier version, a key that cannot be
+    /// unwrapped, a damaged file) is deleted, its WAL and shared-memory files scrubbed, and an
+    /// empty store takes its place.
+    pub fn open(dir: &Path, protector: &dyn KeyProtector) -> MailResult<(Self, CacheStart)> {
         std::fs::create_dir_all(dir).map_err(MailError::storage)?;
-        Self::from_connection(Connection::open(dir.join(CACHE_FILE)).map_err(MailError::storage)?)
+        let (key, key_state) = at_rest::load_or_create_key(dir, protector)?;
+        let path = dir.join(CACHE_FILE);
+        if !path.exists() {
+            // Leftover companion files of a deleted store must not be replayed into the new one.
+            remove_store_files(dir);
+            let conn = open_encrypted(&path, &key).map_err(MailError::storage)?;
+            return Ok((Self::from_connection(conn)?, CacheStart::Created));
+        }
+        match open_encrypted(&path, &key) {
+            Ok(conn) => Ok((Self::from_connection(conn)?, CacheStart::Opened)),
+            Err(e) if is_not_a_database(&e) => {
+                let reason = if starts_with_plain_header(&path) {
+                    RebuildReason::Unencrypted
+                } else if key_state == KeyState::Existing {
+                    RebuildReason::Unreadable
+                } else {
+                    RebuildReason::KeyUnavailable
+                };
+                tracing::info!(
+                    "the local mail store could not be opened ({reason:?}); it is deleted and rebuilt by the next sync"
+                );
+                remove_store_files(dir);
+                let conn = open_encrypted(&path, &key).map_err(MailError::storage)?;
+                Ok((Self::from_connection(conn)?, CacheStart::Rebuilt(reason)))
+            }
+            Err(e) => Err(MailError::storage(e)),
+        }
     }
 
+    /// An unencrypted in-memory store (tests).
     pub fn in_memory() -> MailResult<Self> {
         Self::from_connection(Connection::open_in_memory().map_err(MailError::storage)?)
     }
@@ -219,6 +286,40 @@ impl Cache {
     fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> MailResult<T> {
         let conn = self.conn.lock().map_err(MailError::storage)?;
         f(&conn).map_err(MailError::storage)
+    }
+
+    // ---- accounts --------------------------------------------------------------------------
+
+    /// The account list, in the user's order. A row that cannot be read is an error (accounts
+    /// are never dropped silently).
+    pub fn load_accounts(&self) -> MailResult<Vec<AccountConfig>> {
+        let rows: Vec<String> = self.with(|c| {
+            let mut stmt = c.prepare("select config from accounts order by position")?;
+            stmt.query_map([], |r| r.get(0))?.collect()
+        })?;
+        rows.iter()
+            .map(|json| serde_json::from_str(json).map_err(MailError::storage))
+            .collect()
+    }
+
+    /// Replaces the account list (one transaction).
+    pub fn save_accounts(&self, accounts: &[AccountConfig]) -> MailResult<()> {
+        let rows = accounts
+            .iter()
+            .map(|a| serde_json::to_string(a).map(|json| (a.id.as_str(), json)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(MailError::storage)?;
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute("delete from accounts", [])?;
+            for (position, (id, json)) in rows.iter().enumerate() {
+                tx.execute(
+                    "insert into accounts (id, position, config) values (?1, ?2, ?3)",
+                    params![id, position as i64, json],
+                )?;
+            }
+            tx.commit()
+        })
     }
 
     // ---- folders ---------------------------------------------------------------------------
@@ -626,6 +727,7 @@ impl Cache {
                 "delete from folders where account_id = ?1",
                 params![account],
             )?;
+            c.execute("delete from accounts where id = ?1", params![account])?;
             // Remove the account's data from the WAL and free pages too, not only from the tables.
             c.execute_batch("pragma wal_checkpoint(TRUNCATE); vacuum;")
         })
@@ -679,6 +781,51 @@ impl Cache {
             )?;
             Ok(c.last_insert_rowid())
         })
+    }
+}
+
+/// Opens `path` keyed with the raw 256-bit key (no passphrase derivation) and checks the key by
+/// reading the schema: a wrong key or an unencrypted file fails with `SQLITE_NOTADB`.
+fn open_encrypted(path: &Path, key: &StoreKey) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    // Defense against a build without SQLCipher, where `PRAGMA key` is silently ignored and the
+    // store would be written in plain text.
+    let cipher: Option<String> = conn
+        .query_row("pragma cipher_version", [], |r| r.get(0))
+        .optional()?;
+    if cipher.is_none_or(|v| v.is_empty()) {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+            Some("SQLite was built without SQLCipher".into()),
+        ));
+    }
+    let hex = Zeroizing::new(key.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let pragma = Zeroizing::new(format!("pragma key = \"x'{}'\";", hex.as_str()));
+    conn.execute_batch(&pragma)?;
+    conn.query_row("select count(*) from sqlite_schema", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    Ok(conn)
+}
+
+fn is_not_a_database(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::NotADatabase)
+}
+
+fn starts_with_plain_header(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 16];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_ok()
+        && &header == PLAIN_SQLITE_HEADER
+}
+
+/// Deletes the store and its companion files, overwriting them first (best effort).
+fn remove_store_files(dir: &Path) {
+    at_rest::remove_file_scrubbed(&dir.join(CACHE_FILE));
+    for suffix in COMPANION_SUFFIXES {
+        at_rest::remove_file_scrubbed(&dir.join(format!("{CACHE_FILE}{suffix}")));
     }
 }
 
@@ -857,5 +1004,172 @@ mod tests {
         cache.delete_account("a").unwrap();
         assert!(cache.list().unwrap().iter().all(|m| m.account_id == "b"));
         assert_eq!(cache.folder_state("a", FolderRole::Inbox).unwrap(), None);
+    }
+
+    // ---- encryption at rest ----------------------------------------------------------------
+
+    use crate::at_rest::testing::FakeProtector;
+
+    const SUBJECT: &str = "Quarterly board minutes";
+
+    fn inbox() -> FolderState {
+        FolderState {
+            remote_id: "INBOX".into(),
+            uid_validity: Some(1),
+            ..Default::default()
+        }
+    }
+
+    /// A store in `dir` with one message (subject + raw body) and a folder state.
+    fn fill(dir: &Path, protector: &FakeProtector) {
+        let (cache, start) = Cache::open(dir, protector).unwrap();
+        assert_eq!(start, CacheStart::Created);
+        let (id, _) = cache
+            .upsert_header(
+                "acc",
+                FolderRole::Inbox,
+                &HeaderRow {
+                    subject: SUBJECT.into(),
+                    ..header(1, "<1@example.com>")
+                },
+            )
+            .unwrap();
+        let raw = format!("Subject: {SUBJECT}\r\n\r\nbody");
+        cache
+            .store_body(id, raw.as_bytes(), "{}", "preview")
+            .unwrap();
+        cache
+            .set_folder_state("acc", FolderRole::Inbox, &inbox())
+            .unwrap();
+    }
+
+    fn any_file_contains(dir: &Path, needle: &[u8]) -> bool {
+        std::fs::read_dir(dir).unwrap().any(|entry| {
+            std::fs::read(entry.unwrap().path())
+                .map(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
+                .unwrap_or(false)
+        })
+    }
+
+    #[test]
+    fn the_store_is_encrypted_and_unreadable_without_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        fill(dir.path(), &FakeProtector(1));
+        let path = dir.path().join(CACHE_FILE);
+        assert!(path.exists());
+        assert!(!any_file_contains(dir.path(), SUBJECT.as_bytes()));
+        assert!(!starts_with_plain_header(&path));
+
+        // Plain SQLite (no key) and a wrong key both fail.
+        let plain = Connection::open(&path).unwrap();
+        let err = plain
+            .query_row("select count(*) from sqlite_schema", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_err();
+        assert!(is_not_a_database(&err), "{err}");
+        drop(plain);
+        let wrong: StoreKey = Zeroizing::new([9u8; at_rest::KEY_LEN]);
+        let err = open_encrypted(&path, &wrong).unwrap_err();
+        assert!(is_not_a_database(&err), "{err}");
+
+        // The right key opens it.
+        let (cache, start) = Cache::open(dir.path(), &FakeProtector(1)).unwrap();
+        assert_eq!(start, CacheStart::Opened);
+        assert_eq!(cache.list().unwrap()[0].subject, SUBJECT);
+        assert_eq!(
+            cache.folder_state("acc", FolderRole::Inbox).unwrap(),
+            Some(inbox())
+        );
+    }
+
+    #[test]
+    fn another_windows_user_gets_an_empty_store_and_a_full_resync() {
+        let dir = tempfile::tempdir().unwrap();
+        fill(dir.path(), &FakeProtector(1));
+        let (cache, start) = Cache::open(dir.path(), &FakeProtector(2)).unwrap();
+        assert_eq!(start, CacheStart::Rebuilt(RebuildReason::KeyUnavailable));
+        assert!(cache.list().unwrap().is_empty());
+        assert!(cache.load_accounts().unwrap().is_empty());
+        // No folder state left: the next sync is a full first sync.
+        assert_eq!(cache.folder_state("acc", FolderRole::Inbox).unwrap(), None);
+        drop(cache);
+        // The new key belongs to the new user; the old one is gone.
+        let (_, start) = Cache::open(dir.path(), &FakeProtector(2)).unwrap();
+        assert_eq!(start, CacheStart::Opened);
+        let (_, start) = Cache::open(dir.path(), &FakeProtector(1)).unwrap();
+        assert_eq!(start, CacheStart::Rebuilt(RebuildReason::KeyUnavailable));
+    }
+
+    #[test]
+    fn a_damaged_store_is_rebuilt_with_the_same_key() {
+        let dir = tempfile::tempdir().unwrap();
+        fill(dir.path(), &FakeProtector(1));
+        std::fs::write(dir.path().join(CACHE_FILE), vec![0x5a; 8192]).unwrap();
+        let (cache, start) = Cache::open(dir.path(), &FakeProtector(1)).unwrap();
+        assert_eq!(start, CacheStart::Rebuilt(RebuildReason::Unreadable));
+        assert!(cache.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unencrypted_cache_from_an_earlier_version_is_deleted_and_recreated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        {
+            let legacy = Connection::open(&path).unwrap();
+            legacy.execute_batch(SCHEMA).unwrap();
+            legacy
+                .execute(
+                    "insert into messages (account_id, folder, date, subject) values ('acc', 'inbox', 1, ?1)",
+                    params![SUBJECT],
+                )
+                .unwrap();
+        }
+        // Companion files an unclean shutdown would leave behind.
+        for suffix in ["-wal", "-shm"] {
+            std::fs::write(
+                dir.path().join(format!("{CACHE_FILE}{suffix}")),
+                format!("leftover {SUBJECT}"),
+            )
+            .unwrap();
+        }
+        assert!(starts_with_plain_header(&path));
+
+        let (cache, start) = Cache::open(dir.path(), &FakeProtector(1)).unwrap();
+        assert_eq!(start, CacheStart::Rebuilt(RebuildReason::Unencrypted));
+        assert!(cache.list().unwrap().is_empty());
+        cache
+            .upsert_header("acc", FolderRole::Inbox, &header(1, "<1@example.com>"))
+            .unwrap();
+        drop(cache);
+        assert!(!starts_with_plain_header(&path));
+        assert!(!any_file_contains(dir.path(), SUBJECT.as_bytes()));
+    }
+
+    #[test]
+    fn accounts_keep_their_order_and_leave_with_their_mail() {
+        let cache = Cache::in_memory().unwrap();
+        let a = |id: &str| AccountConfig {
+            id: id.into(),
+            label: id.into(),
+            email: format!("{id}@example.com"),
+            display_name: String::new(),
+            color: String::new(),
+            kind: crate::model::AccountKind::Microsoft {
+                granted_scopes: vec![],
+                broker_account_id: None,
+            },
+        };
+        cache.save_accounts(&[a("b"), a("a"), a("c")]).unwrap();
+        let ids = |c: &Cache| -> Vec<String> {
+            c.load_accounts()
+                .unwrap()
+                .into_iter()
+                .map(|x| x.id)
+                .collect()
+        };
+        assert_eq!(ids(&cache), ["b", "a", "c"]);
+        cache.delete_account("a").unwrap();
+        assert_eq!(ids(&cache), ["b", "c"]);
     }
 }

@@ -1,6 +1,6 @@
 # Tabellarius
 
-Free, open-source desktop mail client for Windows that handles your mailboxes **safely**: IMAP/SMTP and Microsoft accounts, phishing and hidden-content detection, account passwords and sign-in tokens kept in the Windows Credential Manager (never in Tabellarius files), an optional app lock, and sanitized mail for Maiordomus, the open-source personal assistant.
+Free, open-source desktop mail client for Windows that handles your mailboxes **safely**: IMAP/SMTP and Microsoft accounts, phishing and hidden-content detection, account passwords and sign-in tokens kept in the Windows Credential Manager (never in Tabellarius files), mail and account settings cached on this PC encrypted and tied to your Windows account, an optional app lock, and sanitized mail for Maiordomus, the open-source personal assistant.
 
 > Status: early development. The website (landing page, download page, sign-in) and the desktop mail client (IMAP/SMTP and Microsoft accounts, local cache, security pipeline) work; see docs/ARCHITECTURE.md for what is still planned.
 
@@ -16,7 +16,7 @@ Contracts: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Self-hosting: [infra/RE
 
 ## Development
 
-Requirements: Rust via rustup (the toolchain is pinned in `rust-toolchain.toml`; `rustup toolchain install` fetches it), a C compiler (MSVC build tools on Windows, `build-essential` on Linux), Node.js 24.15+ or 26+ (Angular 22), PostgreSQL (optional for local runs). For the desktop app on Windows: the Microsoft C++ build tools and WebView2 (preinstalled on Windows 10/11).
+Requirements: Rust via rustup (the toolchain is pinned in `rust-toolchain.toml`; `rustup toolchain install` fetches it), a C compiler (MSVC build tools on Windows, `build-essential` on Linux), a native Perl and `make` to build the vendored OpenSSL behind the encrypted mail store (Linux: `perl`, `make`; Windows: [Strawberry Perl](https://strawberryperl.com/), on `PATH` or named by the `PERL` environment variable; Git for Windows' bundled Perl does not work), Node.js 24.15+ or 26+ (Angular 22), PostgreSQL (optional for local runs). For the desktop app on Windows: the Microsoft C++ build tools and WebView2 (preinstalled on Windows 10/11).
 
 ```sh
 # Rust: format, lint, test (server side; the desktop app is built separately)
@@ -60,7 +60,7 @@ The first run shows *Add your mail accounts*:
 - **Gmail and other IMAP/SMTP providers**: email, password and servers (prefilled for common providers). Gmail, Yahoo, iCloud, Fastmail and AOL need an **app password** (for Gmail: Google Account › Security › 2-Step Verification › App passwords). Encrypted connections only (TLS or STARTTLS); plain connections are accepted only to `localhost` test servers.
 - **Microsoft** (shown only in builds with `TABELLARIUS_GRAPH_CLIENT_ID`): use a Microsoft account already connected to Windows (work or school accounts are listed; a personal account is chosen in the Windows dialog), like Outlook, with no password to type and no token stored by Tabellarius; or *Use another account* to sign in in your browser (OAuth 2.0 + PKCE, loopback redirect `http://localhost:<port>/`, no client secret).
 
-Where things live (Windows): passwords and refresh tokens only in the **Windows Credential Manager** (`org.tabellarius.desktop`); account settings without secrets in `%LOCALAPPDATA%\org.tabellarius.desktop\accounts.json`; the mail cache in `mail-cache.sqlite3` next to it (safe to delete: it is rebuilt by the next sync). Details: "Mail engine" in docs/ARCHITECTURE.md.
+Where things live (Windows): passwords and refresh tokens only in the **Windows Credential Manager** (`org.tabellarius.desktop`); account settings without secrets and the mail cache in `%LOCALAPPDATA%\org.tabellarius.desktop\mail-cache.sqlite3`, **encrypted** (SQLCipher, AES-256) with a key that only your Windows user can unlock (`cache.key`, wrapped with Windows DPAPI). Copied to another PC or Windows user, the files cannot be read; the app there starts empty and the accounts must be added again. Deleting both files resets the app's local data (mail is downloaded again by the next sync; accounts must be added again). BitLocker / Device Encryption is still recommended. Details: "Mail engine" in docs/ARCHITECTURE.md.
 
 Build-time settings of the desktop app (all optional):
 

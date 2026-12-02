@@ -130,6 +130,7 @@ fn engine(
             }),
             open_browser: Arc::new(|_| panic!("the browser is not used for Windows accounts")),
             broker: broker.map(|b| b as Arc<dyn AccountBroker>),
+            key_protector: support::protector::protector(),
         },
         secrets,
         Arc::new(Quiet),
@@ -163,7 +164,7 @@ async fn adds_a_windows_account_silently_syncs_and_stores_no_secret() {
         assert_eq!(log.scopes, vec![SCOPES.to_string()]);
     }
     assert!(secrets.keys().is_empty(), "Windows keeps the credentials");
-    let saved = std::fs::read_to_string(dir.path().join("accounts.json")).unwrap();
+    let saved = support::protector::stored_accounts(dir.path());
     assert!(saved.contains(WORK_ID) && !saved.contains("wam-"));
 
     // The access token is reused while valid.
@@ -234,7 +235,7 @@ async fn a_personal_account_comes_from_the_windows_dialog() {
     assert_eq!(account.email, "you@example.com");
     assert_eq!(broker.log.lock().unwrap().interactive, vec![None]);
     assert_eq!(broker.log.lock().unwrap().silent, 0);
-    let saved = std::fs::read_to_string(dir.path().join("accounts.json")).unwrap();
+    let saved = support::protector::stored_accounts(dir.path());
     assert!(saved.contains("consumers|personal-1"));
     assert!(secrets.keys().is_empty());
     assert_eq!(

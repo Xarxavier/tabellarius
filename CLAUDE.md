@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Tabellarius is a free, open-source (MIT) desktop mail client for Windows that replaces Outlook with a security-first design: IMAP/SMTP and Microsoft (Graph) accounts, every message passed through a phishing and hidden-content detector and shown as text only, secrets only in the Windows Credential Manager, and sanitized mail exposed to the Maiordomus assistant (read-only). Sibling project of Maiordomus; same conventions where they apply.
 
-Status: early development — the website (landing, download page, OIDC sign-in) and a working desktop mail client (real IMAP/SMTP and Microsoft accounts through the mail engine in `crates/tabellarius-mail`, detector in `crates/tabellarius-mail-security`, local SQLite cache, Microsoft calendar). Desktop platform sign-in is still a stub. No pricing or plans anywhere: the product is free. Contracts between website, frontend, desktop app and the identity provider live in `docs/ARCHITECTURE.md`; self-hosting in `infra/README.md`.
+Status: early development — the website (landing, download page, OIDC sign-in) and a working desktop mail client (real IMAP/SMTP and Microsoft accounts through the mail engine in `crates/tabellarius-mail`, detector in `crates/tabellarius-mail-security`, local SQLCipher-encrypted store with a DPAPI-wrapped key, Microsoft calendar). Desktop platform sign-in is still a stub. No pricing or plans anywhere: the product is free. Contracts between website, frontend, desktop app and the identity provider live in `docs/ARCHITECTURE.md`; self-hosting in `infra/README.md`.
 
 ## System shape
 

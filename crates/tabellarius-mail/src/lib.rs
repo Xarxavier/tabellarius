@@ -1,8 +1,10 @@
 //! Tabellarius desktop mail engine: accounts (IMAP/SMTP and Microsoft Graph), secrets in the OS
-//! credential store, a local SQLite cache, incremental sync, user actions and the calendar.
+//! credential store, a local SQLCipher-encrypted store, incremental sync, user actions and the
+//! calendar.
 //! See "Mail engine" in docs/ARCHITECTURE.md.
 
 pub mod accounts;
+pub mod at_rest;
 pub mod broker;
 pub mod cache;
 pub mod calendar;
@@ -17,6 +19,7 @@ pub mod oauth;
 pub mod presets;
 pub mod smtp;
 
+pub use at_rest::{KeyProtector, UnprotectedDevKeyProtector};
 pub use broker::{AccountBroker, BrokerAccount, BrokerAccountKind, BrokerToken};
 pub use engine::{CalendarData, CapabilitiesDto, Engine, EngineConfig, EngineEvents, SyncOutcome};
 pub use error::{MailError, MailResult, codes};
