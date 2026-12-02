@@ -30,7 +30,14 @@ Set-StrictMode -Version 3.0
 
 $repo = (Resolve-Path (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..')).Path
 $desktop = Join-Path $repo 'apps\desktop'
-$exe = Join-Path $repo 'target\release\tabellarius-desktop.exe'
+# Cargo's output folder: CARGO_TARGET_DIR when set (CI keeps a persistent one outside the
+# checkout; a relative value is taken from the repository root), else the workspace target/.
+$targetDir = Join-Path $repo 'target'
+if ($env:CARGO_TARGET_DIR) {
+    $targetDir = $env:CARGO_TARGET_DIR
+    if (-not [IO.Path]::IsPathRooted($targetDir)) { $targetDir = Join-Path $repo $targetDir }
+}
+$exe = Join-Path $targetDir 'release\tabellarius-desktop.exe'
 
 function Fail([string]$Message) { throw "package-desktop: $Message" }
 

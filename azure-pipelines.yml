@@ -1,10 +1,14 @@
 # Example CI for Azure Pipelines.
 #
-# Job "web" (always): privacy checks, FRONT tests and builds, cargo fmt/clippy/test, release
-# build of the website host, and the "web" artifact (binary + wwwroot) that a release unpacks on
-# the server and hands to deploy.sh (see infra/README.md). When the "desktop" job exists, "web"
-# waits for it and adds its build to wwwroot/downloads, so the same release also publishes the
-# desktop app for /install.ps1 and the download page.
+# Job graph (web and desktop run in parallel; assemble waits for both):
+#
+#   web ------+
+#             +--> assemble  (publishes the "web" artifact a release deploys)
+#   desktop --+
+#
+# Job "web" (always): privacy checks, FRONT tests and builds, cargo fmt/clippy/test/audit and the
+# release build of the website host. It publishes the intermediate artifact "web-build"
+# (binary + wwwroot).
 #
 # Job "desktop" (only when the pipeline variable WINDOWS_POOL names a Windows agent pool): builds
 # the portable desktop app (scripts/package-desktop.ps1) and, with BUILD_MSIX=true, the Microsoft
@@ -13,12 +17,33 @@
 # without a Windows pool (forks) still build the website, without a desktop download. Builds are
 # not code-signed.
 #
-# The "web" job has no pool on purpose: the pipeline definition's default agent pool (Linux) is
-# used, so no organization-specific name lives in this public repository. The agent needs only
-# curl, tar, Docker and internet access: Node comes from NodeTool and every Rust step runs in the
-# pinned rust image (RUST_IMAGE). Optional pipeline variables: PUBLIC_REPOSITORY_URL (source
-# link on the landing page) and PRIVACY_DENYLIST
-# (secret, comma-separated private terms for the privacy check).
+# Job "assemble" (when web succeeded and desktop succeeded or was skipped): publishes the artifact
+# "web" that a release unpacks on the server and hands to deploy.sh (see infra/README.md): the
+# "web-build" content plus, when the desktop job ran, its build under wwwroot/downloads, so the
+# same release also publishes the desktop app for /install.ps1 and the download page.
+#
+# The "web" and "assemble" jobs have no pool on purpose: the pipeline definition's default agent
+# pool (Linux) is used, so no organization-specific name lives in this public repository. The
+# agent needs only curl, tar, Docker and internet access: Node comes from NodeTool and every Rust
+# step runs in the pinned rust image (RUST_IMAGE). Optional pipeline variables:
+# PUBLIC_REPOSITORY_URL (source link on the landing page) and PRIVACY_DENYLIST (secret,
+# comma-separated private terms for the privacy check).
+#
+# Build caches (self-hosted agents keep them between runs; they make builds fast, never correct):
+#   Linux    named Docker volumes per pipeline definition for the cargo registry, cargo git
+#            checkouts and the target dir (one target volume per toolchain; volumes of older
+#            toolchains are removed once no container uses them).
+#   Windows  CARGO_TARGET_DIR (per pipeline definition and toolchain) and the npm cache under the
+#            agent's work folder (_cache); CARGO_HOME in the agent user's profile, next to rustup.
+# Concurrent runs sharing a cache are serialized by cargo's own file locks. A final step in each
+# job bounds the caches on disk; caps (GB) are optional pipeline variables:
+# LINUX_TARGET_CACHE_MAX_GB (15), DESKTOP_TARGET_CACHE_MAX_GB (8), DESKTOP_NPM_CACHE_MAX_GB (2).
+#
+# The Windows agent may be a workstation in daily use: desktop build steps run at BelowNormal
+# priority with CARGO_BUILD_JOBS = max(2, half the logical cores). The desktop job runs on every
+# commit rather than only when desktop-relevant paths change: with the warm cache an unchanged
+# build is cheap, it runs in parallel with "web", and every release then ships a desktop build
+# made from the same commit instead of reusing files fetched back from the live site.
 
 trigger:
   branches:
@@ -40,9 +65,7 @@ variables:
 jobs:
   - job: web
     displayName: Website (FRONT + Rust)
-    # Waits for the desktop job, and still runs when that job is skipped (no Windows pool).
-    dependsOn: desktop
-    condition: in(dependencies.desktop.result, 'Succeeded', 'Skipped')
+    dependsOn: []
     steps:
       - checkout: self
         fetchDepth: 0
@@ -88,34 +111,61 @@ jobs:
       # requirement on the agent): it adds the exact toolchain of rust-toolchain.toml with
       # rustfmt/clippy (rustup verifies every download) and the pinned cargo-audit. Docker caches
       # it between runs. Containers run as the agent user, so the workspace stays theirs.
+      #
+      # Persistent caches: named volumes "tabellarius-<definition id>-..." hold the cargo registry,
+      # the cargo git checkouts and CARGO_TARGET_DIR (/cargo-target; one volume per toolchain, so a
+      # toolchain bump starts clean). They are handed to the agent user here, and target volumes of
+      # other toolchains are removed (Docker refuses while a container still uses one).
       - bash: |
           set -euo pipefail
           toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
-          docker build -t tabellarius-ci-rust:local - <<EOF
+          case "$toolchain" in
+            ''|*[!A-Za-z0-9._-]*) echo "unexpected toolchain '$toolchain' in rust-toolchain.toml" >&2; exit 1 ;;
+          esac
+          image="tabellarius-ci-rust:$toolchain"
+          vol="tabellarius-$(System.DefinitionId)"
+          docker build -t "$image" - <<EOF
           FROM ${RUST_IMAGE}
           RUN rustup toolchain install ${toolchain} --profile minimal -c rustfmt -c clippy \
            && rustup default ${toolchain} \
            && cargo install --locked cargo-audit --version ${CARGO_AUDIT_VERSION} \
-           && chmod -R a+rwX /usr/local/cargo /usr/local/rustup
+           && mkdir -p /cargo-target /usr/local/cargo/registry /usr/local/cargo/git \
+           && chmod -R a+rwX /usr/local/cargo /usr/local/rustup /cargo-target
           EOF
-          cat > "$(Agent.TempDirectory)/rust.sh" <<'EOF'
-          #!/bin/sh
-          # Runs a shell command in the CI Rust image with the repository at /src.
-          exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+          rs="$(Agent.TempDirectory)/rust.sh"
+          {
+            printf '#!/bin/sh\nimage=%s\nvol=%s\ntarget_vol=%s\n' "$image" "$vol" "$vol-target-$toolchain"
+            cat <<'EOF'
+          # Runs a shell command in the CI Rust image with the repository at /src, the artifact
+          # staging directory at /staging and the persistent cargo caches mounted. RUST_SH_USER
+          # overrides the container user (default: the agent user).
+          exec docker run --rm --user "${RUST_SH_USER:-$(id -u):$(id -g)}" -e HOME=/tmp \
             -v "$BUILD_SOURCESDIRECTORY:/src" -w /src \
-            -v "$AGENT_TEMPDIRECTORY/cargo-registry:/usr/local/cargo/registry" \
+            -v "$BUILD_ARTIFACTSTAGINGDIRECTORY:/staging" \
+            -v "$vol-cargo-registry:/usr/local/cargo/registry" \
+            -v "$vol-cargo-git:/usr/local/cargo/git" \
+            -v "$target_vol:/cargo-target" -e CARGO_TARGET_DIR=/cargo-target \
             -e CARGO_TERM_COLOR=never \
-            tabellarius-ci-rust:local sh -euc "$*"
+            "$image" sh -euc "$*"
           EOF
-          chmod +x "$(Agent.TempDirectory)/rust.sh"
-          mkdir -p "$(Agent.TempDirectory)/cargo-registry"
-          "$(Agent.TempDirectory)/rust.sh" 'rustc --version && cargo fmt --version && cargo clippy --version && ldd --version | head -1'
-        displayName: Rust CI image (pinned by digest)
+          } > "$rs"
+          chmod +x "$rs"
+          # Hand anything in the caches not owned by the agent user over to it (a no-op once
+          # settled; covers volumes Docker created as root).
+          uid="$(id -u)"; gid="$(id -g)"
+          RUST_SH_USER=0 "$rs" "for d in /usr/local/cargo/registry /usr/local/cargo/git /cargo-target; do find \"\$d\" ! -user $uid -exec chown -h $uid:$gid {} +; done"
+          for old in $(docker volume ls -q | grep "^$vol-target-" || true); do
+            [ "$old" = "$vol-target-$toolchain" ] || docker volume rm "$old" >/dev/null 2>&1 || true
+          done
+          "$rs" 'rustc --version && cargo fmt --version && cargo clippy --version && ldd --version | head -1'
+        displayName: Rust CI image (pinned by digest) and caches
 
       - bash: '"$(Agent.TempDirectory)/rust.sh" "cargo fmt --all -- --check"'
         displayName: cargo fmt
 
       # Default workspace members: everything but the desktop app (needs WebView libraries).
+      # clippy, test and the release build share the persistent target dir, so each one only
+      # recompiles what changed since the previous run.
       - bash: '"$(Agent.TempDirectory)/rust.sh" "cargo clippy --all-targets --locked -- -D warnings"'
         displayName: cargo clippy
 
@@ -127,47 +177,56 @@ jobs:
       # release exists yet; drop the ignore once one does.
       # RUSTSEC-2026-0543 (chrono unmaintained): informational, no fixed release or drop-in
       # replacement yet; revisit when one exists.
+      # RUSTSEC-2026-0441 (pin-utils unmaintained): an unmaintained-crate notice, not a
+      # vulnerability. Pulled only by async-imap (tabellarius-mail), whose latest release still
+      # depends on it; revisit when async-imap drops pin-utils.
       - bash: |
-          "$(Agent.TempDirectory)/rust.sh" "cargo audit --deny warnings --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0543"
+          "$(Agent.TempDirectory)/rust.sh" "cargo audit --deny warnings --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2026-0441"
         displayName: cargo audit
 
-      # Artifact "web" = what deploy.sh expects in a release folder:
-      #   tabellarius-web   (the server binary, Linux x86_64, glibc >= 2.36; no OpenSSL)
+      # Artifact "web-build" (the final "web" artifact without the desktop downloads):
+      #   tabellarius-web   (the server binary, Linux x86_64, glibc >= 2.36; no OpenSSL), copied
+      #                     out of the target volume by the build container
       #   wwwroot/          (built FRONT web app: index.html + assets)
-      # Pipeline artifacts drop the executable bit; deploy.sh restores it.
       - bash: |
           set -euo pipefail
-          "$(Agent.TempDirectory)/rust.sh" "cargo build --release --locked -p tabellarius-web"
-          out="$(Build.ArtifactStagingDirectory)/web"
+          out="$(Build.ArtifactStagingDirectory)/web-build"
           rm -rf "$out"
           mkdir -p "$out"
-          cp target/release/tabellarius-web "$out/tabellarius-web"
+          "$(Agent.TempDirectory)/rust.sh" 'cargo build --release --locked -p tabellarius-web && cp "$CARGO_TARGET_DIR/release/tabellarius-web" /staging/web-build/tabellarius-web'
+          test -f "$out/tabellarius-web"
           cp -r FRONT/dist/web/browser "$out/wwwroot"
           test -f "$out/wwwroot/index.html"
           ldd "$out/tabellarius-web" || true
         displayName: Release build and artifact layout
 
-      # The desktop build (desktop.json + versioned zip) joins the website's static downloads.
-      # Without the Windows job, wwwroot/downloads stays absent: /downloads/desktop.json answers
-      # 404, the download page says nothing is published yet and /install.ps1 explains it.
-      - download: current
-        artifact: desktop
-        displayName: Download artifact "desktop"
-        condition: and(succeeded(), ne(variables['WINDOWS_POOL'], ''))
+      - publish: $(Build.ArtifactStagingDirectory)/web-build
+        artifact: web-build
+        displayName: Publish artifact "web-build"
 
+      # Keeps the target volume bounded (runs even after a failure). Cap in GB from the optional
+      # pipeline variable LINUX_TARGET_CACHE_MAX_GB (default 15). Over the cap it first loses the
+      # incremental and debug artifacts (the release build stays warm), then is wiped if still over.
       - bash: |
           set -euo pipefail
-          src="$(Pipeline.Workspace)/desktop/downloads"
-          dest="$(Build.ArtifactStagingDirectory)/web/wwwroot/downloads"
-          mkdir -p "$dest"
-          cp "$src/desktop.json" "$src"/tabellarius-*-win-x64.zip "$dest/"
-          ls -l "$dest"
-        displayName: Add the desktop build to wwwroot/downloads
-        condition: and(succeeded(), ne(variables['WINDOWS_POOL'], ''))
-
-      - publish: $(Build.ArtifactStagingDirectory)/web
-        artifact: web
-        displayName: Publish artifact "web"
+          rs="$(Agent.TempDirectory)/rust.sh"
+          [ -x "$rs" ] || { echo "No Rust cache set up in this run; nothing to bound."; exit 0; }
+          cap="${LINUX_TARGET_CACHE_MAX_GB:-15}"
+          case "$cap" in ''|*[!0-9]*) cap=15 ;; esac
+          "$rs" "cap_kb=$((cap * 1048576)); cap=$cap; "'
+            s=`du -sk /cargo-target | cut -f1`
+            echo "Cargo target cache: $((s / 1024)) MB (cap $cap GB)"
+            if [ "$s" -gt "$cap_kb" ]; then
+              rm -rf /cargo-target/debug /cargo-target/*/incremental
+              s=`du -sk /cargo-target | cut -f1`
+              echo "After removing incremental and debug artifacts: $((s / 1024)) MB"
+            fi
+            if [ "$s" -gt "$cap_kb" ]; then
+              find /cargo-target -mindepth 1 -delete
+              echo "Still over the cap: cargo target cache wiped"
+            fi'
+        displayName: Bound the Rust build cache
+        condition: always()
 
   # Windows build on a self-hosted pool named by the WINDOWS_POOL pipeline variable (see the
   # header). Agent requirements: Windows 10/11 x64, Git, the Microsoft C++ build tools (MSVC), and
@@ -176,6 +235,7 @@ jobs:
   # SHA-256 into the agent user's profile).
   - job: desktop
     displayName: Windows desktop app
+    dependsOn: []
     # Skipped (not failed) when WINDOWS_POOL is unset, e.g. in forks without a Windows pool.
     condition: ne(variables['WINDOWS_POOL'], '')
     pool:
@@ -205,27 +265,70 @@ jobs:
           if (Test-Path $cargoBin) { Write-Host "##vso[task.prependpath]$cargoBin" }
         displayName: Install rustup (pinned, if missing)
 
+      # Persistent caches outside the checkout (see the header): CARGO_HOME stays in the agent
+      # user's profile next to rustup; CARGO_TARGET_DIR is one folder per pipeline definition and
+      # toolchain (folders of older toolchains are removed); npm_config_cache is shared by every
+      # `npm ci` (which still installs exactly package-lock.json).
+      - powershell: |
+          $ErrorActionPreference = 'Stop'
+          $toolchain = (Select-String -Path rust-toolchain.toml -Pattern '^channel *= *"([^"]+)"').Matches[0].Groups[1].Value
+          if ($toolchain -notmatch '^[A-Za-z0-9._-]+$') { throw "unexpected toolchain '$toolchain' in rust-toolchain.toml" }
+          $cache = Join-Path $env:AGENT_WORKFOLDER '_cache'
+          $targets = Join-Path $cache "tabellarius\$env:SYSTEM_DEFINITIONID"
+          $target = Join-Path $targets "target-$toolchain"
+          $npmCache = Join-Path $cache 'npm'
+          New-Item -ItemType Directory -Force -Path $target, $npmCache | Out-Null
+          Get-ChildItem $targets -Directory -Filter 'target-*' | Where-Object { $_.FullName -ne $target } |
+            ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+          Write-Host "##vso[task.setvariable variable=CARGO_HOME]$(Join-Path $env:USERPROFILE '.cargo')"
+          Write-Host "##vso[task.setvariable variable=CARGO_TARGET_DIR]$target"
+          Write-Host "##vso[task.setvariable variable=npm_config_cache]$npmCache"
+          # The agent may be a workstation in daily use: cap build parallelism at half the cores.
+          $jobs = [Math]::Max(2, [int][Math]::Floor([Environment]::ProcessorCount / 2))
+          Write-Host "CARGO_BUILD_JOBS=$jobs ($([Environment]::ProcessorCount) logical cores)"
+          Write-Host "##vso[task.setvariable variable=CARGO_BUILD_JOBS]$jobs"
+        displayName: Build caches and limits (cargo target, npm, parallelism)
+
       - script: rustup toolchain install
         displayName: Rust toolchain (rust-toolchain.toml)
 
-      - script: cargo clippy -p tabellarius-desktop --all-targets --locked -- -D warnings
+      # Every build step lowers its own process to BelowNormal priority first; Windows gives that
+      # class to the processes it starts (cargo, rustc, node), so builds yield to interactive use.
+      # clippy, test and the release build (Tauri) share CARGO_TARGET_DIR, so each one only
+      # recompiles what changed since the previous run.
+      - powershell: |
+          (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
+          cargo clippy -p tabellarius-desktop --all-targets --locked -- -D warnings
+          exit $LASTEXITCODE
         displayName: cargo clippy (desktop)
 
-      - script: cargo test -p tabellarius-desktop --locked
+      - powershell: |
+          (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
+          cargo test -p tabellarius-desktop --locked
+          exit $LASTEXITCODE
         displayName: cargo test (desktop)
 
-      - script: npm ci
+      - powershell: |
+          (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
+          npm ci
+          exit $LASTEXITCODE
         displayName: FRONT dependencies
         workingDirectory: FRONT
 
-      - script: npm ci
+      - powershell: |
+          (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
+          npm ci
+          exit $LASTEXITCODE
         displayName: Desktop dependencies (Tauri CLI)
         workingDirectory: apps/desktop
 
       # Portable build: desktop.json + tabellarius-<version>-win-x64.zip for /install.ps1.
       # Build-time settings come from pipeline variables; unset ones (the literal "$(NAME)") are
       # dropped by the script, so a build without TABELLARIUS_STATS_URL never sends statistics.
-      - powershell: ./scripts/package-desktop.ps1 -OutDir "$(Build.ArtifactStagingDirectory)/desktop/downloads"
+      # The script takes the executable from CARGO_TARGET_DIR.
+      - powershell: |
+          (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
+          ./scripts/package-desktop.ps1 -OutDir "$(Build.ArtifactStagingDirectory)/desktop/downloads"
         displayName: Build and package the desktop app
         env:
           TABELLARIUS_STATS_URL: $(TABELLARIUS_STATS_URL)
@@ -235,7 +338,9 @@ jobs:
 
       # Microsoft Store package from the same executable (BUILD_MSIX=true). Identity values come
       # from Partner Center and live only in pipeline variables. Unsigned: the Store signs it.
-      - powershell: ./scripts/package-msix.ps1 -SkipBuild -OutDir "$(Build.ArtifactStagingDirectory)/msix-build"
+      - powershell: |
+          (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
+          ./scripts/package-msix.ps1 -SkipBuild -OutDir "$(Build.ArtifactStagingDirectory)/msix-build"
         displayName: Build MSIX
         condition: and(succeeded(), eq(variables['BUILD_MSIX'], 'true'))
         env:
@@ -254,3 +359,96 @@ jobs:
       - publish: $(Build.ArtifactStagingDirectory)/desktop
         artifact: desktop
         displayName: Publish artifact "desktop"
+
+      # Keeps the persistent caches bounded on the agent's disk (runs even after a failure). Caps
+      # in GB come from the optional pipeline variables DESKTOP_TARGET_CACHE_MAX_GB (default 8) and
+      # DESKTOP_NPM_CACHE_MAX_GB (default 2). Over its cap the target cache first loses the
+      # incremental and debug artifacts (the release build stays warm), then is wiped if still
+      # over; the npm cache is wiped.
+      - powershell: |
+          $ErrorActionPreference = 'Stop'
+          function Get-SizeGB([string]$Path) {
+            if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return 0.0 }
+            $bytes = (Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+            if (-not $bytes) { return 0.0 }
+            return [Math]::Round($bytes / 1GB, 2)
+          }
+          function Get-CapGB([string]$Name, [double]$Default) {
+            $value = [Environment]::GetEnvironmentVariable($Name)
+            $n = 0.0
+            if ($value -and [double]::TryParse($value, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$n) -and $n -gt 0) { return $n }
+            return $Default
+          }
+          function Clear-Folder([string]$Path) {
+            Get-ChildItem -LiteralPath $Path -Force | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+
+          $target = $env:CARGO_TARGET_DIR
+          if ($target -and (Test-Path -LiteralPath $target)) {
+            $cap = Get-CapGB 'DESKTOP_TARGET_CACHE_MAX_GB' 8
+            $size = Get-SizeGB $target
+            Write-Host "Cargo target cache: $size GB (cap $cap GB)"
+            if ($size -gt $cap) {
+              $prunable = @(Join-Path $target 'debug') + @(Get-ChildItem -LiteralPath $target -Directory | ForEach-Object { Join-Path $_.FullName 'incremental' })
+              $prunable | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Remove-Item -LiteralPath $_ -Recurse -Force -ErrorAction SilentlyContinue }
+              $size = Get-SizeGB $target
+              Write-Host "After removing incremental and debug artifacts: $size GB"
+              if ($size -gt $cap) { Clear-Folder $target; Write-Host 'Still over the cap: cargo target cache wiped' }
+            }
+          }
+
+          $npmCache = $env:NPM_CONFIG_CACHE
+          if ($npmCache -and (Test-Path -LiteralPath $npmCache)) {
+            $cap = Get-CapGB 'DESKTOP_NPM_CACHE_MAX_GB' 2
+            $size = Get-SizeGB $npmCache
+            Write-Host "npm cache: $size GB (cap $cap GB)"
+            if ($size -gt $cap) { Clear-Folder $npmCache; Write-Host 'Over the cap: npm cache wiped' }
+          }
+        displayName: Bound the build caches
+        condition: always()
+
+  # Final artifact "web" = what deploy.sh expects in a release folder:
+  #   tabellarius-web           (the server binary)
+  #   wwwroot/                  (built FRONT web app: index.html + assets)
+  #   wwwroot/downloads/        (desktop.json + versioned zip; only when the desktop job ran)
+  # Without the desktop build, wwwroot/downloads stays absent: /downloads/desktop.json answers
+  # 404, the download page says nothing is published yet and /install.ps1 explains it.
+  # Pipeline artifacts drop the executable bit; deploy.sh restores it.
+  - job: assemble
+    displayName: Assemble artifact "web"
+    dependsOn: [web, desktop]
+    condition: and(eq(dependencies.web.result, 'Succeeded'), in(dependencies.desktop.result, 'Succeeded', 'Skipped'))
+    variables:
+      desktopResult: $[ dependencies.desktop.result ]
+    steps:
+      - checkout: none
+
+      - download: current
+        artifact: web-build
+        displayName: Download artifact "web-build"
+
+      - download: current
+        artifact: desktop
+        displayName: Download artifact "desktop"
+        condition: and(succeeded(), eq(variables['desktopResult'], 'Succeeded'))
+
+      - bash: |
+          set -euo pipefail
+          out="$(Build.ArtifactStagingDirectory)/web"
+          rm -rf "$out"
+          mkdir -p "$out"
+          cp -r "$(Pipeline.Workspace)/web-build/." "$out/"
+          test -f "$out/tabellarius-web"
+          test -f "$out/wwwroot/index.html"
+          if [ "$(desktopResult)" = "Succeeded" ]; then
+            src="$(Pipeline.Workspace)/desktop/downloads"
+            dest="$out/wwwroot/downloads"
+            mkdir -p "$dest"
+            cp "$src/desktop.json" "$src"/tabellarius-*-win-x64.zip "$dest/"
+            ls -l "$dest"
+          fi
+        displayName: Artifact layout (website + desktop downloads)
+
+      - publish: $(Build.ArtifactStagingDirectory)/web
+        artifact: web
+        displayName: Publish artifact "web"
