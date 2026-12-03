@@ -37,14 +37,18 @@ function once(fn: () => void): Undo {
   };
 }
 
-/** Keeps the full body already fetched when a reload brings the message back with its preview only. */
+/**
+ * Keeps the full body already fetched when a reload brings the message back with its preview only.
+ * A change of sender trust makes the engine recompute the verdict, so the fresh one wins then
+ * (including none at all).
+ */
 function keepBody(fresh: Message, known: Message): Message {
   const { invite: _invite, ...rest } = fresh;
   return {
     ...rest,
     body: known.body,
     bodyLoaded: true,
-    security: known.security,
+    security: fresh.trustedSender !== known.trustedSender ? fresh.security : known.security,
     attachments: known.attachments,
     images: known.images,
     verified: known.verified,

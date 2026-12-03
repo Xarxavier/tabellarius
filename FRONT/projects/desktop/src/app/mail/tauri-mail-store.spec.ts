@@ -8,6 +8,7 @@ import { AccountDto, formatSize, MessageBodyDto, MessageDto } from './mail-dto';
 import { MailActions } from './mail-actions';
 import { CLOCK, Draft, MailStore, SYNC_DURATION_MS } from './mail-store';
 import { Message } from './models';
+import { SecurityAssessment } from './security';
 import { TauriMailStore, UNDO_WINDOW_MS } from './tauri-mail-store';
 
 const UNDO_MS = 20;
@@ -304,6 +305,77 @@ describe('TauriMailStore', () => {
       await settle();
       expect(bridge.callsOf('mail_untrust_sender')).toEqual([{ accountId: 'a1', address: 'ANA@example.com' }]);
       expect(byId(store, 'm1')!.trustedSender).toBe(false);
+    });
+
+    it('shows the recomputed verdict of an opened message when its sender is trusted or untrusted', async () => {
+      const suspicious: SecurityAssessment = {
+        verdict: 'suspicious',
+        headline: 'Lookalike domain',
+        summary: 'The sender imitates a known domain.',
+        findings: [],
+        hiddenLayers: [],
+      };
+      const informational: SecurityAssessment = { ...suspicious, verdict: 'informational', headline: 'Trusted sender' };
+      messages = [message({ security: suspicious })];
+      bridge.handlers['mail_message_body'] = (): MessageBodyDto => ({
+        body: [{ inlines: [{ kind: 'text', text: 'Full text' }] }],
+        security: suspicious,
+        attachments: [],
+        images: [],
+        invite: null,
+        verified: true,
+        trustedSender: false,
+      });
+      const store = await setUp();
+      await store.loadBody('m1');
+      expect(byId(store, 'm1')!.security).toEqual(suspicious);
+
+      bridge.handlers['mail_trust_sender'] = () => {
+        messages = [message({ trustedSender: true, security: informational })];
+        return undefined;
+      };
+      const undo = store.trustSender('a1', 'ana@example.com');
+      await settle();
+      expect(byId(store, 'm1')!.security).toEqual(informational);
+      expect(byId(store, 'm1')!.body).toEqual([{ inlines: [{ kind: 'text', text: 'Full text' }] }]);
+
+      bridge.handlers['mail_untrust_sender'] = () => {
+        messages = [message({ security: suspicious })];
+        return undefined;
+      };
+      undo();
+      await settle();
+      expect(byId(store, 'm1')!.security).toEqual(suspicious);
+    });
+
+    it('clears the old verdict of an opened message when trusting leaves nothing to report', async () => {
+      const suspicious: SecurityAssessment = {
+        verdict: 'suspicious',
+        headline: 'Lookalike domain',
+        summary: 'The sender imitates a known domain.',
+        findings: [],
+        hiddenLayers: [],
+      };
+      messages = [message({ security: suspicious })];
+      bridge.handlers['mail_message_body'] = (): MessageBodyDto => ({
+        body: [{ inlines: [{ kind: 'text', text: 'Full text' }] }],
+        security: suspicious,
+        attachments: [],
+        images: [],
+        invite: null,
+        verified: true,
+        trustedSender: false,
+      });
+      const store = await setUp();
+      await store.loadBody('m1');
+
+      bridge.handlers['mail_trust_sender'] = () => {
+        messages = [message({ trustedSender: true, security: null })];
+        return undefined;
+      };
+      store.trustSender('a1', 'ana@example.com');
+      await settle();
+      expect(byId(store, 'm1')!.security).toBeNull();
     });
 
     it('says why trusting failed', async () => {
