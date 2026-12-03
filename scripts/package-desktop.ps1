@@ -9,11 +9,12 @@
       tabellarius-<version>-win-x64.zip   Tabellarius.exe (portable: the UI is embedded and the
                                           C runtime is linked statically), LICENSE.txt, README.txt
       desktop.json                        { version, file, sha256, size, date }, read by
-                                          /install.ps1 (which verifies the SHA-256) and by the
-                                          website's download page
+                                          /install.ps1 and the app's update check (both verify
+                                          the size and SHA-256) and by the website's download page
 
     Build-time app settings are taken from the environment, as for any desktop build:
-    TABELLARIUS_STATS_URL, TABELLARIUS_PRIVACY_URL, TABELLARIUS_GRAPH_CLIENT_ID.
+    TABELLARIUS_STATS_URL, TABELLARIUS_PRIVACY_URL, TABELLARIUS_UPDATE_URL,
+    TABELLARIUS_GRAPH_CLIENT_ID.
     Windows PowerShell 5.1 compatible.
 
 .EXAMPLE
@@ -45,7 +46,7 @@ $version = [string]((Get-Content (Join-Path $desktop 'src-tauri\tauri.conf.json'
 if ($version -notmatch '^[0-9A-Za-z.+-]+$') { Fail "unexpected version '$version' in tauri.conf.json" }
 
 # Unset Azure Pipelines variables arrive as the literal "$(NAME)": never compile those in.
-foreach ($name in 'TABELLARIUS_STATS_URL', 'TABELLARIUS_PRIVACY_URL', 'TABELLARIUS_GRAPH_CLIENT_ID', 'TABELLARIUS_GRAPH_SCOPES') {
+foreach ($name in 'TABELLARIUS_STATS_URL', 'TABELLARIUS_PRIVACY_URL', 'TABELLARIUS_UPDATE_URL', 'TABELLARIUS_GRAPH_CLIENT_ID', 'TABELLARIUS_GRAPH_SCOPES') {
     $value = [Environment]::GetEnvironmentVariable($name)
     if ($null -ne $value -and $value.Trim() -match '^\$\(.*\)$') {
         [Environment]::SetEnvironmentVariable($name, $null)

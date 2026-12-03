@@ -10,6 +10,7 @@ pub mod locale;
 pub mod mail;
 pub mod privacy;
 pub mod stats;
+pub mod update;
 pub mod wam;
 pub mod window_snap;
 
@@ -90,8 +91,9 @@ fn is_sign_in_url(candidate: &str) -> bool {
 
 /// Starts the desktop app.
 pub fn run() {
+    let after_update = update::started_after_update();
     let app = tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             // %LOCALAPPDATA%\<identifier> on Windows: per machine (an install id must not roam)
             // and writable when packaged as MSIX, where it is redirected into the package's
             // private storage and removed on uninstall. Never the install directory.
@@ -106,6 +108,10 @@ pub fn run() {
             let usage = stats::Stats::new(dir.clone(), transport, runtime);
             usage.start_if_enabled();
             app.manage(usage);
+            // Before the mail engine: after an update restart this waits for the previous
+            // process to exit, so two copies never open the mail store at once.
+            let updater = update::init(app.handle(), dir.clone(), after_update);
+            app.manage(update::UpdaterState(updater));
             app.manage(mail::MailState(open_mail_engine(app.handle(), dir)));
             Ok(())
         })
@@ -116,6 +122,9 @@ pub fn run() {
             privacy::open_privacy_policy,
             stats_info,
             stats_set_enabled,
+            update::update_status,
+            update::update_dismiss,
+            update::update_install,
             mail::mail_capabilities,
             mail::mail_accounts,
             mail::mail_add_imap_account,

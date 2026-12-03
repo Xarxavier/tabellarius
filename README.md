@@ -90,6 +90,8 @@ It downloads `/downloads/desktop.json` and the zip it names from the same site, 
 
 **Microsoft Defender exclusion.** New, unsigned builds are sometimes quarantined by mistake. The installer therefore offers to exclude **only the installed executable file** (`%LOCALAPPDATA%\Programs\Tabellarius\Tabellarius.exe`) from Defender scans: never its folder, its data or the process, so every file the app opens or saves, such as mail attachments, is still scanned. It explains this first and asks for administrator rights for that single `Add-MpPreference -ExclusionPath` command only. Skip it with `-NoDefenderExclusion`; if you decline the prompt or your organization's policy forbids exclusions, the installation continues. `-Uninstall` removes the exclusion; you can also remove it in *Windows Security > Virus & threat protection > Manage settings > Exclusions*.
 
+**Updates.** The installed app checks the same `desktop.json` 30 seconds after it starts and every 6 hours. When a newer version is published it shows a Windows notification (once per version) and a banner with *Update now* and *Later* (*Later* hides it until the next version). *Update now* downloads the zip into the app's data folder, refuses it unless its size and SHA-256 match `desktop.json`, puts the new files into `%LOCALAPPDATA%\Programs\Tabellarius` (same path, so the shortcut, the *Settings > Apps* entry and the Defender exclusion stay valid) and restarts the app. A copy run from anywhere else only shows the banner with the hint to run the installer again. Microsoft Store installs never check: the Store updates them. See "Update check" under [Privacy & statistics](#privacy--statistics) for what the request contains.
+
 To publish a build, run `scripts/package-desktop.ps1 -OutDir <dir>` on Windows (CI does it, see below) and serve its output from the website's `wwwroot/downloads/`.
 
 ### Microsoft Store package (MSIX)
@@ -139,7 +141,7 @@ All configuration comes from environment variables, read in one place (`apps/web
 | `SITE_OPERATOR_NAME`, `SITE_OPERATOR_EMAIL`, `SITE_OPERATOR_ADDRESS` | — | Who runs the deployment and its privacy contact, shown on the privacy policy (`/privacy`, `/es/privacy`) through `GET /api/legal/operator`. Unset values show `[operator details]`. |
 | `PUBLIC_REPOSITORY_URL` | placeholder | **Build time** (`npm run build`): "View source" link on the site. |
 
-Desktop build-time settings (environment variables when building the app): `TABELLARIUS_STATS_URL` (usage statistics endpoint, see below) and `TABELLARIUS_PRIVACY_URL` (https link to the privacy policy opened from *Settings › Privacy & statistics*; default: `/privacy` on the statistics endpoint's site).
+Desktop build-time settings (environment variables when building the app): `TABELLARIUS_STATS_URL` (usage statistics endpoint, see below), `TABELLARIUS_PRIVACY_URL` (https link to the privacy policy opened from *Settings › Privacy & statistics*; default: `/privacy` on the statistics endpoint's site) and `TABELLARIUS_UPDATE_URL` (https URL of the `desktop.json` the update check reads; default: `/downloads/desktop.json` on the statistics endpoint's site; a build with neither never checks).
 
 ## Privacy & statistics
 
@@ -163,9 +165,13 @@ The full privacy policy (website sign-in data, retention, your rights) is publis
 
 **Compiled out:** the endpoint is a build-time setting. Builds made without `TABELLARIUS_STATS_URL` (an `https://` URL, set by CI) contain no endpoint and never send anything; the Settings page says so.
 
+### Update check
+
+The desktop app (except Microsoft Store installs) also asks the website whether a newer version exists: a plain HTTPS `GET` of `/downloads/desktop.json` 30 seconds after it starts and every 6 hours, and, only when you click *Update now*, a `GET` of the zip it names. These requests carry **no identifiers**: no install id, no cookies, no query string, no User-Agent, nothing about you or your mail; the server sees only what any download shows (your IP address, in its access log). They are not part of the statistics and happen even with statistics turned off. Failures are silent (the diagnostic log gets a status code only). Builds without an update address (`TABELLARIUS_UPDATE_URL` or `TABELLARIUS_STATS_URL`) and Microsoft Store installs never check. The app remembers, in `update.json` in its data folder, the last version it notified you about and the version you put off with *Later*.
+
 ## Self-hosting
 
-Templates for systemd, nginx, the environment file and a deploy script are in [infra/](infra/README.md). `azure-pipelines.yml` is an example CI (any CI works). Its Windows job runs only when the pipeline variable `WINDOWS_POOL` names a Windows agent pool (set it in the pipeline's own variables; the job needs MSVC build tools on the agent, and installs Node and a pinned rustup without administrator rights): it builds the desktop app with the pipeline variables `TABELLARIUS_STATS_URL`, `TABELLARIUS_PRIVACY_URL` and `TABELLARIUS_GRAPH_CLIENT_ID`, and the website artifact then ships it in `wwwroot/downloads/`. With `BUILD_MSIX=true` (and the `TABELLARIUS_MSIX_*` variables) it also builds the Store package.
+Templates for systemd, nginx, the environment file and a deploy script are in [infra/](infra/README.md). `azure-pipelines.yml` is an example CI (any CI works). Its Windows job runs only when the pipeline variable `WINDOWS_POOL` names a Windows agent pool (set it in the pipeline's own variables; the job needs MSVC build tools on the agent, and installs Node and a pinned rustup without administrator rights): it builds the desktop app with the pipeline variables `TABELLARIUS_STATS_URL`, `TABELLARIUS_PRIVACY_URL`, `TABELLARIUS_GRAPH_CLIENT_ID` and, optionally, `TABELLARIUS_UPDATE_URL`, and the website artifact then ships it in `wwwroot/downloads/`. With `BUILD_MSIX=true` (and the `TABELLARIUS_MSIX_*` variables) it also builds the Store package.
 
 ## Contributing
 

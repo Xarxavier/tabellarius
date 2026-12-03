@@ -35,6 +35,7 @@ import { Settings } from './shell/settings';
 import { ShellState } from './shell/shell-state';
 import { SnapMaximize } from './shell/snap-maximize';
 import { SyncOverlay } from './shell/sync-overlay';
+import { UpdateBanner } from './shell/update-banner';
 import { WindowState } from './shell/window-state';
 import { LockScreen } from './vault/lock-screen';
 import { Vault } from './vault/vault';
@@ -64,6 +65,7 @@ const FIRST_SYNC_DELAY_MS = 350;
     SyncOverlay,
     ToastHost,
     TPipe,
+    UpdateBanner,
   ],
   host: {
     // Maximized windows have square corners (see app.css).

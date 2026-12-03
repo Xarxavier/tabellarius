@@ -366,6 +366,9 @@ jobs:
         env:
           TABELLARIUS_STATS_URL: $(TABELLARIUS_STATS_URL)
           TABELLARIUS_PRIVACY_URL: $(TABELLARIUS_PRIVACY_URL)
+          # Optional: the update check's manifest (default: /downloads/desktop.json on the
+          # TABELLARIUS_STATS_URL site).
+          TABELLARIUS_UPDATE_URL: $(TABELLARIUS_UPDATE_URL)
           TABELLARIUS_GRAPH_CLIENT_ID: $(TABELLARIUS_GRAPH_CLIENT_ID)
           TABELLARIUS_GRAPH_SCOPES: $(TABELLARIUS_GRAPH_SCOPES)
 

@@ -105,6 +105,9 @@
   </button>
 </div>
 
+<!-- A newer version of the app (portable install): Update now / Later. -->
+<tab-update-banner />
+
 <div class="stage" [class.assist-on]="shell.assistantOpen()">
   <tab-dock (toggleSettings)="toggleSettings()" (lock)="lockVault()" />
   @if (shell.settingsOpen()) {

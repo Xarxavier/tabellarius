@@ -108,7 +108,8 @@ export const shellEn = {
   'settings.trustedSenders': 'Trusted senders',
   'settings.trustedSendersText':
     'Messages from these exact addresses are not flagged, unless the receiving server reports that authentication failed or an attachment is risky. Kept only on this PC.',
-  'settings.trustedSendersEmpty': 'No trusted senders yet. Use “I trust this sender” on a flagged message.',
+  'settings.trustedSendersEmpty':
+    'No trusted senders yet. Use “I trust this sender” on a flagged message.',
   'settings.untrust': 'Stop trusting {a}',
   'settings.untrustConfirm': 'Stop trusting?',
   'settings.language': 'Language',
@@ -153,6 +154,25 @@ export const shellEn = {
     'Nothing about you, your accounts or your mail. You can change this any time in Settings.',
   'stats.allow': 'Allow',
   'stats.deny': "Don't allow",
+
+  // Update banner (new version of the app)
+  'update.label': 'App update',
+  'update.available': 'Tabellarius {v} is available',
+  'update.youHave': 'You have version {c}. The update keeps your accounts, mail and settings.',
+  'update.runInstaller':
+    'You have version {c}. This copy was not installed with the installer: run the installer command again to update.',
+  'update.now': 'Update now',
+  'update.retry': 'Try again',
+  'update.later': 'Later',
+  'update.downloading': 'Downloading… {p} %',
+  'update.progress': 'Download progress',
+  'update.installing': 'Verifying and installing…',
+  'update.restarting': 'Restarting Tabellarius…',
+  'update.failed': 'The update could not be installed. Your current version was kept.',
+  'update.failedHash':
+    'The download did not match the published checksum, so it was discarded. Your current version was kept.',
+  'update.failedNetwork': 'The update server could not be reached. Try again later.',
+  'update.failedRestart': 'The new version is installed. Close and open Tabellarius to use it.',
 
   // Sync overlay
   'sync.title': 'Bringing in your mail',
@@ -319,7 +339,8 @@ export const shellEs: Translation<typeof shellEn> = {
   'settings.trustedSenders': 'Remitentes de confianza',
   'settings.trustedSendersText':
     'Los mensajes de estas direcciones exactas no se marcan, salvo que el servidor de recepción indique que la autenticación ha fallado o que un adjunto sea de riesgo. Solo se guardan en este equipo.',
-  'settings.trustedSendersEmpty': 'Aún no hay remitentes de confianza. Use «Confío en este remitente» en un mensaje marcado.',
+  'settings.trustedSendersEmpty':
+    'Aún no hay remitentes de confianza. Use «Confío en este remitente» en un mensaje marcado.',
   'settings.untrust': 'Dejar de confiar en {a}',
   'settings.untrustConfirm': '¿Dejar de confiar?',
   'settings.language': 'Idioma',
@@ -364,6 +385,27 @@ export const shellEs: Translation<typeof shellEn> = {
     'Nada sobre usted, sus cuentas ni su correo. Puede cambiarlo en cualquier momento en Configuración.',
   'stats.allow': 'Permitir',
   'stats.deny': 'No permitir',
+
+  'update.label': 'Actualización de la aplicación',
+  'update.available': 'Tabellarius {v} está disponible',
+  'update.youHave':
+    'Tiene la versión {c}. La actualización conserva sus cuentas, su correo y su configuración.',
+  'update.runInstaller':
+    'Tiene la versión {c}. Esta copia no se instaló con el instalador: vuelva a ejecutar el comando del instalador para actualizar.',
+  'update.now': 'Actualizar ahora',
+  'update.retry': 'Reintentar',
+  'update.later': 'Más tarde',
+  'update.downloading': 'Descargando… {p} %',
+  'update.progress': 'Progreso de la descarga',
+  'update.installing': 'Verificando e instalando…',
+  'update.restarting': 'Reiniciando Tabellarius…',
+  'update.failed': 'No se pudo instalar la actualización. Se ha conservado la versión actual.',
+  'update.failedHash':
+    'La descarga no coincidía con la suma de comprobación publicada y se ha descartado. Se ha conservado la versión actual.',
+  'update.failedNetwork':
+    'No se pudo contactar con el servidor de actualizaciones. Inténtelo más tarde.',
+  'update.failedRestart':
+    'La nueva versión está instalada. Cierre y vuelva a abrir Tabellarius para usarla.',
 
   'sync.title': 'Recibiendo el correo',
   'sync.subtitle': 'Cada mensaje se analiza al llegar.',

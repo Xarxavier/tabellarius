@@ -17,8 +17,11 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 async-trait.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# Update check: version precedence and the downloaded build's SHA-256 (src/update).
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 # OS display language for the UI's default (src/locale.rs, command `app_locale`).
 sys-locale = "0.3"
 tabellarius-application.workspace = true
@@ -31,6 +34,10 @@ tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
 zeroize = "1"
+# Unpacks the verified portable build (src/update/install.rs); deflate only, no encryption.
+# `flate2` only selects its default pure-Rust backend (miniz_oxide) for zip's deflate.
+flate2 = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 # Win32 calls for the Snap Layouts caption overlay (src/window_snap.rs), the Web Account
 # Manager (src/wam.rs: WinRT `Security.Authentication.Web.Core` + the window interop) and DPAPI
@@ -39,10 +46,13 @@ zeroize = "1"
 [target.'cfg(windows)'.dependencies]
 windows-future = "0.3"
 windows = { version = "0.62", features = [
+    "ApplicationModel",
+    "Data_Xml_Dom",
     "Foundation",
     "Foundation_Collections",
     "Security_Authentication_Web_Core",
     "Security_Credentials",
+    "UI_Notifications",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security_Cryptography",
