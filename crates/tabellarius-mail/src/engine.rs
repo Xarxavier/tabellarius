@@ -136,6 +136,23 @@ pub struct Engine {
     account_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
+/// Where `Engine::move_messages` files messages: each account's own role folder, or one
+/// account's custom folder.
+enum MoveTarget {
+    Role(FolderRole),
+    Custom(Folder),
+}
+
+impl Folder {
+    /// The folder's id and server id (path or Graph id), for actions on the server.
+    fn on_server(&self) -> MailResult<(FolderId, String)> {
+        self.remote_id
+            .clone()
+            .map(|remote| (self.id, remote))
+            .ok_or_else(|| MailError::invalid("This folder is not on the server."))
+    }
+}
+
 /// A custom folder's place in `Engine::syncing` while its sync runs. Dropping it (the sync
 /// finished, failed, panicked or its future was dropped) frees the folder for the next sync.
 struct SyncingFolder<'a> {
@@ -1210,7 +1227,8 @@ impl Engine {
                     ROLE_DELTA_PAGES,
                     &|pages, so_far| {
                         report(p(
-                            0.05 + span * (i as f64 + (pages as f64 / 50.0).min(0.95)),
+                            0.05 + span
+                                * (i as f64 + (pages as f64 / ROLE_DELTA_PAGES as f64).min(0.95)),
                             SyncStage::Headers,
                             fetched + so_far,
                             fetched + so_far,
@@ -1884,17 +1902,17 @@ impl Engine {
     /// Moves messages to a role folder (each account's own) or to one account's custom folder
     /// (only that account's messages).
     pub async fn move_messages(&self, ids: &[String], target: FolderKey) -> MailResult<()> {
-        let custom = match target {
-            FolderKey::Custom(id) => Some(
+        let target = match target {
+            FolderKey::Custom(id) => MoveTarget::Custom(
                 self.cache
                     .folder(id)?
                     .filter(|f| f.selectable)
                     .ok_or_else(|| MailError::not_found("The folder"))?,
             ),
-            FolderKey::Role(_) => None,
+            FolderKey::Role(role) => MoveTarget::Role(role),
         };
         let groups = self.by_account(ids).await?;
-        if let Some(folder) = &custom
+        if let MoveTarget::Custom(folder) = &target
             && groups.iter().any(|(a, _)| a.id != folder.account_id)
         {
             return Err(MailError::invalid(
@@ -1904,38 +1922,23 @@ impl Engine {
         for (account, list) in groups {
             let remote: Vec<&CachedMessage> = list.iter().filter(|m| !m.local_only).collect();
             if remote.is_empty() {
-                let local = match (&custom, target) {
-                    (Some(folder), _) => folder.id,
-                    (None, FolderKey::Role(role)) => {
-                        self.cache.ensure_role_folder(&account.id, role)?
-                    }
-                    (None, FolderKey::Custom(_)) => unreachable!("custom targets are resolved"),
+                let local = match &target {
+                    MoveTarget::Custom(folder) => folder.id,
+                    MoveTarget::Role(role) => self.cache.ensure_role_folder(&account.id, *role)?,
                 };
                 for m in &list {
                     self.cache.move_local(m.id, local)?;
                 }
                 continue;
             }
-            let custom_remote = || -> MailResult<Option<(FolderId, String)>> {
-                custom
-                    .as_ref()
-                    .map(|f| {
-                        f.remote_id
-                            .clone()
-                            .map(|remote| (f.id, remote))
-                            .ok_or_else(|| MailError::invalid("This folder is not on the server."))
-                    })
-                    .transpose()
-            };
             match &account.kind {
                 AccountKind::Imap(_) => {
                     let client = self.imap_client(&account).await?;
-                    let (target_id, target_path) = match (custom_remote()?, target) {
-                        (Some(resolved), _) => resolved,
-                        (None, FolderKey::Role(role)) => {
-                            self.imap_role_folder(&account, &client, role).await?
+                    let (target_id, target_path) = match &target {
+                        MoveTarget::Custom(folder) => folder.on_server()?,
+                        MoveTarget::Role(role) => {
+                            self.imap_role_folder(&account, &client, *role).await?
                         }
-                        (None, FolderKey::Custom(_)) => unreachable!("custom targets are resolved"),
                     };
                     for m in list.iter().filter(|m| m.local_only) {
                         self.cache.move_local(m.id, target_id)?;
@@ -1956,12 +1959,11 @@ impl Engine {
                 }
                 AccountKind::Microsoft { .. } => {
                     let token = self.access_token(&account).await?;
-                    let (target_id, destination) = match (custom_remote()?, target) {
-                        (Some(resolved), _) => resolved,
-                        (None, FolderKey::Role(role)) => {
-                            self.graph_folder(&account, &token, role).await?
+                    let (target_id, destination) = match &target {
+                        MoveTarget::Custom(folder) => folder.on_server()?,
+                        MoveTarget::Role(role) => {
+                            self.graph_folder(&account, &token, *role).await?
                         }
-                        (None, FolderKey::Custom(_)) => unreachable!("custom targets are resolved"),
                     };
                     for m in list.iter().filter(|m| m.local_only) {
                         self.cache.move_local(m.id, target_id)?;
