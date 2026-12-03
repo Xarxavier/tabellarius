@@ -154,7 +154,7 @@ Exactly five fields are sent, as JSON over HTTPS to `POST /api/telemetry/events`
 | `installId` | `0f8fad5b-d9cb-469f-a165-70867728950e` | Random UUID created on the first run with statistics on, stored in its own file `install_id` next to the settings file in the app's local data folder (`%LOCALAPPDATA%\org.tabellarius.desktop`; never inside the settings). |
 | `sessionId` | `7c9e6679-7425-40de-944b-e07fc1f90ae7` | Random UUID for each launch. |
 | `event` | `open` | `open` at start, `heartbeat` every 30 minutes, `close` at exit (given at most 2 seconds). |
-| `version` | `0.1.0` | App version. |
+| `version` | `0.3.0` | App version. |
 | `os` | `windows` | Operating system family (`std::env::consts::OS`). |
 
 No timestamps, names, emails, accounts, mail content, host names or settings are sent. The server stores only these fields plus its own receive times; it never stores IP addresses or User-Agents (the IP is used only for rate limiting, in memory). Sessions are deleted after 90 days and installs not seen for 13 months. Your reverse proxy may still log client IPs in its access log: the nginx example in `infra/` logs only a truncated address.

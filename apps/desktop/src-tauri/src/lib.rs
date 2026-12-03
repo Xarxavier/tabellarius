@@ -213,6 +213,25 @@ pub fn run() {
 mod tests {
     use super::is_sign_in_url;
 
+    /// The version shown, compared by the update check and sent with statistics is the same
+    /// everywhere: the crate, tauri.conf.json (the packaging scripts read it), package.json and
+    /// its lock file.
+    #[test]
+    fn the_app_version_is_the_same_everywhere() {
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        let conf = json(include_str!("../tauri.conf.json"));
+        assert_eq!(conf["version"], version, "tauri.conf.json");
+        let npm = json(include_str!("../../package.json"));
+        assert_eq!(npm["version"], version, "package.json");
+        let lock = json(include_str!("../../package-lock.json"));
+        assert_eq!(lock["version"], version, "package-lock.json");
+        assert_eq!(
+            lock["packages"][""]["version"], version,
+            "package-lock.json root package"
+        );
+    }
+
     #[test]
     fn only_the_microsoft_authorize_endpoint_is_opened() {
         assert!(is_sign_in_url(

@@ -28,8 +28,8 @@ The CI's Windows job (`scripts/package-desktop.ps1`) puts the desktop build into
 
 ```json
 {
-  "version": "0.1.0",
-  "file": "tabellarius-0.1.0-win-x64.zip",
+  "version": "0.3.0",
+  "file": "tabellarius-0.3.0-win-x64.zip",
   "sha256": "<hex>",
   "size": 4903138,
   "date": "2026-01-15T09:00:00Z"
