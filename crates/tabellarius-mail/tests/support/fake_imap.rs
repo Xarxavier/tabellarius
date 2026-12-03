@@ -1,5 +1,5 @@
 //! A scripted, in-memory IMAP server for tests (plain TCP on loopback, no network). It speaks
-//! the subset the engine uses: CAPABILITY, LOGIN, LIST, SELECT/EXAMINE, UID SEARCH/FETCH/STORE/
+//! the subset the engine uses: CAPABILITY, LOGIN, LIST, LSUB, STATUS, SELECT/EXAMINE, UID SEARCH/FETCH/STORE/
 //! MOVE/COPY/EXPUNGE, EXPUNGE, APPEND, IDLE, NOOP, LOGOUT.
 
 #![allow(dead_code)]
@@ -33,9 +33,26 @@ pub struct State {
     /// Commands received (tags stripped), for assertions.
     pub log: Vec<String>,
     pub capabilities: String,
+    /// Folders LSUB leaves out.
+    pub unsubscribed: BTreeSet<String>,
+    /// Names LIST shows as `\Noselect` parents (they hold no messages).
+    pub noselect: BTreeSet<String>,
 }
 
 impl State {
+    /// Adds an empty custom folder.
+    pub fn create(&mut self, name: &str) {
+        self.folders.insert(
+            name.to_string(),
+            Folder {
+                special: None,
+                uid_validity: 1,
+                next_uid: 1,
+                messages: Vec::new(),
+            },
+        );
+    }
+
     pub fn add(&mut self, folder: &str, raw: &str, seen: bool) -> u32 {
         let f = self.folders.get_mut(folder).expect("folder");
         let uid = f.next_uid;
@@ -103,6 +120,8 @@ impl FakeImap {
             password: password.into(),
             log: Vec::new(),
             capabilities: "IMAP4rev1 MOVE UIDPLUS IDLE".into(),
+            unsubscribed: BTreeSet::new(),
+            noselect: BTreeSet::new(),
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -204,16 +223,53 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) -> std::
                     format!("{tag} NO [AUTHENTICATIONFAILED] invalid\r\n").as_bytes(),
                 );
             }
-        } else if upper.starts_with("LIST") {
+        } else if upper.starts_with("LIST") || upper.starts_with("LSUB") {
+            let lsub = upper.starts_with("LSUB");
+            let verb = if lsub { "LSUB" } else { "LIST" };
             let s = state.lock().unwrap();
             for (name, f) in &s.folders {
+                if lsub && s.unsubscribed.contains(name) {
+                    continue;
+                }
                 let attrs = match f.special {
                     Some(sp) => format!("\\HasNoChildren {sp}"),
                     None => "\\HasNoChildren".to_string(),
                 };
-                out.extend_from_slice(format!("* LIST ({attrs}) \"/\" \"{name}\"\r\n").as_bytes());
+                out.extend_from_slice(
+                    format!("* {verb} ({attrs}) \"/\" \"{name}\"\r\n").as_bytes(),
+                );
             }
-            ok(&mut out, "LIST done");
+            if !lsub {
+                for name in &s.noselect {
+                    out.extend_from_slice(
+                        format!("* LIST (\\Noselect \\HasChildren) \"/\" \"{name}\"\r\n")
+                            .as_bytes(),
+                    );
+                }
+            }
+            ok(&mut out, "done");
+        } else if upper.starts_with("STATUS") {
+            let args = &rest["STATUS ".len()..];
+            let name = unquote(args.rsplit_once(" (").map(|x| x.0).unwrap_or(args));
+            let s = state.lock().unwrap();
+            match s.folders.get(&name) {
+                Some(f) => {
+                    let unseen = f
+                        .messages
+                        .iter()
+                        .filter(|m| !m.flags.contains("\\Seen"))
+                        .count();
+                    out.extend_from_slice(
+                        format!(
+                            "* STATUS \"{name}\" (MESSAGES {} UNSEEN {unseen})\r\n",
+                            f.messages.len()
+                        )
+                        .as_bytes(),
+                    );
+                    ok(&mut out, "STATUS done");
+                }
+                None => out.extend_from_slice(format!("{tag} NO no such folder\r\n").as_bytes()),
+            }
         } else if upper.starts_with("SELECT") || upper.starts_with("EXAMINE") {
             let name = unquote(
                 rest.split_once(' ')

@@ -34,6 +34,9 @@ use crate::{presets, smtp};
 pub const SCAN_PER_SYNC: usize = 40;
 /// Background sync interval for accounts without IMAP IDLE (and for Microsoft accounts).
 pub const POLL_EVERY: Duration = Duration::from_secs(3 * 60);
+/// How often background syncs list an account's folders again and ask the server for the
+/// custom folders' message counts (a full sync always lists them; counts stay throttled).
+pub const FOLDER_REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// Notifications to the UI (Tauri events in the app, a recorder in tests).
 pub trait EngineEvents: Send + Sync {
@@ -97,6 +100,25 @@ pub struct Engine {
     sync_lock: Mutex<()>,
     sign_in_cancel: StdMutex<Option<tokio::sync::oneshot::Sender<()>>>,
     watchers: StdMutex<HashMap<String, tokio::task::JoinHandle<()>>>,
+    /// When each account's folder list was last refreshed (in memory: once per app run at most
+    /// every `FOLDER_REFRESH_EVERY` without a full sync).
+    folders_listed: StdMutex<HashMap<String, Instant>>,
+    /// When each account's custom folder counts were last asked for.
+    counts_fetched: StdMutex<HashMap<String, Instant>>,
+}
+
+/// True when `account` has no entry younger than `FOLDER_REFRESH_EVERY`.
+fn due(map: &StdMutex<HashMap<String, Instant>>, account: &str) -> bool {
+    map.lock()
+        .expect("refresh lock")
+        .get(account)
+        .is_none_or(|at| at.elapsed() >= FOLDER_REFRESH_EVERY)
+}
+
+fn mark_done(map: &StdMutex<HashMap<String, Instant>>, account: &str) {
+    map.lock()
+        .expect("refresh lock")
+        .insert(account.to_string(), Instant::now());
 }
 
 fn now_secs() -> i64 {
@@ -174,6 +196,8 @@ impl Engine {
             sync_lock: Mutex::new(()),
             sign_in_cancel: StdMutex::new(None),
             watchers: StdMutex::new(HashMap::new()),
+            folders_listed: StdMutex::new(HashMap::new()),
+            counts_fetched: StdMutex::new(HashMap::new()),
         }))
     }
 
@@ -778,7 +802,7 @@ impl Engine {
                     all[slot] = p;
                     engine.events.sync_progress(&all);
                 };
-                engine.sync_account(account, &report).await
+                engine.sync_account(account, true, &report).await
             }
         });
         let added = futures::future::join_all(runs).await.into_iter().sum();
@@ -794,13 +818,16 @@ impl Engine {
         let Ok(account) = self.account(id) else {
             return;
         };
-        self.sync_account(&account, &|_| {}).await;
+        self.sync_account(&account, false, &|_| {}).await;
         self.events.mail_changed();
     }
 
+    /// Syncs the account's role folders (custom folders sync when opened, see `sync_folder`).
+    /// `full`: a user or startup sync, which also lists the folders again.
     async fn sync_account(
         &self,
         account: &AccountConfig,
+        full: bool,
         report: &(dyn Fn(AccountSyncProgress) + Sync),
     ) -> usize {
         let id = account.id.clone();
@@ -813,7 +840,7 @@ impl Engine {
         };
         report(p(0.02, SyncStage::Connecting, 0, 0));
         let result = match &account.kind {
-            AccountKind::Imap(_) => self.sync_imap(account, report, &p).await,
+            AccountKind::Imap(_) => self.sync_imap(account, full, report, &p).await,
             AccountKind::Microsoft { .. } => self.sync_graph(account, report, &p).await,
         };
         match result {
@@ -835,21 +862,86 @@ impl Engine {
         }
     }
 
+    /// The account's folders as the local store keeps them.
+    fn account_folders(&self, account: &str) -> MailResult<Vec<Folder>> {
+        Ok(self
+            .cache
+            .folders()?
+            .into_iter()
+            .filter(|f| f.account_id == account)
+            .collect())
+    }
+
+    /// Lists the IMAP account's folders into the store when asked (`force`), when the list is
+    /// old, or when the store has no inbox for it yet.
+    async fn refresh_imap_folders(
+        &self,
+        account: &AccountConfig,
+        client: &ImapClient,
+        force: bool,
+    ) -> MailResult<()> {
+        let known = self
+            .cache
+            .role_folder(&account.id, FolderRole::Inbox)?
+            .is_some_and(|f| f.remote_id.is_some());
+        if !force && known && !due(&self.folders_listed, &account.id) {
+            return Ok(());
+        }
+        let listed = client.list_folders().await?;
+        self.cache.reconcile_folders(&account.id, &listed)?;
+        mark_done(&self.folders_listed, &account.id);
+        Ok(())
+    }
+
+    /// Unread/total counts of the subscribed custom folders (STATUS), at most every
+    /// `FOLDER_REFRESH_EVERY`; failures only leave the old counts.
+    async fn refresh_imap_counts(&self, account: &AccountConfig, client: &ImapClient) {
+        if !due(&self.counts_fetched, &account.id) {
+            return;
+        }
+        mark_done(&self.counts_fetched, &account.id);
+        let Ok(folders) = self.account_folders(&account.id) else {
+            return;
+        };
+        let custom: Vec<&Folder> = folders
+            .iter()
+            .filter(|f| f.role.is_none() && f.selectable && f.subscribed && f.remote_id.is_some())
+            .collect();
+        let names: Vec<String> = custom.iter().filter_map(|f| f.remote_id.clone()).collect();
+        match client.folder_counts(&names).await {
+            Ok(counts) => {
+                for (name, unread, total) in counts {
+                    if let Some(f) = custom
+                        .iter()
+                        .find(|f| f.remote_id.as_deref() == Some(&name))
+                    {
+                        let _ = self.cache.set_folder_counts(f.id, unread, total);
+                    }
+                }
+            }
+            Err(e) => tracing::info!("folder counts unavailable: {}", e.code),
+        }
+    }
+
     async fn sync_imap(
         &self,
         account: &AccountConfig,
+        full: bool,
         report: &(dyn Fn(AccountSyncProgress) + Sync),
         p: &(dyn Fn(f64, SyncStage, u64, u64) -> AccountSyncProgress + Sync),
     ) -> MailResult<(usize, u64)> {
         let client = self.imap_client(account).await?;
-        let names = client.folders().await?;
-        let mut roles: Vec<(FolderRole, FolderId, String)> = Vec::new();
-        for role in FolderRole::ALL {
-            if let Some(name) = names.get(&role) {
-                let folder = self.cache.set_role_remote(&account.id, role, name)?;
-                roles.push((role, folder, name.clone()));
-            }
-        }
+        self.refresh_imap_folders(account, &client, full).await?;
+        let folders = self.account_folders(&account.id)?;
+        let roles: Vec<(FolderRole, FolderId, String)> = FolderRole::ALL
+            .into_iter()
+            .filter_map(|role| {
+                folders
+                    .iter()
+                    .find(|f| f.role == Some(role) && f.selectable)
+                    .and_then(|f| f.remote_id.clone().map(|path| (role, f.id, path)))
+            })
+            .collect();
         let mut added_inbox = 0;
         let mut total = 0u64;
         let span = 0.7 / roles.len().max(1) as f64;
@@ -888,6 +980,7 @@ impl Engine {
                 added_inbox += outcome.added;
             }
         }
+        self.refresh_imap_counts(account, &client).await;
         let Some((_, inbox, inbox_name)) = roles.iter().find(|(r, _, _)| *r == FolderRole::Inbox)
         else {
             return Ok((added_inbox, total));
@@ -1115,6 +1208,29 @@ impl Engine {
             }
         }
         Ok(list.iter().map(|m| Self::to_dto(m, &trusted)).collect())
+    }
+
+    /// Every folder of every account, in account order (see `FolderDto`).
+    pub fn folders(&self) -> MailResult<Vec<FolderDto>> {
+        let folders = self.cache.folders()?;
+        let keys: HashMap<FolderId, FolderKey> = folders.iter().map(|f| (f.id, f.key())).collect();
+        Ok(self
+            .all_accounts()
+            .iter()
+            .flat_map(|a| folders.iter().filter(move |f| f.account_id == a.id))
+            .map(|f| FolderDto {
+                key: f.key(),
+                account_id: f.account_id.clone(),
+                role: f.role,
+                name: f.name.clone(),
+                parent_key: f.parent.and_then(|p| keys.get(&p).copied()),
+                selectable: f.selectable,
+                subscribed: f.subscribed,
+                unread: f.unread,
+                total: f.total,
+                synced: f.last_synced_at.is_some(),
+            })
+            .collect())
     }
 
     fn trusted_set(&self) -> MailResult<TrustedSet> {
@@ -1386,13 +1502,16 @@ impl Engine {
         {
             return Ok((folder.id, path));
         }
-        let path = client.folders().await?.get(&role).cloned().ok_or_else(|| {
-            MailError::invalid(format!(
-                "This account has no {} folder on the server.",
-                role.as_str()
-            ))
-        })?;
-        Ok((self.cache.set_role_remote(&account.id, role, &path)?, path))
+        self.refresh_imap_folders(account, client, true).await?;
+        self.cache
+            .role_folder(&account.id, role)?
+            .and_then(|f| f.remote_id.map(|path| (f.id, path)))
+            .ok_or_else(|| {
+                MailError::invalid(format!(
+                    "This account has no {} folder on the server.",
+                    role.as_str()
+                ))
+            })
     }
 
     fn uids_by_folder(list: &[CachedMessage]) -> HashMap<FolderId, Vec<u32>> {

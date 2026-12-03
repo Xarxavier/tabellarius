@@ -1445,6 +1445,228 @@ mod tests {
         assert!(cache.trusted_senders().unwrap().is_empty());
     }
 
+    // ---- folder reconcile ------------------------------------------------------------------
+
+    fn listed(remote: &str, parent: Option<&str>, role: Option<FolderRole>) -> DiscoveredFolder {
+        DiscoveredFolder {
+            remote_id: remote.into(),
+            parent_remote_id: parent.map(str::to_string),
+            name: remote.rsplit('/').next().unwrap().into(),
+            delimiter: Some("/".into()),
+            role,
+            selectable: true,
+            subscribed: true,
+            unread: None,
+            total: None,
+        }
+    }
+
+    fn by_remote(cache: &Cache, account: &str, remote: &str) -> Option<Folder> {
+        cache
+            .folders()
+            .unwrap()
+            .into_iter()
+            .find(|f| f.account_id == account && f.remote_id.as_deref() == Some(remote))
+    }
+
+    #[test]
+    fn reconcile_adds_updates_and_removes_folders_with_their_messages() {
+        let cache = Cache::in_memory().unwrap();
+        let first = [
+            listed("INBOX", None, Some(FolderRole::Inbox)),
+            listed("Clients", None, None),
+            listed("Clients/Acme", Some("Clients"), None),
+            listed("Old", None, None),
+        ];
+        cache.reconcile_folders("acc", &first).unwrap();
+        cache.reconcile_folders("other", &first[..1]).unwrap();
+        let acme = by_remote(&cache, "acc", "Clients/Acme").unwrap();
+        let clients = by_remote(&cache, "acc", "Clients").unwrap();
+        assert_eq!(acme.parent, Some(clients.id));
+        assert_eq!(acme.name, "Acme");
+        assert_eq!(
+            cache
+                .role_folder("acc", FolderRole::Inbox)
+                .unwrap()
+                .unwrap()
+                .remote_id
+                .as_deref(),
+            Some("INBOX")
+        );
+        let old = by_remote(&cache, "acc", "Old").unwrap();
+        cache
+            .upsert_header("acc", old.id, &header(1, "<1@example.com>"))
+            .unwrap();
+        cache
+            .upsert_header("acc", acme.id, &header(1, "<2@example.com>"))
+            .unwrap();
+        cache.set_folder_counts(acme.id, 3, 10).unwrap();
+
+        // "Old" is gone, "Clients/Acme" got a sibling; ids stay, counts are kept.
+        let second = [
+            listed("INBOX", None, Some(FolderRole::Inbox)),
+            listed("Clients", None, None),
+            listed("Clients/Acme", Some("Clients"), None),
+            listed("Clients/Beta", Some("Clients"), None),
+        ];
+        cache.reconcile_folders("acc", &second).unwrap();
+        assert!(by_remote(&cache, "acc", "Old").is_none());
+        let acme_again = by_remote(&cache, "acc", "Clients/Acme").unwrap();
+        assert_eq!(acme_again.id, acme.id);
+        assert_eq!((acme_again.unread, acme_again.total), (Some(3), Some(10)));
+        let left: Vec<_> = cache
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|m| m.folder)
+            .collect();
+        assert_eq!(
+            left,
+            vec![acme.id],
+            "the vanished folder's messages went with it"
+        );
+        assert!(
+            by_remote(&cache, "other", "INBOX").is_some(),
+            "other accounts untouched"
+        );
+    }
+
+    #[test]
+    fn reconcile_moves_roles_and_merges_a_local_only_role_folder() {
+        let cache = Cache::in_memory().unwrap();
+        // A local draft saved before the server's Drafts folder was known.
+        let local_drafts = rf(&cache, "acc", FolderRole::Drafts);
+        let draft = cache
+            .save_local(
+                None,
+                "acc",
+                local_drafts,
+                1,
+                ("You", "you@example.com"),
+                "",
+                "",
+                "Draft",
+                "",
+                Some("text"),
+                None,
+                false,
+            )
+            .unwrap();
+        cache
+            .reconcile_folders(
+                "acc",
+                &[
+                    listed("INBOX", None, Some(FolderRole::Inbox)),
+                    listed("Drafts", None, Some(FolderRole::Drafts)),
+                    listed("Sent", None, Some(FolderRole::Sent)),
+                    listed("Sent Items", None, None),
+                ],
+            )
+            .unwrap();
+        let drafts = cache
+            .role_folder("acc", FolderRole::Drafts)
+            .unwrap()
+            .unwrap();
+        assert_eq!(drafts.id, local_drafts, "the local folder was adopted");
+        assert_eq!(drafts.remote_id.as_deref(), Some("Drafts"));
+        assert_eq!(cache.get(draft).unwrap().unwrap().folder, drafts.id);
+
+        // The server now marks "Sent Items" as \Sent: the role moves, "Sent" becomes custom.
+        let sent = by_remote(&cache, "acc", "Sent").unwrap();
+        cache
+            .upsert_header("acc", sent.id, &header(1, "<s@example.com>"))
+            .unwrap();
+        cache
+            .reconcile_folders(
+                "acc",
+                &[
+                    listed("INBOX", None, Some(FolderRole::Inbox)),
+                    listed("Drafts", None, Some(FolderRole::Drafts)),
+                    listed("Sent", None, None),
+                    listed("Sent Items", None, Some(FolderRole::Sent)),
+                ],
+            )
+            .unwrap();
+        assert_eq!(by_remote(&cache, "acc", "Sent").unwrap().role, None);
+        assert_eq!(
+            cache
+                .role_folder("acc", FolderRole::Sent)
+                .unwrap()
+                .unwrap()
+                .remote_id
+                .as_deref(),
+            Some("Sent Items")
+        );
+        let moved = cache
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.subject == "Message 1")
+            .unwrap();
+        assert_eq!(
+            (moved.folder, moved.role),
+            (sent.id, None),
+            "kept, now in a custom folder"
+        );
+    }
+
+    #[test]
+    fn a_renamed_role_folder_is_adopted_and_synced_again() {
+        let cache = Cache::in_memory().unwrap();
+        cache
+            .reconcile_folders(
+                "acc",
+                &[
+                    listed("INBOX", None, Some(FolderRole::Inbox)),
+                    listed("Trash", None, Some(FolderRole::Trash)),
+                ],
+            )
+            .unwrap();
+        let trash = cache
+            .role_folder("acc", FolderRole::Trash)
+            .unwrap()
+            .unwrap();
+        cache
+            .upsert_header("acc", trash.id, &header(4, "<t@example.com>"))
+            .unwrap();
+        cache.set_folder_state(trash.id, &inbox()).unwrap();
+        cache
+            .reconcile_folders(
+                "acc",
+                &[
+                    listed("INBOX", None, Some(FolderRole::Inbox)),
+                    listed("Deleted", None, Some(FolderRole::Trash)),
+                ],
+            )
+            .unwrap();
+        let renamed = cache
+            .role_folder("acc", FolderRole::Trash)
+            .unwrap()
+            .unwrap();
+        assert_eq!(renamed.id, trash.id);
+        assert_eq!(renamed.remote_id.as_deref(), Some("Deleted"));
+        assert_eq!(cache.folder_state(trash.id).unwrap(), None);
+        assert!(
+            cache.list().unwrap().is_empty(),
+            "old copies dropped, synced again"
+        );
+    }
+
+    #[test]
+    fn a_listing_without_an_inbox_changes_nothing() {
+        let cache = Cache::in_memory().unwrap();
+        cache
+            .reconcile_folders("acc", &[listed("INBOX", None, Some(FolderRole::Inbox))])
+            .unwrap();
+        cache.reconcile_folders("acc", &[]).unwrap();
+        cache
+            .reconcile_folders("acc", &[listed("Other", None, None)])
+            .unwrap();
+        let folders = cache.folders().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].remote_id.as_deref(), Some("INBOX"));
+    }
+
     // ---- schema 2 → 3 --------------------------------------------------------------------
 
     /// The version 2 schema, frozen as it shipped.

@@ -2,8 +2,9 @@
 //! on-demand bodies (BODY.PEEK, never sets \Seen), user actions, and IDLE on the inbox.
 
 pub mod conn;
+pub mod folders;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use async_imap::types::{Fetch, Flag, NameAttribute};
@@ -15,7 +16,8 @@ pub use conn::{ImapSession, MailStream, login, timed};
 use crate::cache::{Cache, FolderState};
 use crate::error::{MailError, MailResult};
 use crate::headers::parse_header_block;
-use crate::model::{FolderId, FolderRole, ImapAccountSettings};
+use crate::model::{DiscoveredFolder, FolderId, ImapAccountSettings};
+pub use folders::{ListEntry, decode_mailbox_name, discover};
 
 /// Headers kept per folder on the first sync (newest first). Later syncs add every new message.
 pub const MAX_HEADERS_INBOX: usize = 5000;
@@ -63,47 +65,22 @@ fn quoted(name: &str) -> MailResult<String> {
     Ok(name.to_string())
 }
 
-/// Maps a LIST entry to a folder role: SPECIAL-USE attributes first, then common names.
-pub fn role_for(
-    name: &str,
-    delimiter: Option<&str>,
-    attributes: &[NameAttribute<'_>],
-) -> Option<FolderRole> {
-    if name.eq_ignore_ascii_case("INBOX") {
-        return Some(FolderRole::Inbox);
-    }
-    for attribute in attributes {
-        match attribute {
-            NameAttribute::Sent => return Some(FolderRole::Sent),
-            NameAttribute::Drafts => return Some(FolderRole::Drafts),
-            NameAttribute::Archive => return Some(FolderRole::Archive),
-            NameAttribute::Junk => return Some(FolderRole::Spam),
-            NameAttribute::Trash => return Some(FolderRole::Trash),
-            _ => {}
-        }
-    }
-    let leaf = delimiter
-        .filter(|d| !d.is_empty())
-        .and_then(|d| name.rsplit(d).next())
-        .unwrap_or(name)
-        .to_lowercase();
-    match leaf.as_str() {
-        "sent" | "sent items" | "sent messages" | "sent mail" | "gesendet" | "enviados"
-        | "envoyés" | "elementos enviados" => Some(FolderRole::Sent),
-        "drafts" | "draft" | "entwürfe" | "borradores" | "brouillons" => Some(FolderRole::Drafts),
-        "archive" | "archives" | "archiv" | "archivo" => Some(FolderRole::Archive),
-        "spam" | "junk" | "junk e-mail" | "junk email" | "bulk mail" | "correo no deseado" => {
-            Some(FolderRole::Spam)
-        }
-        "trash"
-        | "deleted items"
-        | "deleted messages"
-        | "bin"
-        | "papelera"
-        | "papierkorb"
-        | "corbeille"
-        | "elementos eliminados" => Some(FolderRole::Trash),
-        _ => None,
+/// A LIST attribute as `discover` reads it (lower case, with the backslash).
+fn attribute_text(attribute: &NameAttribute<'_>) -> String {
+    match attribute {
+        NameAttribute::NoInferiors => r"\noinferiors".into(),
+        NameAttribute::NoSelect => r"\noselect".into(),
+        NameAttribute::Marked => r"\marked".into(),
+        NameAttribute::Unmarked => r"\unmarked".into(),
+        NameAttribute::All => r"\all".into(),
+        NameAttribute::Archive => r"\archive".into(),
+        NameAttribute::Drafts => r"\drafts".into(),
+        NameAttribute::Flagged => r"\flagged".into(),
+        NameAttribute::Junk => r"\junk".into(),
+        NameAttribute::Sent => r"\sent".into(),
+        NameAttribute::Trash => r"\trash".into(),
+        NameAttribute::Extension(other) => other.to_lowercase(),
+        _ => String::new(),
     }
 }
 
@@ -126,7 +103,6 @@ pub struct ImapClient {
     settings: ImapAccountSettings,
     password: zeroize::Zeroizing<String>,
     command: Mutex<Option<CommandSession>>,
-    folders: Mutex<Option<HashMap<FolderRole, String>>>,
 }
 
 impl ImapClient {
@@ -135,7 +111,6 @@ impl ImapClient {
             settings,
             password,
             command: Mutex::new(None),
-            folders: Mutex::new(None),
         }
     }
 
@@ -199,55 +174,56 @@ impl ImapClient {
         result
     }
 
-    /// Folder names by role (LIST, cached).
-    pub async fn folders(&self) -> MailResult<HashMap<FolderRole, String>> {
-        if let Some(known) = self.folders.lock().await.clone() {
-            return Ok(known);
+    /// Every folder of the account (`LIST "" "*"`, subscriptions from `LSUB "" "*"`).
+    pub async fn list_folders(&self) -> MailResult<Vec<DiscoveredFolder>> {
+        self.with_session(async |c| {
+            let names: Vec<_> = timed(c.session.list(Some(""), Some("*")))
+                .await?
+                .map_err(imap_err)?
+                .try_collect()
+                .await
+                .map_err(imap_err)?;
+            let entries: Vec<ListEntry> = names
+                .iter()
+                .map(|n| ListEntry {
+                    name: n.name().to_string(),
+                    delimiter: n.delimiter().map(str::to_string),
+                    attributes: n.attributes().iter().map(attribute_text).collect(),
+                })
+                .collect();
+            // Subscriptions are a display hint: a server that refuses LSUB shows every folder.
+            let subscribed: Option<HashSet<String>> =
+                match timed(c.session.lsub(Some(""), Some("*"))).await? {
+                    Ok(stream) => stream
+                        .try_collect::<Vec<_>>()
+                        .await
+                        .ok()
+                        .map(|names| names.iter().map(|n| n.name().to_string()).collect()),
+                    Err(_) => None,
+                };
+            Ok(discover(&entries, subscribed.as_ref()))
+        })
+        .await
+    }
+
+    /// Unread and total messages of each mailbox (STATUS); folders the server refuses are left
+    /// out.
+    pub async fn folder_counts(&self, names: &[String]) -> MailResult<Vec<(String, u32, u32)>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
         }
-        let found = self
-            .with_session(async |c| {
-                let names: Vec<_> = timed(c.session.list(Some(""), Some("*")))
-                    .await?
-                    .map_err(imap_err)?
-                    .try_collect()
-                    .await
-                    .map_err(imap_err)?;
-                let mut roles = HashMap::new();
-                // SPECIAL-USE wins over name matches: two passes.
-                for special in [true, false] {
-                    for n in &names {
-                        if n.attributes()
-                            .iter()
-                            .any(|a| matches!(a, NameAttribute::NoSelect))
-                        {
-                            continue;
-                        }
-                        let attrs: &[NameAttribute<'_>] =
-                            if special { n.attributes() } else { &[] };
-                        if let Some(role) = role_for(n.name(), n.delimiter(), attrs) {
-                            roles.entry(role).or_insert_with(|| n.name().to_string());
-                        }
-                    }
-                }
-                // Gmail-style "All Mail" archives by removing from the inbox.
-                if let std::collections::hash_map::Entry::Vacant(slot) =
-                    roles.entry(FolderRole::Archive)
-                    && let Some(all) = names.iter().find(|n| {
-                        n.attributes()
-                            .iter()
-                            .any(|a| matches!(a, NameAttribute::All))
-                    })
+        self.with_session(async |c| {
+            let mut out = Vec::new();
+            for name in names {
+                if let Ok(status) =
+                    timed(c.session.status(quoted(name)?, "(MESSAGES UNSEEN)")).await?
                 {
-                    slot.insert(all.name().to_string());
+                    out.push((name.clone(), status.unseen.unwrap_or(0), status.exists));
                 }
-                roles
-                    .entry(FolderRole::Inbox)
-                    .or_insert_with(|| "INBOX".to_string());
-                Ok(roles)
-            })
-            .await?;
-        *self.folders.lock().await = Some(found.clone());
-        Ok(found)
+            }
+            Ok(out)
+        })
+        .await
     }
 
     /// Syncs one folder's headers and flags into the cache (`name`: its mailbox path; `limit`:
@@ -571,24 +547,6 @@ mod tests {
     fn compacts_uid_sets() {
         assert_eq!(uid_set(&[5, 1, 2, 3, 9, 12, 13, 2]), "1:3,5,9,12:13");
         assert_eq!(uid_set(&[7]), "7");
-    }
-
-    #[test]
-    fn maps_folders_by_special_use_then_name() {
-        assert_eq!(role_for("INBOX", Some("/"), &[]), Some(FolderRole::Inbox));
-        assert_eq!(
-            role_for("Whatever", Some("/"), &[NameAttribute::Junk]),
-            Some(FolderRole::Spam)
-        );
-        assert_eq!(
-            role_for("[Gmail]/Sent Mail", Some("/"), &[]),
-            Some(FolderRole::Sent)
-        );
-        assert_eq!(
-            role_for("INBOX.Trash", Some("."), &[]),
-            Some(FolderRole::Trash)
-        );
-        assert_eq!(role_for("Projects", Some("/"), &[]), None);
     }
 
     #[test]

@@ -393,3 +393,66 @@ async fn risky_attachments_cannot_be_saved() {
         "plain notes"
     );
 }
+
+#[tokio::test]
+async fn every_folder_is_listed_but_custom_folders_are_not_synced_with_the_rest() {
+    let s = setup().await;
+    {
+        let mut st = s.imap.state.lock().unwrap();
+        st.create("Clients/Acme");
+        st.create("Old projects");
+        st.add(
+            "Clients/Acme",
+            "From: C <c@example.org>\nSubject: Acme order\nMessage-ID: <acme@example.org>\n\nhi\n",
+            false,
+        );
+        st.noselect.insert("Clients".into());
+        st.unsubscribed.insert("Old projects".into());
+    }
+    s.engine
+        .add_imap_account(input(&s, "app-password"))
+        .await
+        .unwrap();
+    s.engine.sync_all().await.unwrap();
+
+    let folders = s.engine.folders().unwrap();
+    let find = |name: &str| folders.iter().find(|f| f.name == name).unwrap();
+    let acme = find("Acme");
+    let clients = find("Clients");
+    assert_eq!(acme.role, None);
+    assert!(acme.key.to_string().starts_with('f'));
+    assert_eq!(acme.parent_key, Some(clients.key));
+    assert!(!clients.selectable);
+    assert!(!acme.synced, "custom folders sync when opened");
+    assert_eq!(
+        (acme.unread, acme.total),
+        (Some(1), Some(1)),
+        "counts from STATUS"
+    );
+    assert!(!find("Old projects").subscribed);
+    assert_eq!(find("Inbox").key, FolderRole::Inbox);
+    assert!(find("Inbox").synced);
+    assert!(
+        s.engine
+            .messages()
+            .unwrap()
+            .iter()
+            .all(|m| m.subject != "Acme order")
+    );
+    let log = s.imap.state.lock().unwrap().log.clone();
+    assert!(
+        !log.iter()
+            .any(|c| c.contains("SELECT") && c.contains("Acme")),
+        "{log:?}"
+    );
+    let statuses = log.iter().filter(|c| c.starts_with("STATUS")).count();
+
+    // Counts are throttled: a second full sync lists the folders again but asks no counts.
+    s.engine.sync_all().await.unwrap();
+    let log = s.imap.state.lock().unwrap().log.clone();
+    assert_eq!(
+        log.iter().filter(|c| c.starts_with("STATUS")).count(),
+        statuses
+    );
+    assert_eq!(log.iter().filter(|c| c.starts_with("LIST")).count(), 2);
+}
