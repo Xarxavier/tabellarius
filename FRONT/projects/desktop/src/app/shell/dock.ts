@@ -3,7 +3,7 @@ import { Icon, Orb } from '@tab/ui';
 
 import { MailStore } from '../mail/mail-store';
 import { MailboxView } from '../mail/mailbox-view';
-import { Scope } from '../mail/models';
+import { isRoleFolder, Scope } from '../mail/models';
 import { I18n, TPipe } from '../i18n';
 import { Vault } from '../vault/vault';
 import { CalendarView } from '../calendar/calendar-view';
@@ -180,7 +180,9 @@ export class Dock {
   protected open(scope: Scope): void {
     this.shell.settingsOpen.set(false);
     this.shell.module.set('mail');
-    this.view.navigate(scope, this.view.folder());
+    // A custom folder belongs to one account: another account opens on its inbox.
+    const folder = this.view.folder();
+    this.view.navigate(scope, isRoleFolder(folder) ? folder : 'inbox');
   }
 
   protected switchTo(module: AppModule): void {

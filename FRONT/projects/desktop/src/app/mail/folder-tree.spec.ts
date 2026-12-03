@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 
 import { I18n } from '../i18n';
+import { Dock } from '../shell/dock';
 import { ShellState } from '../shell/shell-state';
 import { setUp, testProviders } from '../testing';
 import { InMemoryMailStore } from '../testing/in-memory-mail-store';
@@ -9,7 +10,8 @@ import { FolderNode, folderTree, treeRows } from './mail-queries';
 import { MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
 
-const t = (key: string) => (key === 'mail.tree.favorites' ? 'Favorites' : key.replace('mail.folder.', ''));
+const t = (key: string) =>
+  key === 'mail.tree.favorites' ? 'Favorites' : key.replace('mail.folder.', '');
 const labels = (nodes: readonly FolderNode[]) => nodes.map((n) => n.label);
 
 describe('folder tree model', () => {
@@ -17,13 +19,31 @@ describe('folder tree model', () => {
     const store = setUp();
     const tree = folderTree(store.folders(), store.accounts(), t);
     expect(labels(tree)).toEqual(['Favorites', 'Work', 'Personal', 'Club']);
-    expect(labels(tree[0]!.children)).toEqual(['inbox', 'sent', 'drafts', 'archive', 'spam', 'trash']);
+    expect(labels(tree[0]!.children)).toEqual([
+      'inbox',
+      'sent',
+      'drafts',
+      'archive',
+      'spam',
+      'trash',
+    ]);
     expect(tree[0]!.children.every((n) => n.scope === 'all' && n.kind === 'favorite')).toBe(true);
 
     const work = tree[1]!;
-    expect(labels(work.children)).toEqual(['inbox', 'sent', 'drafts', 'archive', 'spam', 'trash', 'Clients', 'Projects']);
+    expect(labels(work.children)).toEqual([
+      'inbox',
+      'sent',
+      'drafts',
+      'archive',
+      'spam',
+      'trash',
+      'Clients',
+      'Projects',
+    ]);
     const projects = work.children.find((n) => n.label === 'Projects')!;
-    expect(projects.children.map((n) => [n.label, n.folder, n.scope, n.unread])).toEqual([['Alpha', 'f2', 'work', 2]]);
+    expect(projects.children.map((n) => [n.label, n.folder, n.scope, n.unread])).toEqual([
+      ['Alpha', 'f2', 'work', 2],
+    ]);
     const clients = work.children.find((n) => n.label === 'Clients')!;
     expect(clients.selectable).toBe(false);
     expect(clients.children[0]!.label).toBe('Acme');
@@ -66,7 +86,8 @@ describe('FolderTree', () => {
     const item = (id: string) => el.querySelector<HTMLElement>(`[data-node="${id}"]`);
     const focused = () => (document.activeElement as HTMLElement | null)?.getAttribute('data-node');
     const key = async (k: string) => {
-      const target = (document.activeElement as HTMLElement | null) ?? el.querySelector('[role="tree"]')!;
+      const target =
+        (document.activeElement as HTMLElement | null) ?? el.querySelector('[role="tree"]')!;
       target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
       fixture.detectChanges();
       await fixture.whenStable();
@@ -77,7 +98,9 @@ describe('FolderTree', () => {
   it('is a tree with one tab stop on the current folder', async () => {
     const { el, item } = await render();
     expect(el.querySelector('[role="tree"]')).not.toBeNull();
-    const stops = [...el.querySelectorAll('[role="treeitem"]')].filter((e) => e.getAttribute('tabindex') === '0');
+    const stops = [...el.querySelectorAll('[role="treeitem"]')].filter(
+      (e) => e.getAttribute('tabindex') === '0',
+    );
     expect(stops.map((e) => e.getAttribute('data-node'))).toEqual(['fav:inbox']);
     expect(item('fav:inbox')!.getAttribute('aria-current')).toBe('page');
     expect(item('favorites')!.getAttribute('aria-expanded')).toBe('true');
@@ -149,5 +172,23 @@ describe('FolderTree', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({ providers: testProviders() });
     expect(TestBed.inject(ShellState).folderPaneOpen()).toBe(false);
+  });
+});
+
+describe('Dock with a custom folder open', () => {
+  it('opens another account on its inbox, not on the folder of the first one', async () => {
+    TestBed.configureTestingModule({ imports: [Dock], providers: testProviders() });
+    const fixture = TestBed.createComponent(Dock);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const view = TestBed.inject(MailboxView);
+    view.navigate('all', 'f2');
+    const orbs = [
+      ...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>(
+        'tab-orb button',
+      ),
+    ];
+    orbs.find((b) => b.getAttribute('aria-label')?.startsWith('Personal'))!.click();
+    expect([view.scope(), view.folder()]).toEqual(['personal', 'inbox']);
   });
 });
