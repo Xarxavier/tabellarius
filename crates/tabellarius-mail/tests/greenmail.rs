@@ -123,9 +123,12 @@ async fn greenmail_end_to_end() {
     you.mark_read(std::slice::from_ref(&m.id), true)
         .await
         .unwrap();
-    you.move_messages(std::slice::from_ref(&m.id), FolderRole::Archive)
-        .await
-        .unwrap();
+    you.move_messages(
+        std::slice::from_ref(&m.id),
+        FolderKey::Role(FolderRole::Archive),
+    )
+    .await
+    .unwrap();
     you.sync_all().await.unwrap();
     let archived = you
         .messages()
@@ -139,9 +142,12 @@ async fn greenmail_end_to_end() {
     );
     println!("marked read and archived");
 
-    you.move_messages(std::slice::from_ref(&m.id), FolderRole::Trash)
-        .await
-        .unwrap();
+    you.move_messages(
+        std::slice::from_ref(&m.id),
+        FolderKey::Role(FolderRole::Trash),
+    )
+    .await
+    .unwrap();
     you.sync_all().await.unwrap();
     let trashed = you
         .messages()

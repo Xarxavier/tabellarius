@@ -39,6 +39,11 @@ pub const POLL_EVERY: Duration = Duration::from_secs(3 * 60);
 pub const FOLDER_REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
 /// Delta pages per role folder and sync (100 messages each); bigger first syncs resume later.
 const ROLE_DELTA_PAGES: usize = 50;
+/// First sync of a custom folder: the newest IMAP headers kept, the Graph window in days and
+/// the Graph pages per sync (the rest resumes on the next open).
+pub const CUSTOM_FIRST_HEADERS: usize = 500;
+pub const CUSTOM_FIRST_DAYS: i64 = 90;
+const CUSTOM_DELTA_PAGES: usize = 10;
 
 /// What one Graph delta round did.
 #[derive(Debug, Default)]
@@ -115,6 +120,8 @@ pub struct Engine {
     folders_listed: StdMutex<HashMap<String, Instant>>,
     /// When each account's custom folder counts were last asked for.
     counts_fetched: StdMutex<HashMap<String, Instant>>,
+    /// Custom folders being synced now.
+    syncing: StdMutex<HashSet<FolderId>>,
 }
 
 /// True when `account` has no entry younger than `FOLDER_REFRESH_EVERY`.
@@ -208,6 +215,7 @@ impl Engine {
             watchers: StdMutex::new(HashMap::new()),
             folders_listed: StdMutex::new(HashMap::new()),
             counts_fetched: StdMutex::new(HashMap::new()),
+            syncing: StdMutex::new(HashSet::new()),
         }))
     }
 
@@ -1187,6 +1195,92 @@ impl Engine {
         Ok(round)
     }
 
+    /// Syncs one custom folder (when the user opens it, or syncs while it is open) and scans
+    /// its newest unscanned messages so their verdicts show. Role folders sync with every account
+    /// sync, so their keys are a no-op here; a folder already syncing is not synced twice.
+    pub async fn sync_folder(&self, key: FolderKey) -> MailResult<SyncOutcome> {
+        let FolderKey::Custom(id) = key else {
+            return Ok(SyncOutcome { added: 0 });
+        };
+        let folder = self
+            .cache
+            .folder(id)?
+            .ok_or_else(|| MailError::not_found("The folder"))?;
+        let Some(remote) = folder.remote_id.clone().filter(|_| folder.selectable) else {
+            return Ok(SyncOutcome { added: 0 });
+        };
+        let account = self.account(&folder.account_id)?;
+        if !self.syncing.lock().expect("syncing lock").insert(id) {
+            return Ok(SyncOutcome { added: 0 });
+        }
+        let result = self.sync_custom_folder(&account, id, &remote).await;
+        self.syncing.lock().expect("syncing lock").remove(&id);
+        self.events.mail_changed();
+        result
+    }
+
+    async fn sync_custom_folder(
+        &self,
+        account: &AccountConfig,
+        id: FolderId,
+        remote: &str,
+    ) -> MailResult<SyncOutcome> {
+        let first_sync = self.cache.folder_state(id)?.is_none();
+        let added = match &account.kind {
+            AccountKind::Imap(_) => {
+                let client = self.imap_client(account).await?;
+                let outcome = client
+                    .sync_folder(
+                        &self.cache,
+                        &account.id,
+                        id,
+                        remote,
+                        CUSTOM_FIRST_HEADERS,
+                        |_, _| {},
+                    )
+                    .await?;
+                if let Ok(counts) = client.folder_counts(&[remote.to_string()]).await
+                    && let Some((_, unread, total)) = counts.first()
+                {
+                    self.cache.set_folder_counts(id, *unread, *total)?;
+                }
+                for message in self.cache.unscanned(id, SCAN_PER_SYNC)? {
+                    if let Some(uid) = message.uid
+                        && let Ok(raw) = client.fetch_raw(remote, uid).await
+                    {
+                        self.store_inspection(message.id, &raw)?;
+                    }
+                }
+                outcome.added
+            }
+            AccountKind::Microsoft { .. } => {
+                let token = self.access_token(account).await?;
+                let round = self
+                    .graph_delta_round(
+                        &account.id,
+                        &token,
+                        id,
+                        remote,
+                        CUSTOM_FIRST_DAYS,
+                        CUSTOM_DELTA_PAGES,
+                        &|_, _| {},
+                    )
+                    .await?;
+                for message in self.cache.unscanned(id, SCAN_PER_SYNC)? {
+                    if let Some(remote_id) = &message.remote_id
+                        && let Ok(raw) = self.graph.mime(&token, remote_id).await
+                    {
+                        self.store_inspection(message.id, &raw)?;
+                    }
+                }
+                round.added
+            }
+        };
+        Ok(SyncOutcome {
+            added: if first_sync { 0 } else { added },
+        })
+    }
+
     /// Detector limits for one account, including whose `Authentication-Results` are trusted:
     /// a sender is "verified" only when the account's own provider stamped dmarc=pass.
     fn limits_for(&self, account_id: &str) -> InspectLimits {
@@ -1661,21 +1755,62 @@ impl Engine {
         Ok(())
     }
 
-    pub async fn move_messages(&self, ids: &[String], target: FolderRole) -> MailResult<()> {
-        for (account, list) in self.by_account(ids).await? {
+    /// Moves messages to a role folder (each account's own) or to one account's custom folder
+    /// (only that account's messages).
+    pub async fn move_messages(&self, ids: &[String], target: FolderKey) -> MailResult<()> {
+        let custom = match target {
+            FolderKey::Custom(id) => Some(
+                self.cache
+                    .folder(id)?
+                    .filter(|f| f.selectable)
+                    .ok_or_else(|| MailError::not_found("The folder"))?,
+            ),
+            FolderKey::Role(_) => None,
+        };
+        let groups = self.by_account(ids).await?;
+        if let Some(folder) = &custom
+            && groups.iter().any(|(a, _)| a.id != folder.account_id)
+        {
+            return Err(MailError::invalid(
+                "Messages can only be moved to a folder of their own account.",
+            ));
+        }
+        for (account, list) in groups {
             let remote: Vec<&CachedMessage> = list.iter().filter(|m| !m.local_only).collect();
             if remote.is_empty() {
-                let local = self.cache.ensure_role_folder(&account.id, target)?;
+                let local = match (&custom, target) {
+                    (Some(folder), _) => folder.id,
+                    (None, FolderKey::Role(role)) => {
+                        self.cache.ensure_role_folder(&account.id, role)?
+                    }
+                    (None, FolderKey::Custom(_)) => unreachable!("custom targets are resolved"),
+                };
                 for m in &list {
                     self.cache.move_local(m.id, local)?;
                 }
                 continue;
             }
+            let custom_remote = || -> MailResult<Option<(FolderId, String)>> {
+                custom
+                    .as_ref()
+                    .map(|f| {
+                        f.remote_id
+                            .clone()
+                            .map(|remote| (f.id, remote))
+                            .ok_or_else(|| MailError::invalid("This folder is not on the server."))
+                    })
+                    .transpose()
+            };
             match &account.kind {
                 AccountKind::Imap(_) => {
                     let client = self.imap_client(&account).await?;
-                    let (target_id, target_path) =
-                        self.imap_role_folder(&account, &client, target).await?;
+                    let (target_id, target_path) = match (custom_remote()?, target) {
+                        (Some(resolved), _) => resolved,
+                        (None, FolderKey::Role(role)) => {
+                            self.imap_role_folder(&account, &client, role).await?
+                        }
+                        (None, FolderKey::Custom(_)) => unreachable!("custom targets are resolved"),
+                    };
                     for m in list.iter().filter(|m| m.local_only) {
                         self.cache.move_local(m.id, target_id)?;
                     }
@@ -1695,8 +1830,13 @@ impl Engine {
                 }
                 AccountKind::Microsoft { .. } => {
                     let token = self.access_token(&account).await?;
-                    let (target_id, destination) =
-                        self.graph_folder(&account, &token, target).await?;
+                    let (target_id, destination) = match (custom_remote()?, target) {
+                        (Some(resolved), _) => resolved,
+                        (None, FolderKey::Role(role)) => {
+                            self.graph_folder(&account, &token, role).await?
+                        }
+                        (None, FolderKey::Custom(_)) => unreachable!("custom targets are resolved"),
+                    };
                     for m in list.iter().filter(|m| m.local_only) {
                         self.cache.move_local(m.id, target_id)?;
                     }

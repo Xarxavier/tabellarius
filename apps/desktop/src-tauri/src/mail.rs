@@ -6,8 +6,8 @@ use std::sync::Arc;
 use serde_json::Value;
 use tabellarius_mail::calendar::EventDraftInput;
 use tabellarius_mail::model::{
-    AccountDto, AccountSyncProgress, DraftInput, FolderRole, ImapAccountInput, MessageBodyDto,
-    MessageDto, TrustedSenderDto,
+    AccountDto, AccountSyncProgress, DraftInput, FolderDto, FolderKey, ImapAccountInput,
+    MessageBodyDto, MessageDto, TrustedSenderDto,
 };
 use tabellarius_mail::{
     BrokerAccount, CalendarData, CapabilitiesDto, Engine, EngineEvents, MailError, MailResult,
@@ -49,8 +49,8 @@ impl EngineEvents for TauriEvents {
     }
 }
 
-fn folder(target: &str) -> MailResult<FolderRole> {
-    FolderRole::parse(target).ok_or_else(|| MailError::invalid("Unknown folder."))
+fn folder(key: &str) -> MailResult<FolderKey> {
+    FolderKey::parse(key).ok_or_else(|| MailError::invalid("Unknown folder."))
 }
 
 #[tauri::command]
@@ -111,6 +111,18 @@ pub async fn mail_remove_account(
 #[tauri::command]
 pub async fn mail_sync(state: State<'_, MailState>) -> MailResult<SyncOutcome> {
     state.engine()?.sync_all().await
+}
+
+/// Every folder of every account (custom folders included; see `FolderDto`).
+#[tauri::command]
+pub fn mail_folders(state: State<'_, MailState>) -> MailResult<Vec<FolderDto>> {
+    state.engine()?.folders()
+}
+
+/// Syncs one custom folder now (opening it, or a manual sync while it is open).
+#[tauri::command]
+pub async fn mail_sync_folder(key: String, state: State<'_, MailState>) -> MailResult<SyncOutcome> {
+    state.engine()?.sync_folder(folder(&key)?).await
 }
 
 #[tauri::command]

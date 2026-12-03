@@ -228,3 +228,56 @@ async fn graph_folders_are_listed_with_counts_but_only_role_folders_sync() {
         "custom folders sync when opened: {requests:?}"
     );
 }
+
+#[tokio::test]
+async fn a_graph_custom_folder_syncs_the_last_90_days_when_opened() {
+    let graph = FakeGraph::start("User.Read Mail.ReadWrite offline_access").await;
+    graph.state.lock().unwrap().folder_messages.insert(
+        "c-alpha".into(),
+        vec![support::fake_graph::message("a1", "Alpha news", false)],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(&graph, dir.path(), Arc::new(MemorySecretStore::default())).await;
+    engine.add_microsoft_account(None).await.unwrap();
+    engine.sync_all().await.unwrap();
+    let alpha = engine
+        .folders()
+        .unwrap()
+        .into_iter()
+        .find(|f| f.name == "Alpha")
+        .unwrap()
+        .key;
+    assert!(engine.messages().unwrap().iter().all(|m| m.folder != alpha));
+
+    assert_eq!(engine.sync_folder(alpha).await.unwrap().added, 0);
+    let listed: Vec<_> = engine
+        .messages()
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.folder == alpha)
+        .collect();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].body_loaded, "scanned like the inbox");
+
+    let requests = graph.state.lock().unwrap().requests.clone();
+    let first = requests
+        .iter()
+        .find(|r| r.starts_with("delta c-alpha"))
+        .unwrap();
+    let since = chrono::Utc::now() - chrono::Duration::days(90);
+    assert!(
+        first.contains(&since.format("%Y-%m-%d").to_string()),
+        "{first}"
+    );
+
+    // Next open: from the delta link.
+    engine.sync_folder(alpha).await.unwrap();
+    let requests = graph.state.lock().unwrap().requests.clone();
+    assert!(
+        requests
+            .iter()
+            .filter(|r| r.starts_with("delta c-alpha"))
+            .nth(1)
+            .is_some_and(|r| r.contains("deltatoken"))
+    );
+}

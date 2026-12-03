@@ -271,15 +271,18 @@ impl ImapClient {
             let gone: Vec<u32> = local.difference(&server).copied().collect();
             cache.remove_uids(folder, &gone)?;
 
-            // New messages, newest first, bounded on the first sync.
-            let mut new: Vec<u32> = server.difference(&local).copied().collect();
+            // New messages, newest first: the newest `limit` on the first sync, then everything
+            // that arrived since (UIDs only grow), never the older ones the first sync left out.
+            let newest_known = local.iter().copied().max();
+            let mut new: Vec<u32> = server
+                .difference(&local)
+                .copied()
+                .filter(|uid| newest_known.is_none_or(|known| *uid > known))
+                .collect();
             new.sort_unstable_by(|a, b| b.cmp(a));
-            let budget = if local.is_empty() {
-                limit
-            } else {
-                limit.max(new.len())
-            };
-            new.truncate(budget);
+            if local.is_empty() {
+                new.truncate(limit);
+            }
             let total = new.len();
             let mut added = 0;
             progress(0, total);

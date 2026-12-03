@@ -8,8 +8,8 @@ use support::fake_imap::FakeImap;
 use support::fake_smtp::FakeSmtp;
 use tabellarius_mail::credentials::{MemorySecretStore, SecretStore, password_key};
 use tabellarius_mail::model::{
-    AccountSyncProgress, DraftInput, FolderRole, ImapAccountInput, Security, ServerSettings,
-    SyncStage,
+    AccountSyncProgress, DraftInput, FolderKey, FolderRole, ImapAccountInput, Security,
+    ServerSettings, SyncStage,
 };
 use tabellarius_mail::{Engine, EngineConfig, EngineEvents, codes};
 
@@ -204,7 +204,10 @@ async fn add_sync_read_act_send_and_remove() {
 
     // Move to Archive: the row keeps its id and gets the new UID on the next sync.
     s.engine
-        .move_messages(std::slice::from_ref(&hello.id), FolderRole::Archive)
+        .move_messages(
+            std::slice::from_ref(&hello.id),
+            FolderKey::Role(FolderRole::Archive),
+        )
         .await
         .unwrap();
     assert_eq!(s.imap.state.lock().unwrap().uids("INBOX"), vec![2]);
@@ -222,7 +225,10 @@ async fn add_sync_read_act_send_and_remove() {
     // Delete = move to Trash; deleting from Trash removes it for good, even before a sync gave
     // the row its new UID (it is found by Message-ID).
     s.engine
-        .move_messages(std::slice::from_ref(&phish.id), FolderRole::Trash)
+        .move_messages(
+            std::slice::from_ref(&phish.id),
+            FolderKey::Role(FolderRole::Trash),
+        )
         .await
         .unwrap();
     assert_eq!(s.imap.state.lock().unwrap().uids("Trash").len(), 1);
@@ -455,4 +461,162 @@ async fn every_folder_is_listed_but_custom_folders_are_not_synced_with_the_rest(
         statuses
     );
     assert_eq!(log.iter().filter(|c| c.starts_with("LIST")).count(), 2);
+}
+
+fn folder_key(s: &Setup, name: &str) -> FolderKey {
+    s.engine
+        .folders()
+        .unwrap()
+        .into_iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("no folder {name}"))
+        .key
+}
+
+fn in_folder(s: &Setup, key: FolderKey) -> Vec<tabellarius_mail::model::MessageDto> {
+    s.engine
+        .messages()
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.folder == key)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_custom_folder_syncs_when_opened_with_verdicts_and_takes_moved_mail() {
+    let s = setup().await;
+    {
+        let mut st = s.imap.state.lock().unwrap();
+        st.create("Projects");
+        st.add(
+            "Projects",
+            &PHISH.replace("<phish@example.net>", "<phish2@example.net>"),
+            false,
+        );
+    }
+    let account = s
+        .engine
+        .add_imap_account(input(&s, "app-password"))
+        .await
+        .unwrap();
+    s.engine.sync_all().await.unwrap();
+    let projects = folder_key(&s, "Projects");
+    assert!(in_folder(&s, projects).is_empty());
+
+    // Opening it: headers, then the scan, so the verdict shows like in the inbox.
+    let outcome = s.engine.sync_folder(projects).await.unwrap();
+    assert_eq!(outcome.added, 0, "a first sync is not new mail");
+    let listed = in_folder(&s, projects);
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].body_loaded);
+    assert!(listed[0].security.is_some(), "phishing is flagged here too");
+    assert!(
+        s.engine
+            .folders()
+            .unwrap()
+            .iter()
+            .any(|f| f.key == projects && f.synced && f.total == Some(1))
+    );
+
+    // Moving mail in keeps the row; the next open adopts the server copy.
+    let hello = s
+        .engine
+        .messages()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.subject == "Hello")
+        .unwrap();
+    s.engine
+        .move_messages(std::slice::from_ref(&hello.id), projects)
+        .await
+        .unwrap();
+    assert_eq!(s.imap.state.lock().unwrap().uids("Projects").len(), 2);
+    assert_eq!(s.engine.sync_folder(projects).await.unwrap().added, 0);
+    let listed = in_folder(&s, projects);
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().any(|m| m.id == hello.id));
+
+    // Trusted senders are per account, whatever the folder.
+    s.engine
+        .trust_sender(&account.id, "ana@example.org")
+        .unwrap();
+    assert!(
+        in_folder(&s, projects)
+            .iter()
+            .find(|m| m.id == hello.id)
+            .unwrap()
+            .trusted_sender
+    );
+
+    // A full sync leaves it alone; opening it again brings what arrived.
+    s.imap.state.lock().unwrap().add(
+        "Projects",
+        "From: B <b@example.org>\nSubject: Later\nMessage-ID: <later@example.org>\n\nlater\n",
+        false,
+    );
+    s.engine.sync_all().await.unwrap();
+    assert_eq!(in_folder(&s, projects).len(), 2);
+    assert_eq!(s.engine.sync_folder(projects).await.unwrap().added, 1);
+    assert_eq!(in_folder(&s, projects).len(), 3);
+
+    // Moving back to a role folder works the same way.
+    s.engine
+        .move_messages(
+            std::slice::from_ref(&hello.id),
+            FolderKey::Role(FolderRole::Inbox),
+        )
+        .await
+        .unwrap();
+    assert_eq!(in_folder(&s, projects).len(), 2);
+
+    // Unknown folders.
+    let unknown = FolderKey::Custom(tabellarius_mail::model::FolderId(9999));
+    assert_eq!(
+        s.engine.sync_folder(unknown).await.unwrap_err().code,
+        codes::NOT_FOUND
+    );
+    assert_eq!(
+        s.engine
+            .move_messages(std::slice::from_ref(&hello.id), unknown)
+            .await
+            .unwrap_err()
+            .code,
+        codes::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn the_first_sync_of_a_custom_folder_keeps_the_newest_500_then_only_new_mail() {
+    let s = setup().await;
+    {
+        let mut st = s.imap.state.lock().unwrap();
+        st.create("Big");
+        for n in 0..505 {
+            st.add(
+                "Big",
+                &format!("From: N <n@example.org>\nSubject: Bulk {n}\nMessage-ID: <bulk{n}@example.org>\n\nx\n"),
+                true,
+            );
+        }
+    }
+    s.engine
+        .add_imap_account(input(&s, "app-password"))
+        .await
+        .unwrap();
+    s.engine.sync_all().await.unwrap();
+    let big = folder_key(&s, "Big");
+    s.engine.sync_folder(big).await.unwrap();
+    let listed = in_folder(&s, big);
+    assert_eq!(listed.len(), 500);
+    assert!(
+        listed.iter().all(|m| m.subject != "Bulk 4"),
+        "the oldest stay on the server"
+    );
+    s.imap.state.lock().unwrap().add(
+        "Big",
+        "From: N <n@example.org>\nSubject: Fresh\nMessage-ID: <fresh@example.org>\n\nx\n",
+        false,
+    );
+    assert_eq!(s.engine.sync_folder(big).await.unwrap().added, 1);
+    assert_eq!(in_folder(&s, big).len(), 501);
 }

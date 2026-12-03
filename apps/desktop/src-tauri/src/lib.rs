@@ -125,6 +125,8 @@ pub fn run() {
             mail::mail_remove_account,
             mail::mail_sync,
             mail::mail_messages,
+            mail::mail_folders,
+            mail::mail_sync_folder,
             mail::mail_message_body,
             mail::mail_mark_read,
             mail::mail_set_flag,
