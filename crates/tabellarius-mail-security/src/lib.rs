@@ -30,6 +30,13 @@ pub use trust::apply_trusted_sender;
 use deception::{alternative_mismatch, attachment_risk, is_archive};
 use report::Report;
 
+/// True for characters a one-line label (a folder name, a header) must never show: every
+/// control (line breaks too), format characters (bidi overrides and isolates, zero-width), the
+/// tag block, private use, noncharacters and line/paragraph separators.
+pub fn is_hidden_in_a_label(c: char) -> bool {
+    c.is_control() || text::is_invisible(c)
+}
+
 /// More attachments than this is unusual enough to flag.
 const MANY_ATTACHMENTS: usize = 20;
 

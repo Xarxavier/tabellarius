@@ -26,6 +26,22 @@ pub fn clean(value: &str, max_chars: usize) -> String {
         .to_string()
 }
 
+/// A server-provided name shown on one line (folder names): every control, format (bidi,
+/// zero-width) and separator character is removed after decoding, then the length is capped.
+pub fn display_name(value: &str, max_chars: usize) -> String {
+    let visible: String = value
+        .chars()
+        .filter(|c| !tabellarius_mail_security::is_hidden_in_a_label(*c))
+        .collect();
+    visible
+        .trim()
+        .chars()
+        .take(max_chars)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 /// Parses a header block (or a whole message). `fallback_date` is used when Date is missing.
 pub fn parse_header_block(raw: &[u8], fallback_date: i64) -> HeaderRow {
     let parser = MessageParser::new();
@@ -66,6 +82,28 @@ mod tests {
         assert_eq!(h.subject, "Hola");
         assert_eq!(h.message_id.as_deref(), Some("x1@example.com"));
         assert_eq!(h.date, 1_796_119_200);
+    }
+
+    #[test]
+    fn display_names_lose_controls_bidi_zero_width_and_separators() {
+        assert_eq!(
+            display_name("Invoices\u{202E}fdp.exe", 200),
+            "Invoicesfdp.exe"
+        );
+        assert_eq!(display_name("a\u{2066}b\u{2069}c\u{202A}d", 200), "abcd");
+        assert_eq!(
+            display_name("Pay\u{200B}Pal\u{FEFF}\u{200D}", 200),
+            "PayPal"
+        );
+        assert_eq!(
+            display_name("one\ntwo\r\u{2028}three\u{2029}\t", 200),
+            "onetwothree"
+        );
+        assert_eq!(
+            display_name("Caf\u{e9} \u{65e5}\u{672c}", 200),
+            "Caf\u{e9} \u{65e5}\u{672c}"
+        );
+        assert_eq!(display_name("  long name  ", 4), "long");
     }
 
     #[test]

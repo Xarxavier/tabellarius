@@ -112,6 +112,12 @@ pub fn decode_mailbox_name(name: &str) -> String {
     out
 }
 
+/// Display name of an encoded mailbox name: decoded first, so a control or bidi character
+/// hidden in modified UTF-7 is removed too.
+fn folder_label(encoded: &str) -> String {
+    crate::headers::display_name(&decode_mailbox_name(encoded), 200)
+}
+
 /// The folders of a LIST answer. `subscribed`: the LSUB names, `None` when the server did not
 /// answer them (then every folder counts as subscribed). `\NonExistent` entries are skipped;
 /// `\Noselect` ones are tree nodes without messages; a parent the server did not list is added
@@ -133,7 +139,7 @@ pub fn discover(entries: &[ListEntry], subscribed: Option<&HashSet<String>>) -> 
         let name = if inbox {
             "Inbox".to_string()
         } else {
-            decode_mailbox_name(leaf(&entry.name, entry.delimiter.as_deref()))
+            folder_label(leaf(&entry.name, entry.delimiter.as_deref()))
         };
         folders.insert(
             entry.name.clone(),
@@ -182,7 +188,7 @@ pub fn discover(entries: &[ListEntry], subscribed: Option<&HashSet<String>>) -> 
             DiscoveredFolder {
                 remote_id: parent.clone(),
                 parent_remote_id: grandparent,
-                name: decode_mailbox_name(leaf(&parent, delimiter.as_deref())),
+                name: folder_label(leaf(&parent, delimiter.as_deref())),
                 delimiter,
                 role: None,
                 selectable: false,
@@ -386,6 +392,28 @@ mod tests {
                 .folders
                 .iter()
                 .all(|f| f.subscribed)
+        );
+    }
+
+    #[test]
+    fn decoded_names_cannot_smuggle_line_breaks_or_bidi_controls() {
+        // `&AAo-` is a line feed and `&IC4-` a right-to-left override once decoded.
+        let folders = discover(
+            &[
+                entry("INBOX", &[]),
+                entry("Evil&AAo-Line", &[]),
+                entry("Invoice&IC4-fdp.exe", &[]),
+                entry("Zero&IAs-Width/Child", &[]),
+            ],
+            None,
+        )
+        .folders;
+        assert_eq!(find(&folders, "Evil&AAo-Line").name, "EvilLine");
+        assert_eq!(find(&folders, "Invoice&IC4-fdp.exe").name, "Invoicefdp.exe");
+        assert_eq!(
+            find(&folders, "Zero&IAs-Width").name,
+            "ZeroWidth",
+            "an unlisted parent too"
         );
     }
 

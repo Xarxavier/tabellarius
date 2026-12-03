@@ -144,7 +144,7 @@ pub fn discover(tree: &GraphFolderTree, roles: &HashMap<FolderRole, String>) -> 
                 .parent_folder_id
                 .clone()
                 .filter(|p| ids.contains(p.as_str()) && *p != f.id),
-            name: crate::headers::clean(f.display_name.as_deref().unwrap_or(""), 200),
+            name: crate::headers::display_name(f.display_name.as_deref().unwrap_or(""), 200),
             delimiter: None,
             role: role_of(&f.id),
             selectable: true,
@@ -736,6 +736,30 @@ mod tests {
         assert_eq!(by("p").role, None);
         // A well-known folder missing from the listing is still known.
         assert_eq!(by("arch").role, Some(FolderRole::Archive));
+    }
+
+    #[test]
+    fn graph_folder_names_lose_bidi_zero_width_and_line_breaks() {
+        let roles: HashMap<FolderRole, String> = [(FolderRole::Inbox, "in".to_string())].into();
+        let tree = GraphFolderTree {
+            folders: vec![
+                folder("in", "Inbox", "root"),
+                folder("x", "Invoice\u{202E}fdp.exe\u{2066}", "root"),
+                folder("y", "Pay\u{200B}Pal\u{2028}\nTeam", "root"),
+            ],
+            truncated: false,
+        };
+        let found = discover(&tree, &roles).folders;
+        let name = |id: &str| {
+            found
+                .iter()
+                .find(|f| f.remote_id == id)
+                .unwrap()
+                .name
+                .clone()
+        };
+        assert_eq!(name("x"), "Invoicefdp.exe");
+        assert_eq!(name("y"), "PayPalTeam");
     }
 
     #[test]
