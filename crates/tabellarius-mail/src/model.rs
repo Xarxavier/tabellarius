@@ -392,6 +392,36 @@ pub struct MessageDto {
     pub draft_text: Option<String>,
 }
 
+/// What the detector says about a newly arrived message, for its notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Screening {
+    /// Checked: nothing found, or only informational findings (a trusted sender).
+    Clean,
+    /// Checked: findings that call for caution.
+    Caution,
+    /// Checked: flagged as suspicious.
+    Suspicious,
+    /// Not checked (yet): too large, or its body could not be fetched in that sync.
+    Unchecked,
+}
+
+/// A message that just arrived in an account's inbox during a background sync (see
+/// `EngineEvents::new_mail`). Never a first sync, a backfill or mail already read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewMessage {
+    pub id: String,
+    pub account_id: String,
+    pub account_label: String,
+    /// As received (untrusted); empty when the message has none.
+    pub from_name: String,
+    pub from_email: String,
+    /// As received (untrusted); empty when the message has none.
+    pub subject: String,
+    pub screening: Screening,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageBodyDto {

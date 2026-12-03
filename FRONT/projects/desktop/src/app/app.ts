@@ -32,6 +32,7 @@ import { Dock } from './shell/dock';
 import { KeyboardService } from './shell/keyboard.service';
 import { buildPaletteEntries, PaletteCommand } from './shell/palette-items';
 import { Settings } from './shell/settings';
+import { MailNotifications } from './shell/mail-notifications.service';
 import { ShellState } from './shell/shell-state';
 import { SnapMaximize } from './shell/snap-maximize';
 import { SyncOverlay } from './shell/sync-overlay';
@@ -141,6 +142,8 @@ export class App {
   });
 
   constructor() {
+    // New-mail notifications: reports the inbox on screen, opens what a notification points to.
+    inject(MailNotifications);
     const keyboard = inject(KeyboardService);
     const unregister = keyboard.register(
       { key: 'k', ctrl: true },

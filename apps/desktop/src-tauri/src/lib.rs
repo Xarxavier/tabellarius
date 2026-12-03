@@ -8,9 +8,11 @@ pub mod diagnostics;
 pub mod dpapi;
 pub mod locale;
 pub mod mail;
+pub mod notify;
 pub mod privacy;
 pub mod stats;
 pub mod store_lock;
+pub mod toast;
 pub mod update;
 pub mod wam;
 pub mod window_snap;
@@ -146,16 +148,32 @@ pub fn run() {
             // Before the mail engine: finishes or undoes an interrupted update (never waits).
             let after_update = updated_tag.is_some();
             app.manage(update::init(app.handle(), dir.clone(), updated_tag.clone()));
+            let spanish = sys_locale::get_locale()
+                .is_some_and(|tag| tag.to_ascii_lowercase().starts_with("es"));
+            app.manage(notify::NotifyCenter::new(
+                dir.clone(),
+                Arc::new(notify::WindowsToaster {
+                    app: app.handle().clone(),
+                    app_id: app.config().identifier.clone(),
+                }),
+                spanish,
+            ));
             app.manage(mail::MailState::starting());
             open_mail_when_free(app.handle(), dir, after_update);
             Ok(())
         })
         // The window coming back to the front syncs accounts not synced in the last minute.
+        // New-mail notifications stay quiet for the inbox on screen only while focused.
         .on_window_event(|window, event| {
-            if let WindowEvent::Focused(true) = event
-                && let Some(state) = window.try_state::<mail::MailState>()
-            {
-                state.window_focused();
+            if let WindowEvent::Focused(focused) = event {
+                if window.label() == "main"
+                    && let Some(center) = window.try_state::<notify::NotifyCenter>()
+                {
+                    center.set_focused(*focused);
+                }
+                if *focused && let Some(state) = window.try_state::<mail::MailState>() {
+                    state.window_focused();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -168,6 +186,10 @@ pub fn run() {
             update::update_status,
             update::update_dismiss,
             update::update_install,
+            notify::notifications_settings,
+            notify::notifications_set_do_not_disturb,
+            notify::notifications_set_account,
+            notify::notifications_view,
             mail::mail_capabilities,
             mail::mail_accounts,
             mail::mail_add_imap_account,

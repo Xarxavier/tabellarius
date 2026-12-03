@@ -23,5 +23,8 @@ pub mod watch;
 
 pub use at_rest::{KeyProtector, UnprotectedDevKeyProtector};
 pub use broker::{AccountBroker, BrokerAccount, BrokerAccountKind, BrokerToken};
-pub use engine::{CalendarData, CapabilitiesDto, Engine, EngineConfig, EngineEvents, SyncOutcome};
+pub use engine::{
+    ARRIVAL_SLACK_SECS, ArrivalMark, CalendarData, CapabilitiesDto, Engine, EngineConfig,
+    EngineEvents, SyncOutcome, is_arrival,
+};
 pub use error::{MailError, MailResult, codes};

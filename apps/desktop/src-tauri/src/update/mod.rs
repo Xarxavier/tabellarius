@@ -33,6 +33,8 @@ pub use error::{UpdateError, codes};
 pub use manifest::{
     Manifest, SignaturePolicy, compiled_manifest_url, compiled_signature_policy, manifest_url,
 };
+#[cfg(windows)]
+pub(crate) use platform::reg_set;
 pub use platform::{
     EVENT_FOCUS, PortableInstaller, ToastNotifier, UPDATED_ARG, focus_main_window, is_packaged,
     updated_tag,

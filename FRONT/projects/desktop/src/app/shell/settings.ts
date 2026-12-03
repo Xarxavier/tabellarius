@@ -1,10 +1,27 @@
-import { ChangeDetectionStrategy, Component, computed, inject, OnInit, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  OnInit,
+  output,
+  signal,
+} from '@angular/core';
 import { Badge, Icon, ToastService } from '@tab/ui';
 
 import { CalendarView } from '../calendar/calendar-view';
 import { isValidTimeZone, systemTimeZone } from '../calendar/tz';
 import { DesktopBridge, StatsInfo } from '../desktop-bridge';
-import { I18n, Language, LANGUAGE_NAMES, LanguagePreference, LANGUAGES, LOCALES, MessageKey, TPipe } from '../i18n';
+import {
+  I18n,
+  Language,
+  LANGUAGE_NAMES,
+  LanguagePreference,
+  LANGUAGES,
+  LOCALES,
+  MessageKey,
+  TPipe,
+} from '../i18n';
 import { accountBadge } from '../mail/account-status';
 import { MailAccounts } from '../mail/mail-accounts';
 import { MailActions } from '../mail/mail-actions';
@@ -12,6 +29,7 @@ import { MailStore } from '../mail/mail-store';
 import { Account, isFlaggedBySecurity, TrustedSender } from '../mail/models';
 import { Vault } from '../vault/vault';
 import { Accent, ACCENTS, Appearance, Density } from './appearance';
+import { MailNotifications } from './mail-notifications.service';
 import { SecurityLevel, ShellState } from './shell-state';
 
 interface TrustedRow {
@@ -35,6 +53,7 @@ export class Settings implements OnInit {
   protected readonly privacyUrl = signal<string | null>(null);
 
   protected readonly store = inject(MailStore);
+  protected readonly notifications = inject(MailNotifications);
   private readonly mailAccounts = inject(MailAccounts);
   protected readonly badge = accountBadge;
   /** Account whose remove button was clicked once ("Remove?"). */
@@ -50,7 +69,11 @@ export class Settings implements OnInit {
         sender,
         account: accounts.find((a) => a.id === sender.accountId),
       }))
-      .sort((a, b) => (a.account?.label ?? '').localeCompare(b.account?.label ?? '') || a.sender.address.localeCompare(b.sender.address));
+      .sort(
+        (a, b) =>
+          (a.account?.label ?? '').localeCompare(b.account?.label ?? '') ||
+          a.sender.address.localeCompare(b.sender.address),
+      );
   });
   /** Trusted sender whose remove button was clicked once ("Stop trusting?"). */
   protected readonly confirmUntrust = signal<string | null>(null);
@@ -59,9 +82,20 @@ export class Settings implements OnInit {
   protected readonly shell = inject(ShellState);
   private readonly toasts = inject(ToastService);
   protected readonly calendar = inject(CalendarView);
-  protected readonly zones = computed(() =>
-    [...new Set([this.calendar.displayTz(), systemTimeZone(), 'UTC', 'Europe/London', 'Europe/Madrid', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Asia/Tokyo', 'Australia/Sydney'])],
-  );
+  protected readonly zones = computed(() => [
+    ...new Set([
+      this.calendar.displayTz(),
+      systemTimeZone(),
+      'UTC',
+      'Europe/London',
+      'Europe/Madrid',
+      'Europe/Berlin',
+      'America/New_York',
+      'America/Los_Angeles',
+      'Asia/Tokyo',
+      'Australia/Sydney',
+    ]),
+  ]);
   readonly back = output<void>();
   readonly lock = output<void>();
 
@@ -72,7 +106,11 @@ export class Settings implements OnInit {
     { id: 'strict', title: 'settings.level.strict', text: 'settings.level.strictText' },
   ];
   protected readonly densities: { id: Density; title: MessageKey; text: MessageKey }[] = [
-    { id: 'comfortable', title: 'settings.density.comfortable', text: 'settings.density.comfortableText' },
+    {
+      id: 'comfortable',
+      title: 'settings.density.comfortable',
+      text: 'settings.density.comfortableText',
+    },
     { id: 'compact', title: 'settings.density.compact', text: 'settings.density.compactText' },
   ];
   protected readonly i18n = inject(I18n);
@@ -85,11 +123,24 @@ export class Settings implements OnInit {
     if (level === 'strict') {
       const suspicious = this.store
         .messages()
-        .filter((m) => m.folder === 'inbox' && isFlaggedBySecurity(m) && m.security?.verdict === 'suspicious')
+        .filter(
+          (m) =>
+            m.folder === 'inbox' && isFlaggedBySecurity(m) && m.security?.verdict === 'suspicious',
+        )
         .map((m) => m.id);
       if (suspicious.length) this.store.move(suspicious, 'spam');
     }
-    this.toasts.show(this.i18n.t('toast.securityLevel', { l: this.i18n.t(`settings.level.${level}`) }));
+    this.toasts.show(
+      this.i18n.t('toast.securityLevel', { l: this.i18n.t(`settings.level.${level}`) }),
+    );
+  }
+
+  protected setDoNotDisturb(event: Event): void {
+    void this.notifications.setDoNotDisturb((event.target as HTMLInputElement).checked);
+  }
+
+  protected setAccountNotifications(accountId: string, event: Event): void {
+    void this.notifications.setAccount(accountId, (event.target as HTMLInputElement).checked);
   }
 
   protected setAccent(accent: Accent): void {
@@ -98,7 +149,9 @@ export class Settings implements OnInit {
 
   protected setDensity(density: Density): void {
     this.appearance.density.set(density);
-    this.toasts.show(this.i18n.t('toast.density', { d: this.i18n.t(`settings.density.${density}`) }));
+    this.toasts.show(
+      this.i18n.t('toast.density', { d: this.i18n.t(`settings.density.${density}`) }),
+    );
   }
 
   protected setGlow(event: Event): void {
@@ -161,7 +214,9 @@ export class Settings implements OnInit {
       await this.mailAccounts.remove(account.id);
       this.toasts.show(this.i18n.t('toast.accountRemoved', { a: account.email }));
     } catch (error) {
-      this.toasts.show(this.i18n.t('toast.accountRemoveFailed', { a: account.email, e: this.i18n.error(error) }));
+      this.toasts.show(
+        this.i18n.t('toast.accountRemoveFailed', { a: account.email, e: this.i18n.error(error) }),
+      );
     }
   }
 
@@ -206,5 +261,4 @@ export class Settings implements OnInit {
   protected swatch(colors: readonly [string, string]): string {
     return `linear-gradient(135deg, ${colors[0]} 50%, ${colors[1]} 50%)`;
   }
-
 }

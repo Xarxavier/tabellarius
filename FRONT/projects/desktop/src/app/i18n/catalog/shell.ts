@@ -117,6 +117,13 @@ export const shellEn = {
   'settings.languageSystem': 'Match system',
   'settings.languageSystemText': 'Currently {l}, from your system language.',
   'settings.languageNote': 'Messages are never translated; this only changes the app.',
+  'settings.notifications': 'Notifications',
+  'settings.doNotDisturb': 'Do not disturb',
+  'settings.doNotDisturbText': 'No notifications for new mail until you turn this off.',
+  'settings.notifyAccount': 'New mail in {a}',
+  'settings.notificationsNote':
+    'Notifications show the sender and subject, never the message text. Mail flagged by security is announced without its sender or subject.',
+  'settings.notificationsDesktopOnly': 'Notifications are available in the desktop app.',
   'settings.privacy': 'Privacy & statistics',
   'settings.statsSwitch': 'Send anonymous usage statistics',
   'settings.statsWhy':
@@ -360,6 +367,14 @@ export const shellEs: Translation<typeof shellEn> = {
   'settings.languageSystem': 'Usar el idioma del sistema',
   'settings.languageSystemText': 'Ahora: {l}, según el idioma del sistema.',
   'settings.languageNote': 'Los mensajes nunca se traducen; esto solo cambia la aplicación.',
+  'settings.notifications': 'Notificaciones',
+  'settings.doNotDisturb': 'No molestar',
+  'settings.doNotDisturbText': 'Sin notificaciones de correo nuevo hasta que lo desactive.',
+  'settings.notifyAccount': 'Correo nuevo en {a}',
+  'settings.notificationsNote':
+    'Las notificaciones muestran el remitente y el asunto, nunca el texto del mensaje. El correo marcado por seguridad se anuncia sin remitente ni asunto.',
+  'settings.notificationsDesktopOnly':
+    'Las notificaciones están disponibles en la aplicación de escritorio.',
   'settings.privacy': 'Privacidad y estadísticas',
   'settings.statsSwitch': 'Enviar estadísticas de uso anónimas',
   'settings.statsWhy':

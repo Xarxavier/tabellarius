@@ -1089,6 +1089,37 @@ impl Cache {
         Ok(out)
     }
 
+    /// The highest message row id so far (0 when empty): rows inserted later have larger ids.
+    pub fn max_message_id(&self) -> MailResult<i64> {
+        self.with(|c| {
+            c.query_row("select coalesce(max(id), 0) from messages", [], |r| {
+                r.get(0)
+            })
+        })
+    }
+
+    /// The newest message date (Unix seconds) in a folder, if it has messages.
+    pub fn newest_date(&self, folder: FolderId) -> MailResult<Option<i64>> {
+        self.with(|c| {
+            c.query_row(
+                "select max(date) from messages where folder_id = ?1",
+                params![folder.0],
+                |r| r.get(0),
+            )
+        })
+    }
+
+    /// A folder's messages whose row id is above `after` (inserted since), oldest row first.
+    pub fn inserted_since(&self, folder: FolderId, after: i64) -> MailResult<Vec<CachedMessage>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "{MESSAGE_SELECT} where m.folder_id = ?1 and m.id > ?2 order by m.id"
+            ))?;
+            stmt.query_map(params![folder.0, after], read_message)?
+                .collect()
+        })
+    }
+
     /// A folder's messages not scanned yet, newest first (the "scanning" stage).
     pub fn unscanned(&self, folder: FolderId, limit: usize) -> MailResult<Vec<CachedMessage>> {
         self.with(|c| {

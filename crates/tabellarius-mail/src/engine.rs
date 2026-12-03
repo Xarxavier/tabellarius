@@ -63,6 +63,57 @@ pub trait EngineEvents: Send + Sync {
     fn calendar_changed(&self) {}
     /// Windows could not sign in the account; the sign-in continues in the browser.
     fn sign_in_fallback(&self) {}
+    /// New mail arrived in an account's inbox during a background sync (see
+    /// [`ArrivalMark`]): never a first sync, a backfill or mail already read.
+    fn new_mail(&self, _arrivals: &[NewMessage]) {}
+}
+
+/// A Microsoft message (no UIDs) counts as an arrival only if received at most this long
+/// before the newest message the inbox already had (servers deliver slightly out of order; a
+/// first sync resumed over several rounds brings older mail).
+pub const ARRIVAL_SLACK_SECS: i64 = 10 * 60;
+
+/// An account's inbox as it was before a background sync, to tell new arrivals from backfill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrivalMark {
+    pub inbox: FolderId,
+    /// Highest message row id in the store before the sync.
+    pub max_id: i64,
+    /// Highest IMAP UID the inbox had (IMAP accounts).
+    pub newest_uid: Option<u32>,
+    pub uid_validity: Option<u32>,
+    /// Newest date the inbox had (Unix seconds).
+    pub newest_date: Option<i64>,
+}
+
+/// Whether a message stored by the sync after `mark` is a new arrival worth announcing:
+/// inserted since, in that inbox, unread, a server message, and newer than what the inbox had
+/// (an IMAP UID above the highest known; else a received time within [`ARRIVAL_SLACK_SECS`] of
+/// the newest known).
+pub fn is_arrival(mark: &ArrivalMark, m: &CachedMessage) -> bool {
+    m.id > mark.max_id
+        && m.folder == mark.inbox
+        && m.unread
+        && !m.local_only
+        && match m.uid {
+            Some(uid) => mark.newest_uid.is_none_or(|known| uid > known),
+            None => mark
+                .newest_date
+                .is_none_or(|newest| m.date >= newest - ARRIVAL_SLACK_SECS),
+        }
+}
+
+/// What the stored inspection says, for a notification (trusted senders applied).
+fn screening(security: Option<&SecurityAssessment>, inspected: bool) -> Screening {
+    use tabellarius_mail_security::Verdict;
+    if !inspected {
+        return Screening::Unchecked;
+    }
+    match security.map(|s| s.verdict) {
+        None | Some(Verdict::Informational) => Screening::Clean,
+        Some(Verdict::Caution) => Screening::Caution,
+        Some(Verdict::Suspicious) => Screening::Suspicious,
+    }
 }
 
 /// Opens a URL in the system browser (never an embedded webview).
@@ -993,6 +1044,7 @@ impl Engine {
             return SyncTick::Busy;
         };
         self.mark_synced(id);
+        let mark = self.arrival_mark(id);
         let before = (self.cache.account_fingerprint(id).ok(), self.status_of(id));
         self.sync_account_locked(&account, false, &|_| {}, held)
             .await;
@@ -1000,11 +1052,64 @@ impl Engine {
         if before.0.is_none() || before != after {
             self.events.mail_changed();
         }
+        if let Some(mark) = mark {
+            let arrivals = self.arrivals(&account, &mark);
+            if !arrivals.is_empty() {
+                self.events.new_mail(&arrivals);
+            }
+        }
         if self.needs_sign_in(id) {
             SyncTick::SignInRequired
         } else {
             SyncTick::Ran
         }
+    }
+
+    /// The inbox before a background sync; `None` while it was never synced (its first sync
+    /// announces nothing).
+    fn arrival_mark(&self, account: &str) -> Option<ArrivalMark> {
+        let inbox = self.cache.role_folder(account, FolderRole::Inbox).ok()??;
+        let state = self.cache.folder_state(inbox.id).ok()??;
+        Some(ArrivalMark {
+            inbox: inbox.id,
+            max_id: self.cache.max_message_id().ok()?,
+            newest_uid: self.cache.uids(inbox.id).ok()?.into_iter().max(),
+            uid_validity: state.uid_validity,
+            newest_date: self.cache.newest_date(inbox.id).ok()?,
+        })
+    }
+
+    /// The new arrivals since `mark` (none when the inbox was reset, e.g. a new UIDVALIDITY).
+    fn arrivals(&self, account: &AccountConfig, mark: &ArrivalMark) -> Vec<NewMessage> {
+        let Ok(Some(state)) = self.cache.folder_state(mark.inbox) else {
+            return Vec::new();
+        };
+        if state.uid_validity != mark.uid_validity {
+            return Vec::new();
+        }
+        let Ok(inserted) = self.cache.inserted_since(mark.inbox, mark.max_id) else {
+            return Vec::new();
+        };
+        let trusted = self
+            .trusted_set()
+            .unwrap_or_else(|_| TrustedSet(HashSet::new()));
+        inserted
+            .iter()
+            .filter(|m| is_arrival(mark, m))
+            .map(|m| {
+                let dto = Self::to_dto(m, &trusted);
+                let inspected = m.inspection.is_some();
+                NewMessage {
+                    id: dto.id,
+                    account_id: m.account_id.clone(),
+                    account_label: account.label.clone(),
+                    from_name: m.from_name.clone(),
+                    from_email: m.from_email.clone(),
+                    subject: m.subject.clone(),
+                    screening: screening(dto.security.as_ref(), inspected),
+                }
+            })
+            .collect()
     }
 
     /// The account's status and its message, as the account list shows them.
@@ -2804,6 +2909,105 @@ fn requested_scopes(scopes: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stored(id: i64, uid: Option<u32>, date: i64, unread: bool) -> CachedMessage {
+        CachedMessage {
+            id,
+            account_id: "a1".into(),
+            folder: FolderId(1),
+            role: Some(FolderRole::Inbox),
+            uid,
+            remote_id: uid.is_none().then(|| format!("r{id}")),
+            message_id: None,
+            date,
+            from_name: "Ana".into(),
+            from_email: "ana@example.org".into(),
+            to: String::new(),
+            cc: String::new(),
+            subject: "Hello".into(),
+            unread,
+            flagged: false,
+            local_only: false,
+            preview: String::new(),
+            inspection: None,
+            draft_text: None,
+            size: 0,
+        }
+    }
+
+    fn mark(newest_uid: Option<u32>, newest_date: Option<i64>) -> ArrivalMark {
+        ArrivalMark {
+            inbox: FolderId(1),
+            max_id: 100,
+            newest_uid,
+            uid_validity: Some(1),
+            newest_date,
+        }
+    }
+
+    #[test]
+    fn only_new_unread_inbox_mail_newer_than_what_was_known_is_an_arrival() {
+        let imap = mark(Some(50), Some(1_000_000));
+        assert!(is_arrival(&imap, &stored(101, Some(51), 1_000_100, true)));
+        // Already read on another device.
+        assert!(!is_arrival(&imap, &stored(101, Some(51), 1_000_100, false)));
+        // Stored before the sync (an existing or adopted row).
+        assert!(!is_arrival(&imap, &stored(100, Some(51), 1_000_100, true)));
+        // Backfill: an older UID completing a cut-short first sync.
+        assert!(!is_arrival(&imap, &stored(101, Some(12), 1_000_100, true)));
+        // Another folder.
+        let mut elsewhere = stored(101, Some(51), 1_000_100, true);
+        elsewhere.folder = FolderId(2);
+        assert!(!is_arrival(&imap, &elsewhere));
+        // A local copy (sent or moved by this app).
+        let mut local = stored(101, Some(51), 1_000_100, true);
+        local.local_only = true;
+        assert!(!is_arrival(&imap, &local));
+        // An inbox that was empty: whatever arrives is new.
+        assert!(is_arrival(
+            &mark(None, None),
+            &stored(101, Some(1), 5, true)
+        ));
+    }
+
+    #[test]
+    fn microsoft_mail_is_an_arrival_unless_older_than_the_inbox_had() {
+        let graph = mark(None, Some(1_000_000));
+        assert!(is_arrival(&graph, &stored(101, None, 1_000_500, true)));
+        // Slightly out of order: still new.
+        assert!(is_arrival(
+            &graph,
+            &stored(101, None, 1_000_000 - ARRIVAL_SLACK_SECS, true)
+        ));
+        // A resumed first sync bringing older mail: backfill.
+        assert!(!is_arrival(&graph, &stored(101, None, 900_000, true)));
+    }
+
+    #[test]
+    fn screening_follows_the_stored_verdict() {
+        use tabellarius_mail_security::Verdict;
+        let assessment = |verdict| SecurityAssessment {
+            verdict,
+            headline: String::new(),
+            summary: String::new(),
+            findings: Vec::new(),
+            hidden_layers: Vec::new(),
+        };
+        assert_eq!(screening(None, false), Screening::Unchecked);
+        assert_eq!(screening(None, true), Screening::Clean);
+        assert_eq!(
+            screening(Some(&assessment(Verdict::Informational)), true),
+            Screening::Clean
+        );
+        assert_eq!(
+            screening(Some(&assessment(Verdict::Caution)), true),
+            Screening::Caution
+        );
+        assert_eq!(
+            screening(Some(&assessment(Verdict::Suspicious)), true),
+            Screening::Suspicious
+        );
+    }
 
     #[test]
     fn a_folder_syncs_once_at_a_time_and_leaves_the_set_when_its_guard_drops() {

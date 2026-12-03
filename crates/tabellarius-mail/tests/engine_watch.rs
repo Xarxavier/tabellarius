@@ -12,7 +12,9 @@ use std::time::Duration;
 use support::fake_graph::FakeGraph;
 use support::fake_imap::FakeImap;
 use tabellarius_mail::credentials::MemorySecretStore;
-use tabellarius_mail::model::{AccountSyncProgress, FolderRole, ImapAccountInput};
+use tabellarius_mail::model::{
+    AccountSyncProgress, FolderRole, ImapAccountInput, NewMessage, Screening,
+};
 use tabellarius_mail::oauth::OAuthConfig;
 use tabellarius_mail::watch::WatchTiming;
 use tabellarius_mail::{Engine, EngineConfig, EngineEvents};
@@ -20,12 +22,16 @@ use tabellarius_mail::{Engine, EngineConfig, EngineEvents};
 #[derive(Default)]
 struct Recorder {
     changed: Mutex<usize>,
+    arrived: Mutex<Vec<NewMessage>>,
 }
 
 impl EngineEvents for Recorder {
     fn sync_progress(&self, _: &[AccountSyncProgress]) {}
     fn mail_changed(&self) {
         *self.changed.lock().unwrap() += 1;
+    }
+    fn new_mail(&self, arrivals: &[NewMessage]) {
+        self.arrived.lock().unwrap().extend_from_slice(arrivals);
     }
 }
 
@@ -145,6 +151,130 @@ async fn new_imap_mail_arrives_without_pressing_sync_even_with_idle() {
             .any(|c| c.starts_with("IDLE")),
         "the inbox is watched with IDLE as well"
     );
+}
+
+fn raw(from: &str, subject: &str, id: &str) -> String {
+    format!(
+        "From: {from}
+To: you@example.com
+Subject: {subject}
+Message-ID: <{id}@example.org>
+Date: Wed, 2 Dec 2026 09:00:00 +0000
+Content-Type: text/plain
+
+Hello.
+"
+    )
+}
+
+#[tokio::test]
+async fn only_new_unread_inbox_mail_of_a_background_sync_is_announced() {
+    let imap = FakeImap::start("you@example.com", "app-password").await;
+    // Already there at the first sync: never announced.
+    imap.state.lock().unwrap().add(
+        "INBOX",
+        &raw("Old <old@example.org>", "Before", "old"),
+        false,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let events = Arc::new(Recorder::default());
+    let engine = engine(dir.path(), None, events.clone());
+    engine.set_watch_timing(fast(Duration::from_millis(300)));
+    let account = engine.add_imap_account(imap_input(&imap)).await.unwrap();
+    assert!(arrives(&engine, "Before").await);
+
+    {
+        let mut state = imap.state.lock().unwrap();
+        state.add(
+            "INBOX",
+            &raw("Ana <ana@example.org>", "Lunch", "new"),
+            false,
+        );
+        // Read on another device before it reached this one.
+        state.add("INBOX", &raw("Bo <bo@example.org>", "Seen", "seen"), true);
+        // Impersonation: the display name claims another address.
+        state.add(
+            "INBOX",
+            &raw(
+                "\"security@bank.example.com\" <alerts@attacker.example.net>",
+                "Verify now",
+                "spoof",
+            ),
+            false,
+        );
+    }
+    assert!(
+        eventually(|| events.arrived.lock().unwrap().len() >= 2).await,
+        "announced"
+    );
+    // Let any further background sync run: nothing more is announced.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let arrived = events.arrived.lock().unwrap().clone();
+    let subjects: Vec<&str> = arrived.iter().map(|m| m.subject.as_str()).collect();
+    assert_eq!(subjects.len(), 2, "{subjects:?}");
+    assert!(subjects.contains(&"Lunch") && subjects.contains(&"Verify now"));
+    let lunch = arrived.iter().find(|m| m.subject == "Lunch").unwrap();
+    assert_eq!(lunch.account_id, account.id);
+    assert_eq!(lunch.account_label, "Club");
+    assert_eq!(lunch.from_name, "Ana");
+    assert_eq!(lunch.screening, Screening::Clean);
+    let spoof = arrived.iter().find(|m| m.subject == "Verify now").unwrap();
+    assert_ne!(
+        spoof.screening,
+        Screening::Clean,
+        "flagged mail is not clean"
+    );
+    // The id opens the message.
+    assert!(
+        engine
+            .messages()
+            .unwrap()
+            .iter()
+            .any(|m| m.id == lunch.id && m.subject == "Lunch")
+    );
+}
+
+#[tokio::test]
+async fn mail_in_other_folders_is_not_announced() {
+    let imap = FakeImap::start("you@example.com", "app-password").await;
+    imap.state.lock().unwrap().add(
+        "INBOX",
+        &raw("Old <old@example.org>", "Before", "old"),
+        false,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let events = Arc::new(Recorder::default());
+    let engine = engine(dir.path(), None, events.clone());
+    engine.set_watch_timing(fast(Duration::from_millis(300)));
+    engine.add_imap_account(imap_input(&imap)).await.unwrap();
+    // The inbox's first sync is done (it announces nothing).
+    assert!(arrives(&engine, "Before").await);
+    let folders: Vec<String> = imap.state.lock().unwrap().folders.keys().cloned().collect();
+    let other = folders
+        .iter()
+        .find(|f| f.as_str() != "INBOX")
+        .expect("another folder")
+        .clone();
+    imap.state.lock().unwrap().add(
+        &other,
+        &raw("Ana <ana@example.org>", "Elsewhere", "else"),
+        false,
+    );
+    imap.state.lock().unwrap().add(
+        "INBOX",
+        &raw("Ana <ana@example.org>", "Here", "here"),
+        false,
+    );
+    assert!(eventually(|| !events.arrived.lock().unwrap().is_empty()).await);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let subjects: Vec<String> = events
+        .arrived
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|m| m.subject.clone())
+        .collect();
+    assert_eq!(subjects, ["Here"]);
 }
 
 #[tokio::test]

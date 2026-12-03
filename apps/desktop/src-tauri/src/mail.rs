@@ -169,6 +169,11 @@ impl EngineEvents for TauriEvents {
     fn sign_in_fallback(&self) {
         let _ = self.0.emit(EVENT_SIGN_IN_FALLBACK, ());
     }
+    fn new_mail(&self, arrivals: &[tabellarius_mail::model::NewMessage]) {
+        if let Some(center) = self.0.try_state::<crate::notify::NotifyCenter>() {
+            center.new_mail(arrivals);
+        }
+    }
 }
 
 fn folder(key: &str) -> MailResult<FolderKey> {

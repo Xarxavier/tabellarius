@@ -66,11 +66,7 @@ pub fn installer_dir() -> Option<PathBuf> {
 
 /// Brings the main window to the front and tells the UI to show the banner.
 pub fn focus_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    crate::toast::bring_to_front(app);
     let _ = app.emit(EVENT_FOCUS, ());
 }
 
@@ -155,7 +151,7 @@ fn run_quietly(program: &str, args: &[&str]) -> bool {
 
 /// Sets one value under `key` in the current user's registry (best effort).
 #[cfg(windows)]
-fn reg_set(key: &str, name: &str, kind: &str, data: &str) -> bool {
+pub(crate) fn reg_set(key: &str, name: &str, kind: &str, data: &str) -> bool {
     run_quietly(
         "reg.exe",
         &["add", key, "/v", name, "/t", kind, "/d", data, "/f"],
@@ -349,75 +345,24 @@ pub fn toast_text(version: &str, spanish: bool) -> (String, String) {
     }
 }
 
-pub fn xml_escape(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '&' => "&amp;".to_owned(),
-            '<' => "&lt;".to_owned(),
-            '>' => "&gt;".to_owned(),
-            '"' => "&quot;".to_owned(),
-            '\'' => "&apos;".to_owned(),
-            c => c.to_string(),
-        })
-        .collect()
-}
-
 pub fn toast_xml(version: &str, spanish: bool) -> String {
     let (title, body) = toast_text(version, spanish);
     format!(
         "<toast launch=\"update\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
-        xml_escape(&title),
-        xml_escape(&body)
+        crate::toast::xml_escape(&title),
+        crate::toast::xml_escape(&body)
     )
 }
 
-#[cfg(windows)]
-mod toast {
-    use std::sync::Mutex;
-
-    use tauri::AppHandle;
-    use windows::Data::Xml::Dom::XmlDocument;
-    use windows::Foundation::TypedEventHandler;
-    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-    use windows::core::{HSTRING, IInspectable};
-
-    /// The last notification shown, kept alive so its click handler stays registered.
-    static SHOWN: Mutex<Option<ToastNotification>> = Mutex::new(None);
-
-    pub fn show(app: &AppHandle, app_id: &str, xml: &str) -> windows::core::Result<()> {
-        let document = XmlDocument::new()?;
-        document.LoadXml(&HSTRING::from(xml))?;
-        let toast = ToastNotification::CreateToastNotification(&document)?;
-        let app = app.clone();
-        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
-            move |_, _| {
-                super::focus_main_window(&app);
-                Ok(())
-            },
-        ))?;
-        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))?
-            .Show(&toast)?;
-        *SHOWN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(toast);
-        Ok(())
-    }
-}
-
 impl Notifier for ToastNotifier {
-    #[cfg(windows)]
     fn notify(&self, version: &str) -> bool {
-        // The id is the fixed app identifier (letters, digits and dots).
-        if !self
-            .app_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.')
-        {
-            return false;
-        }
-        let key = format!(r"HKCU\Software\Classes\AppUserModelId\{}", self.app_id);
-        reg_set(&key, "DisplayName", "REG_SZ", "Tabellarius");
-        let shown = toast::show(&self.app, &self.app_id, &toast_xml(version, self.spanish)).is_ok();
+        let app = self.app.clone();
+        let shown = crate::toast::show(
+            &self.app,
+            &self.app_id,
+            &toast_xml(version, self.spanish),
+            move || focus_main_window(&app),
+        );
         if !shown {
             tracing::info!(
                 code = "tabUpdateNotificationFailed",
@@ -425,12 +370,6 @@ impl Notifier for ToastNotifier {
             );
         }
         shown
-    }
-
-    #[cfg(not(windows))]
-    fn notify(&self, _version: &str) -> bool {
-        let _ = (&self.app, &self.app_id, self.spanish);
-        false
     }
 }
 
@@ -443,7 +382,6 @@ mod tests {
         let xml = toast_xml("0.4.0", false);
         assert!(xml.contains("<text>Tabellarius 0.4.0 is available</text>"));
         assert!(toast_xml("0.4.0", true).contains("está disponible"));
-        assert_eq!(xml_escape("a<b>&\"'"), "a&lt;b&gt;&amp;&quot;&apos;");
     }
 
     #[test]

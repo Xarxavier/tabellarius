@@ -1,6 +1,8 @@
 <div class="set-wrap">
   <div class="set-top">
-    <button class="btn btn-quiet" type="button" (click)="back.emit()"><tab-icon name="back" />{{ 'settings.back' | t }}</button>
+    <button class="btn btn-quiet" type="button" (click)="back.emit()">
+      <tab-icon name="back" />{{ 'settings.back' | t }}
+    </button>
     <h1>{{ 'settings.title' | t }}</h1>
   </div>
 
@@ -8,30 +10,59 @@
     <h2 id="s-acc">{{ 'settings.accounts' | t }}</h2>
     @for (account of store.accounts(); track account.id) {
       <div class="acct-row">
-        <span class="orb" [style.--c]="account.color" aria-hidden="true">{{ account.label.charAt(0) }}</span>
-        <span class="grow">{{ account.label }} · {{ account.email }} <span class="dim">· {{ account.kind }}</span></span>
-        <tab-badge [tone]="badge(account).tone" [attr.title]="account.statusMessage ?? null">{{ badge(account).key | t }}</tab-badge>
+        <span class="orb" [style.--c]="account.color" aria-hidden="true">{{
+          account.label.charAt(0)
+        }}</span>
+        <span class="grow"
+          >{{ account.label }} · {{ account.email }}
+          <span class="dim">· {{ account.kind }}</span></span
+        >
+        <tab-badge [tone]="badge(account).tone" [attr.title]="account.statusMessage ?? null">{{
+          badge(account).key | t
+        }}</tab-badge>
         @if (confirmRemove() === account.id) {
-          <button class="btn btn-quiet confirm" type="button" (click)="removeAccount(account)" (blur)="cancelRemove(account.id)">{{ 'settings.removeConfirm' | t }}</button>
+          <button
+            class="btn btn-quiet confirm"
+            type="button"
+            (click)="removeAccount(account)"
+            (blur)="cancelRemove(account.id)"
+          >
+            {{ 'settings.removeConfirm' | t }}
+          </button>
         } @else {
-          <button class="icon-btn" type="button" [attr.aria-label]="'settings.remove' | t: { a: account.email }" (click)="removeAccount(account)">
+          <button
+            class="icon-btn"
+            type="button"
+            [attr.aria-label]="'settings.remove' | t: { a: account.email }"
+            (click)="removeAccount(account)"
+          >
             <tab-icon name="x" size="ico-sm" />
           </button>
         }
       </div>
     }
-    <button class="btn btn-ghost start" type="button" (click)="addAccount()"><tab-icon name="plus" />{{ 'settings.addAccount' | t }}</button>
+    <button class="btn btn-ghost start" type="button" (click)="addAccount()">
+      <tab-icon name="plus" />{{ 'settings.addAccount' | t }}
+    </button>
   </section>
 
   <section class="set-sec" aria-labelledby="s-vault">
     <h2 id="s-vault">{{ 'settings.vault' | t }}</h2>
     <div class="vault-row">
-      <tab-icon class="accent" [name]="vault.state() === 'locked' ? 'lock' : 'unlock'" size="ico-lg" />
+      <tab-icon
+        class="accent"
+        [name]="vault.state() === 'locked' ? 'lock' : 'unlock'"
+        size="ico-lg"
+      />
       <div class="grow">
-        <strong>{{ (vault.state() === 'locked' ? 'settings.locked' : 'settings.unlocked') | t }}</strong>
+        <strong>{{
+          (vault.state() === 'locked' ? 'settings.locked' : 'settings.unlocked') | t
+        }}</strong>
         <p class="muted">{{ 'settings.vaultText' | t }}</p>
       </div>
-      <button class="btn btn-ghost" type="button" (click)="lock.emit()"><tab-icon name="lock" />{{ 'settings.lockNow' | t }}</button>
+      <button class="btn btn-ghost" type="button" (click)="lock.emit()">
+        <tab-icon name="lock" />{{ 'settings.lockNow' | t }}
+      </button>
     </div>
   </section>
 
@@ -42,8 +73,16 @@
       <div class="opts">
         @for (level of levels; track level.id) {
           <label class="opt">
-            <input type="radio" name="level" [value]="level.id" [checked]="shell.securityLevel() === level.id" (change)="setLevel(level.id)" />
-            <span>{{ level.title | t }}<small>{{ level.text | t }}</small></span>
+            <input
+              type="radio"
+              name="level"
+              [value]="level.id"
+              [checked]="shell.securityLevel() === level.id"
+              (change)="setLevel(level.id)"
+            />
+            <span
+              >{{ level.title | t }}<small>{{ level.text | t }}</small></span
+            >
           </label>
         }
       </div>
@@ -53,12 +92,29 @@
       <p class="muted small">{{ 'settings.trustedSendersText' | t }}</p>
       @for (row of trustedRows(); track row.key) {
         <div class="acct-row">
-          <span class="orb" [style.--c]="row.account?.color ?? null" aria-hidden="true">{{ row.account?.label?.charAt(0) ?? '' }}</span>
-          <span class="grow"><span class="mono">{{ row.sender.address }}</span> <span class="dim">· {{ row.account?.email ?? row.sender.accountId }}</span></span>
+          <span class="orb" [style.--c]="row.account?.color ?? null" aria-hidden="true">{{
+            row.account?.label?.charAt(0) ?? ''
+          }}</span>
+          <span class="grow"
+            ><span class="mono">{{ row.sender.address }}</span>
+            <span class="dim">· {{ row.account?.email ?? row.sender.accountId }}</span></span
+          >
           @if (confirmUntrust() === row.key) {
-            <button class="btn btn-quiet confirm" type="button" (click)="untrust(row)" (blur)="cancelUntrust(row.key)">{{ 'settings.untrustConfirm' | t }}</button>
+            <button
+              class="btn btn-quiet confirm"
+              type="button"
+              (click)="untrust(row)"
+              (blur)="cancelUntrust(row.key)"
+            >
+              {{ 'settings.untrustConfirm' | t }}
+            </button>
           } @else {
-            <button class="icon-btn" type="button" [attr.aria-label]="'settings.untrust' | t: { a: row.sender.address }" (click)="untrust(row)">
+            <button
+              class="icon-btn"
+              type="button"
+              [attr.aria-label]="'settings.untrust' | t: { a: row.sender.address }"
+              (click)="untrust(row)"
+            >
               <tab-icon name="x" size="ico-sm" />
             </button>
           }
@@ -75,16 +131,32 @@
       <legend class="sr-only">{{ 'settings.language' | t }}</legend>
       <div class="opts">
         <label class="opt">
-          <input type="radio" name="language" value="system" [checked]="i18n.preference() === 'system'" (change)="setLanguage('system')" />
+          <input
+            type="radio"
+            name="language"
+            value="system"
+            [checked]="i18n.preference() === 'system'"
+            (change)="setLanguage('system')"
+          />
           <span
             >{{ 'settings.languageSystem' | t
-            }}<small>{{ 'settings.languageSystemText' | t: { l: languageNames[i18n.systemLanguage()] } }}</small></span
+            }}<small>{{
+              'settings.languageSystemText' | t: { l: languageNames[i18n.systemLanguage()] }
+            }}</small></span
           >
         </label>
         @for (language of languages; track language) {
           <label class="opt" [lang]="language">
-            <input type="radio" name="language" [value]="language" [checked]="i18n.preference() === language" (change)="setLanguage(language)" />
-            <span>{{ languageNames[language] }}<small>{{ languageSample(language) }}</small></span>
+            <input
+              type="radio"
+              name="language"
+              [value]="language"
+              [checked]="i18n.preference() === language"
+              (change)="setLanguage(language)"
+            />
+            <span
+              >{{ languageNames[language] }}<small>{{ languageSample(language) }}</small></span
+            >
           </label>
         }
       </div>
@@ -92,12 +164,47 @@
     <p class="muted small">{{ 'settings.languageNote' | t }}</p>
   </section>
 
+  <section class="set-sec" aria-labelledby="s-notify">
+    <h2 id="s-notify">{{ 'settings.notifications' | t }}</h2>
+    @if (notifications.settings(); as n) {
+      <label class="set-line">
+        <input
+          type="checkbox"
+          [checked]="n.doNotDisturb"
+          (change)="setDoNotDisturb($event)"
+          aria-describedby="dnd-what"
+        />
+        {{ 'settings.doNotDisturb' | t }}
+      </label>
+      <p id="dnd-what" class="muted small">{{ 'settings.doNotDisturbText' | t }}</p>
+      @for (account of store.accounts(); track account.id) {
+        <label class="set-line">
+          <input
+            type="checkbox"
+            [checked]="notifications.enabledFor(account.id)"
+            [disabled]="n.doNotDisturb"
+            (change)="setAccountNotifications(account.id, $event)"
+          />
+          {{ 'settings.notifyAccount' | t: { a: account.label } }}
+        </label>
+      }
+      <p class="muted small">{{ 'settings.notificationsNote' | t }}</p>
+    } @else {
+      <p class="muted small">{{ 'settings.notificationsDesktopOnly' | t }}</p>
+    }
+  </section>
+
   <section class="set-sec" aria-labelledby="s-privacy">
     <h2 id="s-privacy">{{ 'settings.privacy' | t }}</h2>
     @if (stats(); as info) {
       @if (info.available) {
         <label class="set-line" [attr.title]="statsTooltip(info.fields)">
-          <input type="checkbox" [checked]="info.enabled" (change)="setStats($event)" aria-describedby="stats-what" />
+          <input
+            type="checkbox"
+            [checked]="info.enabled"
+            (change)="setStats($event)"
+            aria-describedby="stats-what"
+          />
           {{ 'settings.statsSwitch' | t }}
         </label>
         <div id="stats-what" class="muted small">
@@ -118,7 +225,14 @@
     <p class="muted small">
       {{ 'settings.staysLocal' | t }}
       @if (privacyUrl(); as url) {
-        <button class="btn btn-quiet start" type="button" [attr.title]="url" (click)="openPrivacyPolicy()"><tab-icon name="shieldOk" />{{ 'settings.privacyPolicy' | t }}</button>
+        <button
+          class="btn btn-quiet start"
+          type="button"
+          [attr.title]="url"
+          (click)="openPrivacyPolicy()"
+        >
+          <tab-icon name="shieldOk" />{{ 'settings.privacyPolicy' | t }}
+        </button>
       } @else {
         {{ 'settings.privacyPolicyWhere' | t }}
       }
@@ -145,7 +259,14 @@
       <div class="swatches">
         @for (accent of accents; track accent.id) {
           <label class="sw">
-            <input class="sr-only" type="radio" name="accent" [value]="accent.id" [checked]="appearance.accent() === accent.id" (change)="setAccent(accent.id)" />
+            <input
+              class="sr-only"
+              type="radio"
+              name="accent"
+              [value]="accent.id"
+              [checked]="appearance.accent() === accent.id"
+              (change)="setAccent(accent.id)"
+            />
             <span class="dotc" [style.background]="swatch(accent.colors)"></span>
             {{ accentLabel(accent.id) | t }}
           </label>
@@ -154,7 +275,14 @@
     </fieldset>
     <label class="set-line">
       {{ 'settings.glow' | t }}
-      <input type="range" min="0" max="1" step="0.05" [value]="appearance.glow()" (input)="setGlow($event)" />
+      <input
+        type="range"
+        min="0"
+        max="1"
+        step="0.05"
+        [value]="appearance.glow()"
+        (input)="setGlow($event)"
+      />
     </label>
     <label class="set-line">
       <input type="checkbox" [checked]="appearance.starDrift()" (change)="setDrift($event)" />
@@ -165,8 +293,16 @@
       <div class="opts two">
         @for (density of densities; track density.id) {
           <label class="opt">
-            <input type="radio" name="density" [value]="density.id" [checked]="appearance.density() === density.id" (change)="setDensity(density.id)" />
-            <span>{{ density.title | t }}<small>{{ density.text | t }}</small></span>
+            <input
+              type="radio"
+              name="density"
+              [value]="density.id"
+              [checked]="appearance.density() === density.id"
+              (change)="setDensity(density.id)"
+            />
+            <span
+              >{{ density.title | t }}<small>{{ density.text | t }}</small></span
+            >
           </label>
         }
       </div>
