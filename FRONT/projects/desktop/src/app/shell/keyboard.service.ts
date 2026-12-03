@@ -74,8 +74,12 @@ export class KeyboardService {
     };
   }
 
-  /** Runs the most recent matching binding. Returns whether one ran. */
+  /**
+   * Runs the most recent matching binding. Returns whether one ran. A key a focused component
+   * already handled (`defaultPrevented`, e.g. Ctrl+K for a link in the composer) is left alone.
+   */
   dispatch(event: KeyboardEvent): boolean {
+    if (event.defaultPrevented) return false;
     for (let i = this.bindings.length - 1; i >= 0; i--) {
       const binding = this.bindings[i]!;
       if (!matchesShortcut(event, binding.shortcut)) continue;

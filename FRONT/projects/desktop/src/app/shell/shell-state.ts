@@ -1,6 +1,6 @@
 import { Injectable, signal } from '@angular/core';
 
-import type { StagedAttachment } from '../mail/mail-store';
+import type { ReplyRef, StagedAttachment } from '../mail/mail-store';
 import type { MessageBody } from '../mail/models';
 
 export type AppModule = 'mail' | 'calendar';
@@ -25,6 +25,8 @@ export interface ComposeRequest {
   readonly draftId?: string;
   /** Reply or forward: header lines and the original's sanitized body, quoted under the cursor. */
   readonly quote?: { readonly header: readonly string[]; readonly body: MessageBody };
+  /** Reply or forward: the original, so the message is sent in its thread. */
+  readonly replyTo?: ReplyRef;
   /** Forward: the original, whose attachments can be included. */
   readonly forwardOf?: { readonly messageId: string; readonly attachments: number };
   /** Replying to a sender flagged by security: show the warning strip. */

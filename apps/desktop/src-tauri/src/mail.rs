@@ -329,8 +329,12 @@ pub fn mail_discard_draft(id: String, state: State<'_, MailState>) -> MailResult
     state.engine()?.discard_draft(&id)
 }
 
+/// The Sent copy, or `None` when the message went out but the local store could not keep it.
 #[tauri::command]
-pub async fn mail_send(draft: DraftInput, state: State<'_, MailState>) -> MailResult<MessageDto> {
+pub async fn mail_send(
+    draft: DraftInput,
+    state: State<'_, MailState>,
+) -> MailResult<Option<MessageDto>> {
     state.engine()?.send(&draft).await
 }
 

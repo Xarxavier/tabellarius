@@ -23,7 +23,7 @@ describe('DraftAutosaver', () => {
     expect(autosaver.id).toBe('d1');
 
     autosaver.schedule({ ...base, text: 'abc' });
-    expect(await autosaver.flush()).toBe('d1');
+    expect(await autosaver.flush()).toEqual({ id: 'd1', saved: true });
     expect(saved[1]).toEqual({ ...base, text: 'abc', draftId: 'd1' });
   });
 
@@ -47,7 +47,7 @@ describe('DraftAutosaver', () => {
     expect(save).toHaveBeenCalledTimes(2);
     expect(save.mock.calls[1][0].draftId).toBe('d7');
     release('d7');
-    expect(await done).toBe('d7');
+    expect(await done).toEqual({ id: 'd7', saved: true });
 
     autosaver.schedule({ ...base, text: 'two' });
     await autosaver.flush();
@@ -76,12 +76,23 @@ describe('DraftAutosaver', () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it('retries after a failed save', async () => {
+  it('reports a failed save and retries it on the next flush', async () => {
     const save = vi.fn().mockRejectedValueOnce(new Error('disk')).mockResolvedValue('d2');
     const autosaver = new DraftAutosaver(save, undefined, 10);
     autosaver.schedule({ ...base, text: 'x' });
-    expect(await autosaver.flush()).toBeUndefined();
+    expect(await autosaver.flush()).toEqual({ id: undefined, saved: false });
+    expect(await autosaver.flush()).toEqual({ id: 'd2', saved: true });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1][0]).toEqual({ ...base, text: 'x', draftId: undefined });
+  });
+
+  it('a newer change replaces the failed content', async () => {
+    const save = vi.fn().mockRejectedValueOnce(new Error('disk')).mockResolvedValue('d2');
+    const autosaver = new DraftAutosaver(save, undefined, 10);
     autosaver.schedule({ ...base, text: 'x' });
-    expect(await autosaver.flush()).toBe('d2');
+    await autosaver.flush();
+    autosaver.schedule({ ...base, text: 'xy' });
+    expect(await autosaver.flush()).toEqual({ id: 'd2', saved: true });
+    expect(save).toHaveBeenLastCalledWith({ ...base, text: 'xy', draftId: undefined });
   });
 });

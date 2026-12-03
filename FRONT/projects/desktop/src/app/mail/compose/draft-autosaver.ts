@@ -3,6 +3,12 @@ import { Draft } from '../mail-store';
 /** Saves a draft and resolves with its id in the store. */
 export type SaveDraft = (draft: Draft) => Promise<string>;
 
+/** What a flush ended with: the draft's id and whether its latest content is saved. */
+export interface FlushResult {
+  readonly id: string | undefined;
+  readonly saved: boolean;
+}
+
 /** Default quiet time after the last change before the draft is saved. */
 export const AUTOSAVE_DELAY_MS = 2500;
 
@@ -17,6 +23,8 @@ export class DraftAutosaver {
   private lastSaved = '';
   private running: Promise<void> = Promise.resolve();
   private stopped = false;
+  /** The latest save failed: the content it carried is not in the store. */
+  private failed = false;
 
   constructor(
     private readonly save: SaveDraft,
@@ -48,8 +56,11 @@ export class DraftAutosaver {
     }, this.delayMs);
   }
 
-  /** Saves any pending change now; resolves with the draft id once every save has finished. */
-  flush(): Promise<string | undefined> {
+  /**
+   * Saves any pending change now; resolves once every save has finished with the draft id and
+   * whether the content is saved (false after a failed save, which the next flush retries).
+   */
+  flush(): Promise<FlushResult> {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -59,7 +70,7 @@ export class DraftAutosaver {
     if (read) {
       this.running = this.running.then(() => this.write(read()));
     }
-    return this.running.then(() => this.draftId);
+    return this.running.then(() => ({ id: this.draftId, saved: !this.failed }));
   }
 
   /** No more saves (the draft was sent or discarded); waits for one already running. */
@@ -78,12 +89,18 @@ export class DraftAutosaver {
 
   private async write(draft: Draft): Promise<void> {
     const key = this.key(draft);
-    if (key === this.lastSaved) return;
+    if (key === this.lastSaved) {
+      this.failed = false;
+      return;
+    }
     try {
       this.draftId = await this.save({ ...draft, draftId: this.draftId });
       this.lastSaved = key;
+      this.failed = false;
     } catch {
-      // The store already told the user; the next change tries again.
+      // The store already told the user; the next flush or change tries again.
+      this.failed = true;
+      if (!this.pending && !this.stopped) this.pending = () => draft;
     }
   }
 }

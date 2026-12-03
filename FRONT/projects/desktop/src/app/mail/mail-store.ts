@@ -20,6 +20,15 @@ export interface MoveResult {
 }
 
 /** What the compose window produces. */
+/** How a message answers another. */
+export type ReplyKind = 'reply' | 'replyAll' | 'forward';
+
+/** The message a reply or forward answers (its id), so it is sent in the same thread. */
+export interface ReplyRef {
+  readonly messageId: string;
+  readonly kind: ReplyKind;
+}
+
 export interface Draft {
   /** Set when editing an existing draft. */
   readonly draftId?: string;
@@ -37,6 +46,8 @@ export interface Draft {
   readonly html?: string;
   /** Staged attachment ids (`stageAttachment`). */
   readonly attachments?: readonly string[];
+  /** A reply or forward: the original (kept with the draft). */
+  readonly replyTo?: ReplyRef;
 }
 
 /** A file attached in the composer, kept by the desktop side until sent or discarded. */
@@ -52,6 +63,7 @@ export interface DraftContent {
   readonly bcc: string;
   readonly html: string | null;
   readonly attachments: readonly StagedAttachment[];
+  readonly replyTo?: ReplyRef | null;
 }
 
 export type SyncStage = 'connecting' | 'headers' | 'scanning' | 'done';

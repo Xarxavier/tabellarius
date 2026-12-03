@@ -273,6 +273,20 @@ describe('TauriMailStore', () => {
     expect(sent.map((m) => m.id)).toEqual(['s1']);
   });
 
+  it('treats a send whose local copy could not be kept as sent', async () => {
+    messages = [
+      ...messages,
+      message({ id: 'd1', folder: 'drafts', draftText: 'See you.', unread: false }),
+    ];
+    bridge.handlers['mail_send'] = () => null;
+    const store = await setUp();
+    store.send({ ...DRAFT, draftId: 'd1' });
+    await settle(UNDO_MS + 10);
+    expect(store.messages().some((m) => m.folder === 'sent')).toBe(false);
+    expect(bridge.callsOf('mail_save_draft')).toEqual([]);
+    expect(toastTexts().some((t) => t.startsWith('Not sent'))).toBe(false);
+  });
+
   it('undo send cancels it and restores the draft', async () => {
     messages = [
       ...messages,
