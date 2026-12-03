@@ -23,7 +23,7 @@ use crate::calendar::{self, EventDraftInput};
 use crate::credentials::{SecretStore, password_key, refresh_token_key};
 use crate::error::{MailError, MailResult, codes};
 use crate::graph::{FIRST_SYNC_DAYS, GraphClient};
-use crate::imap::ImapClient;
+use crate::imap::{ImapClient, MAX_HEADERS_INBOX, MAX_HEADERS_OTHER};
 use crate::model::*;
 use crate::oauth::{self, Loopback, OAuthConfig};
 use crate::trust::normalize_address;
@@ -842,40 +842,57 @@ impl Engine {
         p: &(dyn Fn(f64, SyncStage, u64, u64) -> AccountSyncProgress + Sync),
     ) -> MailResult<(usize, u64)> {
         let client = self.imap_client(account).await?;
-        let folders = client.folders().await?;
-        let roles: Vec<FolderRole> = FolderRole::ALL
-            .into_iter()
-            .filter(|r| folders.contains_key(r))
-            .collect();
+        let names = client.folders().await?;
+        let mut roles: Vec<(FolderRole, FolderId, String)> = Vec::new();
+        for role in FolderRole::ALL {
+            if let Some(name) = names.get(&role) {
+                let folder = self.cache.set_role_remote(&account.id, role, name)?;
+                roles.push((role, folder, name.clone()));
+            }
+        }
         let mut added_inbox = 0;
         let mut total = 0u64;
         let span = 0.7 / roles.len().max(1) as f64;
-        for (i, role) in roles.iter().enumerate() {
-            let first_sync = self.cache.folder_state(&account.id, *role)?.is_none();
+        for (i, (role, folder, name)) in roles.iter().enumerate() {
+            let first_sync = self.cache.folder_state(*folder)?.is_none();
             let base = 0.05 + span * i as f64;
+            let limit = if *role == FolderRole::Inbox {
+                MAX_HEADERS_INBOX
+            } else {
+                MAX_HEADERS_OTHER
+            };
             let outcome = client
-                .sync_folder(&self.cache, &account.id, *role, |done, of| {
-                    let f = if of == 0 {
-                        1.0
-                    } else {
-                        done as f64 / of as f64
-                    };
-                    report(p(
-                        base + span * f,
-                        SyncStage::Headers,
-                        done as u64,
-                        of as u64,
-                    ));
-                })
+                .sync_folder(
+                    &self.cache,
+                    &account.id,
+                    *folder,
+                    name,
+                    limit,
+                    |done, of| {
+                        let f = if of == 0 {
+                            1.0
+                        } else {
+                            done as f64 / of as f64
+                        };
+                        report(p(
+                            base + span * f,
+                            SyncStage::Headers,
+                            done as u64,
+                            of as u64,
+                        ));
+                    },
+                )
                 .await?;
             total += outcome.total as u64;
             if *role == FolderRole::Inbox && !first_sync {
                 added_inbox += outcome.added;
             }
         }
-        let pending = self
-            .cache
-            .unscanned(&account.id, FolderRole::Inbox, SCAN_PER_SYNC)?;
+        let Some((_, inbox, inbox_name)) = roles.iter().find(|(r, _, _)| *r == FolderRole::Inbox)
+        else {
+            return Ok((added_inbox, total));
+        };
+        let pending = self.cache.unscanned(*inbox, SCAN_PER_SYNC)?;
         for (i, message) in pending.iter().enumerate() {
             report(p(
                 0.75 + 0.25 * i as f64 / pending.len() as f64,
@@ -884,7 +901,7 @@ impl Engine {
                 total,
             ));
             if let Some(uid) = message.uid
-                && let Ok(raw) = client.fetch_raw(FolderRole::Inbox, uid).await
+                && let Ok(raw) = client.fetch_raw(inbox_name, uid).await
             {
                 self.store_inspection(message.id, &raw)?;
             }
@@ -905,16 +922,24 @@ impl Engine {
         let mut added_inbox = 0;
         let mut fetched = 0u64;
         let span = 0.7 / FolderRole::ALL.len() as f64;
+        let mut inbox = None;
         for (i, role) in FolderRole::ALL.into_iter().enumerate() {
-            let state = self.cache.folder_state(&account.id, role)?;
-            let first_sync = state.is_none();
-            let folder_id = match &state {
-                Some(s) => s.remote_id.clone(),
+            let known = self
+                .cache
+                .role_folder(&account.id, role)?
+                .and_then(|f| f.remote_id.map(|remote| (f.id, remote)));
+            let (folder, folder_id) = match known {
+                Some(known) => known,
                 None => match self.graph.folder_id(&token, role).await? {
-                    Some(id) => id,
+                    Some(id) => (self.cache.set_role_remote(&account.id, role, &id)?, id),
                     None => continue,
                 },
             };
+            if role == FolderRole::Inbox {
+                inbox = Some(folder);
+            }
+            let state = self.cache.folder_state(folder)?;
+            let first_sync = state.is_none();
             let mut link = state.as_ref().and_then(|s| s.delta_link.clone());
             let mut pages = 0;
             loop {
@@ -929,7 +954,7 @@ impl Engine {
                         continue;
                     }
                     let header = graph_header(m);
-                    let (_, new) = self.cache.upsert_header(&account.id, role, &header)?;
+                    let (_, new) = self.cache.upsert_header(&account.id, folder, &header)?;
                     if new && role == FolderRole::Inbox && !first_sync {
                         added_inbox += 1;
                     }
@@ -957,19 +982,18 @@ impl Engine {
                 }
             }
             self.cache.set_folder_state(
-                &account.id,
-                role,
+                folder,
                 &FolderState {
-                    remote_id: folder_id,
                     uid_validity: None,
                     highest_modseq: None,
                     delta_link: link,
                 },
             )?;
         }
-        let pending = self
-            .cache
-            .unscanned(&account.id, FolderRole::Inbox, SCAN_PER_SYNC)?;
+        let pending = match inbox {
+            Some(inbox) => self.cache.unscanned(inbox, SCAN_PER_SYNC)?,
+            None => Vec::new(),
+        };
         for (i, message) in pending.iter().enumerate() {
             report(p(
                 0.75 + 0.25 * i as f64 / pending.len() as f64,
@@ -1035,7 +1059,7 @@ impl Engine {
         MessageDto {
             id: m.id.to_string(),
             account_id: m.account_id.clone(),
-            folder: m.folder,
+            folder: m.folder_key(),
             date,
             from: AddressDto {
                 name: if m.from_name.is_empty() {
@@ -1163,9 +1187,10 @@ impl Engine {
                     ));
                 }
                 let uid = m.uid.ok_or_else(|| MailError::new(codes::NOT_FOUND, "This message is still being filed on the server; try again after the next sync."))?;
+                let path = self.imap_path(m.folder)?;
                 self.imap_client(&account)
                     .await?
-                    .fetch_raw(m.folder, uid)
+                    .fetch_raw(&path, uid)
                     .await
             }
             AccountKind::Microsoft { .. } => {
@@ -1328,7 +1353,7 @@ impl Engine {
             for m in list.iter_mut().filter(|m| !m.local_only && m.uid.is_none()) {
                 let client = self.imap_client(account).await?;
                 let uid = match m.message_id.as_deref() {
-                    Some(mid) => client.find_uid(m.folder, mid).await?,
+                    Some(mid) => client.find_uid(&self.imap_path(m.folder)?, mid).await?,
                     None => None,
                 };
                 let uid = uid.ok_or_else(|| {
@@ -1341,8 +1366,37 @@ impl Engine {
         Ok(groups)
     }
 
-    fn uids_by_folder(list: &[CachedMessage]) -> HashMap<FolderRole, Vec<u32>> {
-        let mut out: HashMap<FolderRole, Vec<u32>> = HashMap::new();
+    /// The IMAP mailbox path of a folder.
+    fn imap_path(&self, folder: FolderId) -> MailResult<String> {
+        self.cache
+            .folder(folder)?
+            .and_then(|f| f.remote_id)
+            .ok_or_else(|| MailError::invalid("This folder is not on the server."))
+    }
+
+    /// An IMAP account's folder for a role and its mailbox path.
+    async fn imap_role_folder(
+        &self,
+        account: &AccountConfig,
+        client: &ImapClient,
+        role: FolderRole,
+    ) -> MailResult<(FolderId, String)> {
+        if let Some(folder) = self.cache.role_folder(&account.id, role)?
+            && let Some(path) = folder.remote_id
+        {
+            return Ok((folder.id, path));
+        }
+        let path = client.folders().await?.get(&role).cloned().ok_or_else(|| {
+            MailError::invalid(format!(
+                "This account has no {} folder on the server.",
+                role.as_str()
+            ))
+        })?;
+        Ok((self.cache.set_role_remote(&account.id, role, &path)?, path))
+    }
+
+    fn uids_by_folder(list: &[CachedMessage]) -> HashMap<FolderId, Vec<u32>> {
+        let mut out: HashMap<FolderId, Vec<u32>> = HashMap::new();
         for m in list.iter().filter(|m| !m.local_only) {
             if let Some(uid) = m.uid {
                 out.entry(m.folder).or_default().push(uid);
@@ -1358,7 +1412,9 @@ impl Engine {
                 AccountKind::Imap(_) => {
                     let client = self.imap_client(&account).await?;
                     for (folder, uids) in Self::uids_by_folder(&list) {
-                        client.set_seen(folder, &uids, read).await?;
+                        client
+                            .set_seen(&self.imap_path(folder)?, &uids, read)
+                            .await?;
                     }
                 }
                 AccountKind::Microsoft { .. } => {
@@ -1382,9 +1438,10 @@ impl Engine {
                 match &account.kind {
                     AccountKind::Imap(_) => {
                         if let Some(uid) = m.uid {
+                            let path = self.imap_path(m.folder)?;
                             self.imap_client(&account)
                                 .await?
-                                .set_flagged(m.folder, &[uid], flagged)
+                                .set_flagged(&path, &[uid], flagged)
                                 .await?;
                         }
                     }
@@ -1403,37 +1460,50 @@ impl Engine {
 
     pub async fn move_messages(&self, ids: &[String], target: FolderRole) -> MailResult<()> {
         for (account, list) in self.by_account(ids).await? {
-            for m in list.iter().filter(|m| m.local_only) {
-                self.cache.move_local(m.id, target)?;
-            }
-            let remote: Vec<&CachedMessage> = list
-                .iter()
-                .filter(|m| !m.local_only && m.folder != target)
-                .collect();
+            let remote: Vec<&CachedMessage> = list.iter().filter(|m| !m.local_only).collect();
             if remote.is_empty() {
+                let local = self.cache.ensure_role_folder(&account.id, target)?;
+                for m in &list {
+                    self.cache.move_local(m.id, local)?;
+                }
                 continue;
             }
             match &account.kind {
                 AccountKind::Imap(_) => {
                     let client = self.imap_client(&account).await?;
-                    let owned: Vec<CachedMessage> = remote.iter().map(|m| (*m).clone()).collect();
+                    let (target_id, target_path) =
+                        self.imap_role_folder(&account, &client, target).await?;
+                    for m in list.iter().filter(|m| m.local_only) {
+                        self.cache.move_local(m.id, target_id)?;
+                    }
+                    let owned: Vec<CachedMessage> = remote
+                        .iter()
+                        .filter(|m| m.folder != target_id)
+                        .map(|m| (*m).clone())
+                        .collect();
                     for (folder, uids) in Self::uids_by_folder(&owned) {
-                        client.move_to(folder, &uids, target).await?;
+                        client
+                            .move_to(&self.imap_path(folder)?, &uids, &target_path)
+                            .await?;
                     }
                     for m in &owned {
-                        self.cache.mark_moved(m.id, target, None)?;
+                        self.cache.mark_moved(m.id, target_id, None)?;
                     }
                 }
                 AccountKind::Microsoft { .. } => {
                     let token = self.access_token(&account).await?;
-                    let destination = self.graph_folder(&account, &token, target).await?;
-                    for m in remote {
+                    let (target_id, destination) =
+                        self.graph_folder(&account, &token, target).await?;
+                    for m in list.iter().filter(|m| m.local_only) {
+                        self.cache.move_local(m.id, target_id)?;
+                    }
+                    for m in remote.into_iter().filter(|m| m.folder != target_id) {
                         if let Some(remote_id) = &m.remote_id {
                             let new_id = self
                                 .graph
                                 .move_message(&token, remote_id, &destination)
                                 .await?;
-                            self.cache.mark_moved(m.id, target, Some(&new_id))?;
+                            self.cache.mark_moved(m.id, target_id, Some(&new_id))?;
                         }
                     }
                 }
@@ -1442,18 +1512,25 @@ impl Engine {
         Ok(())
     }
 
+    /// A Microsoft account's folder for a role and its Graph id.
     async fn graph_folder(
         &self,
         account: &AccountConfig,
         token: &str,
         role: FolderRole,
-    ) -> MailResult<String> {
-        if let Some(state) = self.cache.folder_state(&account.id, role)? {
-            return Ok(state.remote_id);
+    ) -> MailResult<(FolderId, String)> {
+        if let Some(folder) = self.cache.role_folder(&account.id, role)?
+            && let Some(remote) = folder.remote_id
+        {
+            return Ok((folder.id, remote));
         }
-        self.graph.folder_id(token, role).await?.ok_or_else(|| {
+        let remote = self.graph.folder_id(token, role).await?.ok_or_else(|| {
             MailError::invalid(format!("This account has no {} folder.", role.as_str()))
-        })
+        })?;
+        Ok((
+            self.cache.set_role_remote(&account.id, role, &remote)?,
+            remote,
+        ))
     }
 
     /// Deletes for good (the UI calls this for messages already in Trash, after its undo window).
@@ -1463,7 +1540,9 @@ impl Engine {
                 AccountKind::Imap(_) => {
                     let client = self.imap_client(&account).await?;
                     for (folder, uids) in Self::uids_by_folder(&list) {
-                        client.delete_permanently(folder, &uids).await?;
+                        client
+                            .delete_permanently(&self.imap_path(folder)?, &uids)
+                            .await?;
                     }
                 }
                 AccountKind::Microsoft { .. } => {
@@ -1484,10 +1563,13 @@ impl Engine {
     pub fn save_draft(&self, draft: &DraftInput) -> MailResult<MessageDto> {
         let account = self.account(&draft.account_id)?;
         let existing = draft.draft_id.as_deref().map(parse_id).transpose()?;
+        let drafts = self
+            .cache
+            .ensure_role_folder(&account.id, FolderRole::Drafts)?;
         let id = self.cache.save_local(
             existing,
             &account.id,
-            FolderRole::Drafts,
+            drafts,
             now_secs(),
             (&account.display_name, &account.email),
             if draft.to.trim().is_empty() {
@@ -1552,10 +1634,17 @@ impl Engine {
                     &outgoing,
                 )
                 .await?;
-                if settings.save_sent_copy
-                    && let Err(e) = client.append_sent(&outgoing.raw).await
-                {
-                    tracing::info!("could not file the sent copy: {}", e.message);
+                if settings.save_sent_copy {
+                    let filed = match self
+                        .imap_role_folder(&account, &client, FolderRole::Sent)
+                        .await
+                    {
+                        Ok((_, path)) => client.append_sent(&path, &outgoing.raw).await,
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = filed {
+                        tracing::info!("could not file the sent copy: {}", e.message);
+                    }
                 }
             }
             AccountKind::Microsoft { .. } => {
@@ -1584,10 +1673,13 @@ impl Engine {
         {
             self.cache.delete(&[draft_id])?;
         }
+        let sent = self
+            .cache
+            .ensure_role_folder(&account.id, FolderRole::Sent)?;
         let id = self.cache.save_local(
             None,
             &account.id,
-            FolderRole::Sent,
+            sent,
             now_secs(),
             (&account.display_name, &account.email),
             draft.to.trim(),

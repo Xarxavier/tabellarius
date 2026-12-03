@@ -4,6 +4,7 @@
 //! rebuilt from the servers; deleting the file costs a full resync and the account list.
 //! Personal data kept on this PC belongs here (trusted senders, signatures), not in plain files.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -12,7 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::at_rest::{self, KeyProtector, KeyState, StoreKey};
 use crate::error::{MailError, MailResult};
-use crate::model::{AccountConfig, FolderRole};
+use crate::model::{AccountConfig, DiscoveredFolder, Folder, FolderId, FolderKey, FolderRole};
 
 pub const CACHE_FILE: &str = "mail-cache.sqlite3";
 /// SQLite's companion files, removed together with the store.
@@ -25,30 +26,55 @@ pub const MAX_RAW_BYTES: usize = 4 * 1024 * 1024;
 /// Total raw bytes kept; the oldest bodies are dropped beyond it (headers and results stay).
 pub const MAX_TOTAL_RAW_BYTES: i64 = 512 * 1024 * 1024;
 
+/// 3: every server folder (`mail_folders`, messages reference it by `folder_id`); migrated from 2
+/// in place by [`migrate_v2_to_v3`] (message ids, results and sync state kept).
 /// 2: the encrypted store (account list, trusted senders, `meta`). 1 was the unencrypted cache,
 /// which is discarded on upgrade (never migrated: it cannot be opened with the store key), so its
 /// per-message trust flags do not carry over to `trusted_senders`.
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 /// Version of the detector's results kept in `messages.inspection`. Raising it re-inspects the
 /// cached results it changed (see [`Cache::refresh_inspections`]). Independent of
 /// `SCHEMA_VERSION`: it only invalidates stored results, never the tables.
 const INSPECTOR_VERSION: i64 = 2;
 
-const SCHEMA: &str = "
-create table if not exists folders (
+/// The `mail_folders` table (also created by the v2 → v3 migration, before `SCHEMA` runs).
+macro_rules! folders_table {
+    () => {
+        "
+create table if not exists mail_folders (
+    id integer primary key autoincrement,
     account_id text not null,
-    role text not null,
-    remote_id text not null,
+    role text,
+    remote_id text,
+    parent_id integer,
+    name text not null default '',
+    delimiter text,
+    selectable integer not null default 1,
+    subscribed integer not null default 1,
     uid_validity integer,
     highest_modseq integer,
     delta_link text,
-    primary key (account_id, role)
+    unread integer,
+    total integer,
+    last_synced_at integer
 );
+"
+    };
+}
+
+/// The current schema, applied (idempotently) on every open after any migration. `messages.folder`
+/// is the version 2 role column, kept unused (rebuilding the table would renumber messages).
+const SCHEMA: &str = concat!(
+    folders_table!(),
+    "
+create unique index if not exists mail_folders_remote on mail_folders (account_id, remote_id) where remote_id is not null;
+create unique index if not exists mail_folders_role on mail_folders (account_id, role) where role is not null;
 create table if not exists messages (
     id integer primary key autoincrement,
     account_id text not null,
-    folder text not null,
+    folder text not null default '',
+    folder_id integer references mail_folders (id) on delete cascade,
     uid integer,
     remote_id text,
     message_id text,
@@ -69,8 +95,8 @@ create table if not exists messages (
     raw blob,
     raw_size integer not null default 0
 );
-create index if not exists messages_list on messages (account_id, folder, date desc);
-create unique index if not exists messages_uid on messages (account_id, folder, uid) where uid is not null;
+create index if not exists messages_folder on messages (folder_id, date desc);
+create unique index if not exists messages_folder_uid on messages (folder_id, uid) where uid is not null;
 create unique index if not exists messages_remote on messages (account_id, remote_id) where remote_id is not null;
 create index if not exists messages_message_id on messages (account_id, message_id);
 create table if not exists meta (
@@ -88,7 +114,8 @@ create table if not exists trusted_senders (
     added_at integer not null,
     primary key (account_id, address)
 );
-";
+"
+);
 
 /// How the store was opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,10 +139,9 @@ pub enum RebuildReason {
     Unreadable,
 }
 
-/// Sync state of one folder.
+/// Sync state of one folder (present once its headers were synced).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FolderState {
-    pub remote_id: String,
     pub uid_validity: Option<u32>,
     pub highest_modseq: Option<u64>,
     pub delta_link: Option<String>,
@@ -145,7 +171,9 @@ pub struct HeaderRow {
 pub struct CachedMessage {
     pub id: i64,
     pub account_id: String,
-    pub folder: FolderRole,
+    pub folder: FolderId,
+    /// The folder's role (`None`: a custom folder).
+    pub role: Option<FolderRole>,
     pub uid: Option<u32>,
     pub remote_id: Option<String>,
     pub message_id: Option<String>,
@@ -166,31 +194,119 @@ pub struct CachedMessage {
     pub size: u64,
 }
 
-const MESSAGE_COLUMNS: &str = "id, account_id, folder, uid, remote_id, message_id, date, from_name, from_email, to_text, cc_text, subject, unread, flagged, local_only, preview, inspection, draft_text, size";
+impl CachedMessage {
+    pub fn folder_key(&self) -> FolderKey {
+        match self.role {
+            Some(role) => FolderKey::Role(role),
+            None => FolderKey::Custom(self.folder),
+        }
+    }
+}
+
+/// Message columns (`m`) with the folder's role (`f`); callers add `where`/`order by`.
+const MESSAGE_SELECT: &str = "select m.id, m.account_id, m.folder_id, f.role, m.uid, m.remote_id, m.message_id, m.date, m.from_name, m.from_email, m.to_text, m.cc_text, m.subject, m.unread, m.flagged, m.local_only, m.preview, m.inspection, m.draft_text, m.size from messages m join mail_folders f on f.id = m.folder_id";
 
 fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<CachedMessage> {
-    let folder: String = row.get(2)?;
+    let role: Option<String> = row.get(3)?;
     Ok(CachedMessage {
         id: row.get(0)?,
         account_id: row.get(1)?,
-        folder: FolderRole::parse(&folder).unwrap_or(FolderRole::Inbox),
-        uid: row.get(3)?,
-        remote_id: row.get(4)?,
-        message_id: row.get(5)?,
-        date: row.get(6)?,
-        from_name: row.get(7)?,
-        from_email: row.get(8)?,
-        to: row.get(9)?,
-        cc: row.get(10)?,
-        subject: row.get(11)?,
-        unread: row.get(12)?,
-        flagged: row.get(13)?,
-        local_only: row.get(14)?,
-        preview: row.get(15)?,
-        inspection: row.get(16)?,
-        draft_text: row.get(17)?,
-        size: row.get::<_, i64>(18)?.max(0) as u64,
+        folder: FolderId(row.get(2)?),
+        role: role.as_deref().and_then(FolderRole::parse),
+        uid: row.get(4)?,
+        remote_id: row.get(5)?,
+        message_id: row.get(6)?,
+        date: row.get(7)?,
+        from_name: row.get(8)?,
+        from_email: row.get(9)?,
+        to: row.get(10)?,
+        cc: row.get(11)?,
+        subject: row.get(12)?,
+        unread: row.get(13)?,
+        flagged: row.get(14)?,
+        local_only: row.get(15)?,
+        preview: row.get(16)?,
+        inspection: row.get(17)?,
+        draft_text: row.get(18)?,
+        size: row.get::<_, i64>(19)?.max(0) as u64,
     })
+}
+
+const FOLDER_COLUMNS: &str = "id, account_id, role, remote_id, parent_id, name, delimiter, selectable, subscribed, unread, total, last_synced_at";
+
+fn read_folder(row: &rusqlite::Row<'_>) -> rusqlite::Result<Folder> {
+    let role: Option<String> = row.get(2)?;
+    Ok(Folder {
+        id: FolderId(row.get(0)?),
+        account_id: row.get(1)?,
+        role: role.as_deref().and_then(FolderRole::parse),
+        remote_id: row.get(3)?,
+        parent: row.get::<_, Option<i64>>(4)?.map(FolderId),
+        name: row.get(5)?,
+        delimiter: row.get(6)?,
+        selectable: row.get(7)?,
+        subscribed: row.get(8)?,
+        unread: row.get::<_, Option<i64>>(9)?.map(count),
+        total: row.get::<_, Option<i64>>(10)?.map(count),
+        last_synced_at: row.get(11)?,
+    })
+}
+
+fn count(value: i64) -> u32 {
+    value.clamp(0, i64::from(u32::MAX)) as u32
+}
+
+/// Version 2 → 3, in one transaction, before `SCHEMA` runs (its indexes need `folder_id`):
+/// every `folders` row (with its UIDVALIDITY/MODSEQ/delta link, so nothing is downloaded again)
+/// becomes a `mail_folders` row, as does each (account, role) only messages mention (local
+/// drafts); messages point at them by `folder_id`. Two roles on one server folder (never written
+/// by version 2, but not excluded by its schema) keep the first; the other is synced again. Message rows keep their ids (the legacy
+/// `folder` column stays, unused), the `folders` table and the role indexes go.
+fn migrate_v2_to_v3(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(folders_table!())?;
+    let has_old_folders: bool = tx.query_row(
+        "select count(*) > 0 from sqlite_schema where type = 'table' and name = 'folders'",
+        [],
+        |r| r.get(0),
+    )?;
+    let roles = FolderRole::ALL.map(FolderRole::as_str);
+    let role_list = roles.map(|r| format!("'{r}'")).join(", ");
+    if has_old_folders {
+        tx.execute(
+            &format!(
+                "insert into mail_folders (account_id, role, remote_id, name, uid_validity, highest_modseq, delta_link, last_synced_at)
+                 select account_id, role, remote_id, role, uid_validity, highest_modseq, delta_link, cast(strftime('%s', 'now') as integer)
+                 from folders where role in ({role_list})"
+            ),
+            [],
+        )?;
+    }
+    tx.execute(
+        &format!(
+            "insert into mail_folders (account_id, role, name)
+             select distinct m.account_id, m.folder, m.folder from messages m
+             where m.folder in ({role_list})
+               and not exists (select 1 from mail_folders f where f.account_id = m.account_id and f.role = m.folder)"
+        ),
+        [],
+    )?;
+    tx.execute_batch(
+        "alter table messages add column folder_id integer references mail_folders (id) on delete cascade;
+         update messages set folder_id = (select f.id from mail_folders f where f.account_id = messages.account_id and f.role = messages.folder);
+         delete from messages where folder_id is null;
+         delete from messages where local_only = 0 and folder_id in (
+             select f.id from mail_folders f where f.remote_id is not null and exists (
+                 select 1 from mail_folders g where g.account_id = f.account_id and g.remote_id = f.remote_id and g.id < f.id));
+         update mail_folders set remote_id = null, uid_validity = null, highest_modseq = null, delta_link = null, last_synced_at = null
+             where remote_id is not null and exists (
+                 select 1 from mail_folders g where g.account_id = mail_folders.account_id and g.remote_id = mail_folders.remote_id and g.id < mail_folders.id);
+         drop index if exists messages_list;
+         drop index if exists messages_uid;
+         drop table if exists folders;
+         pragma user_version = 3;",
+    )?;
+    tx.commit()
 }
 
 /// A From address the user trusts for one account.
@@ -263,6 +379,9 @@ impl Cache {
             return Err(MailError::storage(
                 "the mail cache was written by a newer version",
             ));
+        }
+        if version == 2 {
+            migrate_v2_to_v3(&conn).map_err(MailError::storage)?;
         }
         conn.execute_batch(SCHEMA).map_err(MailError::storage)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)
@@ -339,17 +458,238 @@ impl Cache {
 
     // ---- folders ---------------------------------------------------------------------------
 
-    pub fn folder_state(&self, account: &str, role: FolderRole) -> MailResult<Option<FolderState>> {
+    /// Every folder of every account, by account then id.
+    pub fn folders(&self) -> MailResult<Vec<Folder>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(&format!(
+                "select {FOLDER_COLUMNS} from mail_folders order by account_id, id"
+            ))?;
+            stmt.query_map([], read_folder)?.collect()
+        })
+    }
+
+    pub fn folder(&self, id: FolderId) -> MailResult<Option<Folder>> {
         self.with(|c| {
             c.query_row(
-                "select remote_id, uid_validity, highest_modseq, delta_link from folders where account_id = ?1 and role = ?2",
+                &format!("select {FOLDER_COLUMNS} from mail_folders where id = ?1"),
+                params![id.0],
+                read_folder,
+            )
+            .optional()
+        })
+    }
+
+    /// The account's folder with this role, if it has one.
+    pub fn role_folder(&self, account: &str, role: FolderRole) -> MailResult<Option<Folder>> {
+        self.with(|c| {
+            c.query_row(
+                &format!(
+                    "select {FOLDER_COLUMNS} from mail_folders where account_id = ?1 and role = ?2"
+                ),
                 params![account, role.as_str()],
+                read_folder,
+            )
+            .optional()
+        })
+    }
+
+    /// The account's folder with this role, created on this PC when the server has none yet
+    /// (local drafts and sent copies need one).
+    pub fn ensure_role_folder(&self, account: &str, role: FolderRole) -> MailResult<FolderId> {
+        if let Some(folder) = self.role_folder(account, role)? {
+            return Ok(folder.id);
+        }
+        self.with(|c| {
+            c.execute(
+                "insert into mail_folders (account_id, role, name) values (?1, ?2, ?2)",
+                params![account, role.as_str()],
+            )?;
+            Ok(FolderId(c.last_insert_rowid()))
+        })
+    }
+
+    /// Records which server folder holds a role (the row is created when missing). Another
+    /// server folder than before drops the old copies and sync state.
+    pub fn set_role_remote(
+        &self,
+        account: &str,
+        role: FolderRole,
+        remote_id: &str,
+    ) -> MailResult<FolderId> {
+        let folder = self.ensure_role_folder(account, role)?;
+        self.with(|c| {
+            let previous: Option<String> = c.query_row(
+                "select remote_id from mail_folders where id = ?1",
+                params![folder.0],
+                |r| r.get(0),
+            )?;
+            if previous.as_deref() == Some(remote_id) {
+                return Ok(folder);
+            }
+            let tx = c.unchecked_transaction()?;
+            if previous.is_some() {
+                tx.execute(
+                    "delete from messages where folder_id = ?1 and local_only = 0",
+                    params![folder.0],
+                )?;
+            }
+            tx.execute(
+                "update mail_folders set remote_id = ?2, uid_validity = null, highest_modseq = null, delta_link = null, last_synced_at = null where id = ?1",
+                params![folder.0, remote_id],
+            )?;
+            tx.commit()?;
+            Ok(folder)
+        })
+    }
+
+    /// Makes the account's folders match a full server listing (one transaction). Folders are
+    /// matched by server id (a Graph id survives a rename); a role folder the server now keeps
+    /// elsewhere is adopted (its old copies dropped, synced again); folders the server no longer
+    /// lists are deleted with their cached messages; roles and parents are reassigned. A listing
+    /// without an inbox is incomplete and changes nothing.
+    pub fn reconcile_folders(&self, account: &str, listed: &[DiscoveredFolder]) -> MailResult<()> {
+        if !listed.iter().any(|d| d.role == Some(FolderRole::Inbox)) {
+            tracing::info!("a folder listing without an inbox was ignored");
+            return Ok(());
+        }
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let existing: Vec<(i64, Option<String>, Option<String>)> = {
+                let mut stmt = tx
+                    .prepare("select id, role, remote_id from mail_folders where account_id = ?1")?;
+                stmt.query_map(params![account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            let listed_remote: HashSet<&str> = listed.iter().map(|d| d.remote_id.as_str()).collect();
+            let mut used: HashSet<i64> = HashSet::new();
+            let mut ids: HashMap<&str, i64> = HashMap::new();
+            for d in listed {
+                let by_remote = existing
+                    .iter()
+                    .find(|(_, _, remote)| remote.as_deref() == Some(d.remote_id.as_str()))
+                    .map(|(id, _, _)| *id);
+                let adopted = by_remote.is_none().then(|| {
+                    let role = d.role?;
+                    existing
+                        .iter()
+                        .find(|(id, r, remote)| {
+                            !used.contains(id)
+                                && r.as_deref() == Some(role.as_str())
+                                && remote.as_deref().is_none_or(|old| !listed_remote.contains(old))
+                        })
+                        .map(|(id, _, remote)| (*id, remote.is_some()))
+                });
+                let id = match (by_remote, adopted.flatten()) {
+                    (Some(id), _) => id,
+                    (None, Some((id, moved))) => {
+                        if moved {
+                            // Another server folder now: its cached copies and state are stale.
+                            tx.execute(
+                                "delete from messages where folder_id = ?1 and local_only = 0",
+                                params![id],
+                            )?;
+                            tx.execute(
+                                "update mail_folders set uid_validity = null, highest_modseq = null, delta_link = null, last_synced_at = null where id = ?1",
+                                params![id],
+                            )?;
+                        }
+                        id
+                    }
+                    (None, None) => {
+                        tx.execute(
+                            "insert into mail_folders (account_id, remote_id) values (?1, ?2)",
+                            params![account, d.remote_id],
+                        )?;
+                        tx.last_insert_rowid()
+                    }
+                };
+                tx.execute(
+                    "update mail_folders set remote_id = ?2, name = ?3, delimiter = ?4, selectable = ?5, subscribed = ?6,
+                       unread = coalesce(?7, unread), total = coalesce(?8, total) where id = ?1",
+                    params![
+                        id,
+                        d.remote_id,
+                        d.name,
+                        d.delimiter,
+                        d.selectable,
+                        d.subscribed,
+                        d.unread,
+                        d.total
+                    ],
+                )?;
+                used.insert(id);
+                ids.insert(d.remote_id.as_str(), id);
+            }
+            // Gone from the server: the folder and its cached messages (cascade).
+            for (id, _, remote) in &existing {
+                if remote.is_some() && !used.contains(id) {
+                    tx.execute("delete from mail_folders where id = ?1", params![id])?;
+                }
+            }
+            tx.execute(
+                "update mail_folders set role = null where account_id = ?1 and remote_id is not null",
+                params![account],
+            )?;
+            for d in listed {
+                let id = ids[d.remote_id.as_str()];
+                if let Some(role) = d.role {
+                    // A folder kept only on this PC for this role (local drafts) joins it.
+                    let local: Option<i64> = tx
+                        .query_row(
+                            "select id from mail_folders where account_id = ?1 and role = ?2 and id <> ?3",
+                            params![account, role.as_str(), id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(local) = local {
+                        tx.execute(
+                            "update messages set folder_id = ?2 where folder_id = ?1",
+                            params![local, id],
+                        )?;
+                        tx.execute("delete from mail_folders where id = ?1", params![local])?;
+                    }
+                    tx.execute(
+                        "update mail_folders set role = ?2 where id = ?1",
+                        params![id, role.as_str()],
+                    )?;
+                }
+                let parent = d
+                    .parent_remote_id
+                    .as_deref()
+                    .and_then(|p| ids.get(p))
+                    .copied()
+                    .filter(|p| *p != id);
+                tx.execute(
+                    "update mail_folders set parent_id = ?2 where id = ?1",
+                    params![id, parent],
+                )?;
+            }
+            tx.commit()
+        })
+    }
+
+    /// Message counts the server reported for a folder.
+    pub fn set_folder_counts(&self, id: FolderId, unread: u32, total: u32) -> MailResult<()> {
+        self.with(|c| {
+            c.execute(
+                "update mail_folders set unread = ?2, total = ?3 where id = ?1",
+                params![id.0, unread, total],
+            )
+            .map(drop)
+        })
+    }
+
+    /// The folder's sync state; `None` until its headers were synced once.
+    pub fn folder_state(&self, id: FolderId) -> MailResult<Option<FolderState>> {
+        self.with(|c| {
+            c.query_row(
+                "select uid_validity, highest_modseq, delta_link from mail_folders where id = ?1 and last_synced_at is not null",
+                params![id.0],
                 |r| {
                     Ok(FolderState {
-                        remote_id: r.get(0)?,
-                        uid_validity: r.get(1)?,
-                        highest_modseq: r.get::<_, Option<i64>>(2)?.map(|v| v as u64),
-                        delta_link: r.get(3)?,
+                        uid_validity: r.get(0)?,
+                        highest_modseq: r.get::<_, Option<i64>>(1)?.map(|v| v as u64),
+                        delta_link: r.get(2)?,
                     })
                 },
             )
@@ -357,23 +697,14 @@ impl Cache {
         })
     }
 
-    pub fn set_folder_state(
-        &self,
-        account: &str,
-        role: FolderRole,
-        state: &FolderState,
-    ) -> MailResult<()> {
+    /// Records a finished (or resumable) header sync.
+    pub fn set_folder_state(&self, id: FolderId, state: &FolderState) -> MailResult<()> {
         self.with(|c| {
             c.execute(
-                "insert into folders (account_id, role, remote_id, uid_validity, highest_modseq, delta_link)
-                 values (?1, ?2, ?3, ?4, ?5, ?6)
-                 on conflict (account_id, role) do update set remote_id = excluded.remote_id,
-                   uid_validity = excluded.uid_validity, highest_modseq = excluded.highest_modseq,
-                   delta_link = excluded.delta_link",
+                "update mail_folders set uid_validity = ?2, highest_modseq = ?3, delta_link = ?4,
+                   last_synced_at = cast(strftime('%s', 'now') as integer) where id = ?1",
                 params![
-                    account,
-                    role.as_str(),
-                    state.remote_id,
+                    id.0,
                     state.uid_validity,
                     state.highest_modseq.map(|v| v as i64),
                     state.delta_link
@@ -384,11 +715,11 @@ impl Cache {
     }
 
     /// Forgets a folder's server copies (UIDVALIDITY changed). Local-only rows stay.
-    pub fn clear_folder(&self, account: &str, role: FolderRole) -> MailResult<()> {
+    pub fn clear_folder(&self, id: FolderId) -> MailResult<()> {
         self.with(|c| {
             c.execute(
-                "delete from messages where account_id = ?1 and folder = ?2 and local_only = 0",
-                params![account, role.as_str()],
+                "delete from messages where folder_id = ?1 and local_only = 0",
+                params![id.0],
             )
             .map(drop)
         })
@@ -402,14 +733,14 @@ impl Cache {
     pub fn upsert_header(
         &self,
         account: &str,
-        role: FolderRole,
+        folder: FolderId,
         h: &HeaderRow,
     ) -> MailResult<(i64, bool)> {
         self.with(|c| {
             let existing: Option<i64> = if let Some(uid) = h.uid {
                 c.query_row(
-                    "select id from messages where account_id = ?1 and folder = ?2 and uid = ?3",
-                    params![account, role.as_str(), uid],
+                    "select id from messages where folder_id = ?1 and uid = ?2",
+                    params![folder.0, uid],
                     |r| r.get(0),
                 )
                 .optional()?
@@ -425,16 +756,16 @@ impl Cache {
             };
             if let Some(id) = existing {
                 c.execute(
-                    "update messages set folder = ?2, unread = ?3, flagged = ?4, pending = 0 where id = ?1",
-                    params![id, role.as_str(), h.unread, h.flagged],
+                    "update messages set folder_id = ?2, unread = ?3, flagged = ?4, pending = 0 where id = ?1",
+                    params![id, folder.0, h.unread, h.flagged],
                 )?;
                 return Ok((id, false));
             }
             let adopted: Option<i64> = match &h.message_id {
                 Some(mid) => c
                     .query_row(
-                        "select id from messages where account_id = ?1 and folder = ?2 and pending = 1 and message_id = ?3 limit 1",
-                        params![account, role.as_str(), mid],
+                        "select id from messages where folder_id = ?1 and pending = 1 and message_id = ?2 limit 1",
+                        params![folder.0, mid],
                         |r| r.get(0),
                     )
                     .optional()?,
@@ -448,11 +779,11 @@ impl Cache {
                 return Ok((id, false));
             }
             c.execute(
-                "insert into messages (account_id, folder, uid, remote_id, message_id, date, from_name, from_email, to_text, cc_text, subject, size, unread, flagged, preview)
-                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                "insert into messages (account_id, folder, folder_id, uid, remote_id, message_id, date, from_name, from_email, to_text, cc_text, subject, size, unread, flagged, preview)
+                 values (?1, '', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     account,
-                    role.as_str(),
+                    folder.0,
                     h.uid,
                     h.remote_id,
                     h.message_id,
@@ -475,39 +806,34 @@ impl Cache {
     /// Updates flags of a message known by UID; returns false when unknown.
     pub fn set_flags_by_uid(
         &self,
-        account: &str,
-        role: FolderRole,
+        folder: FolderId,
         uid: u32,
         unread: bool,
         flagged: bool,
     ) -> MailResult<bool> {
         self.with(|c| {
             c.execute(
-                "update messages set unread = ?4, flagged = ?5 where account_id = ?1 and folder = ?2 and uid = ?3",
-                params![account, role.as_str(), uid, unread, flagged],
+                "update messages set unread = ?3, flagged = ?4 where folder_id = ?1 and uid = ?2",
+                params![folder.0, uid, unread, flagged],
             )
             .map(|n| n > 0)
         })
     }
 
-    pub fn uids(&self, account: &str, role: FolderRole) -> MailResult<Vec<u32>> {
+    pub fn uids(&self, folder: FolderId) -> MailResult<Vec<u32>> {
         self.with(|c| {
-            let mut stmt = c.prepare(
-                "select uid from messages where account_id = ?1 and folder = ?2 and uid is not null",
-            )?;
-            stmt.query_map(params![account, role.as_str()], |r| r.get(0))?
-                .collect()
+            let mut stmt =
+                c.prepare("select uid from messages where folder_id = ?1 and uid is not null")?;
+            stmt.query_map(params![folder.0], |r| r.get(0))?.collect()
         })
     }
 
-    pub fn remove_uids(&self, account: &str, role: FolderRole, uids: &[u32]) -> MailResult<usize> {
+    pub fn remove_uids(&self, folder: FolderId, uids: &[u32]) -> MailResult<usize> {
         self.with(|c| {
-            let mut stmt = c.prepare(
-                "delete from messages where account_id = ?1 and folder = ?2 and uid = ?3",
-            )?;
+            let mut stmt = c.prepare("delete from messages where folder_id = ?1 and uid = ?2")?;
             let mut n = 0;
             for uid in uids {
-                n += stmt.execute(params![account, role.as_str(), uid])?;
+                n += stmt.execute(params![folder.0, uid])?;
             }
             Ok(n)
         })
@@ -527,11 +853,11 @@ impl Cache {
 
     /// Pending copies older than a full folder sync that never matched a server message
     /// (no Message-ID to adopt them by) are dropped: the server copy is in the list already.
-    pub fn drop_stale_pending(&self, account: &str, role: FolderRole) -> MailResult<usize> {
+    pub fn drop_stale_pending(&self, folder: FolderId) -> MailResult<usize> {
         self.with(|c| {
             c.execute(
-                "delete from messages where account_id = ?1 and folder = ?2 and pending = 1 and local_only = 0",
-                params![account, role.as_str()],
+                "delete from messages where folder_id = ?1 and pending = 1 and local_only = 0",
+                params![folder.0],
             )
         })
     }
@@ -541,9 +867,7 @@ impl Cache {
     /// Every cached message, newest first.
     pub fn list(&self) -> MailResult<Vec<CachedMessage>> {
         self.with(|c| {
-            let mut stmt = c.prepare(&format!(
-                "select {MESSAGE_COLUMNS} from messages order by date desc"
-            ))?;
+            let mut stmt = c.prepare(&format!("{MESSAGE_SELECT} order by m.date desc"))?;
             stmt.query_map([], read_message)?.collect()
         })
     }
@@ -551,7 +875,7 @@ impl Cache {
     pub fn get(&self, id: i64) -> MailResult<Option<CachedMessage>> {
         self.with(|c| {
             c.query_row(
-                &format!("select {MESSAGE_COLUMNS} from messages where id = ?1"),
+                &format!("{MESSAGE_SELECT} where m.id = ?1"),
                 params![id],
                 read_message,
             )
@@ -569,19 +893,14 @@ impl Cache {
         Ok(out)
     }
 
-    /// Inbox messages not scanned yet, newest first (the "scanning" stage).
-    pub fn unscanned(
-        &self,
-        account: &str,
-        role: FolderRole,
-        limit: usize,
-    ) -> MailResult<Vec<CachedMessage>> {
+    /// A folder's messages not scanned yet, newest first (the "scanning" stage).
+    pub fn unscanned(&self, folder: FolderId, limit: usize) -> MailResult<Vec<CachedMessage>> {
         self.with(|c| {
             let mut stmt = c.prepare(&format!(
-                "select {MESSAGE_COLUMNS} from messages where account_id = ?1 and folder = ?2 and inspection is null and local_only = 0 and size <= ?3 order by date desc limit ?4"
+                "{MESSAGE_SELECT} where m.folder_id = ?1 and m.inspection is null and m.local_only = 0 and m.size <= ?2 order by m.date desc limit ?3"
             ))?;
             stmt.query_map(
-                params![account, role.as_str(), MAX_RAW_BYTES as i64, limit as i64],
+                params![folder.0, MAX_RAW_BYTES as i64, limit as i64],
                 read_message,
             )?
             .collect()
@@ -725,19 +1044,19 @@ impl Cache {
     pub fn mark_moved(
         &self,
         id: i64,
-        target: FolderRole,
+        target: FolderId,
         new_remote_id: Option<&str>,
     ) -> MailResult<()> {
         self.with(|c| {
             match new_remote_id {
                 // Graph returns the moved message's id: the row is complete.
                 Some(remote) => c.execute(
-                    "update messages set folder = ?2, uid = null, remote_id = ?3, pending = 0 where id = ?1",
-                    params![id, target.as_str(), remote],
+                    "update messages set folder_id = ?2, uid = null, remote_id = ?3, pending = 0 where id = ?1",
+                    params![id, target.0, remote],
                 ),
                 None => c.execute(
-                    "update messages set folder = ?2, uid = null, pending = 1 where id = ?1",
-                    params![id, target.as_str()],
+                    "update messages set folder_id = ?2, uid = null, pending = 1 where id = ?1",
+                    params![id, target.0],
                 ),
             }
             .map(drop)
@@ -745,11 +1064,11 @@ impl Cache {
     }
 
     /// Moves a local-only row (drafts kept on this PC).
-    pub fn move_local(&self, id: i64, target: FolderRole) -> MailResult<()> {
+    pub fn move_local(&self, id: i64, target: FolderId) -> MailResult<()> {
         self.with(|c| {
             c.execute(
-                "update messages set folder = ?2 where id = ?1 and local_only = 1",
-                params![id, target.as_str()],
+                "update messages set folder_id = ?2 where id = ?1 and local_only = 1",
+                params![id, target.0],
             )
             .map(drop)
         })
@@ -771,7 +1090,7 @@ impl Cache {
                 params![account],
             )?;
             c.execute(
-                "delete from folders where account_id = ?1",
+                "delete from mail_folders where account_id = ?1",
                 params![account],
             )?;
             c.execute("delete from accounts where id = ?1", params![account])?;
@@ -790,7 +1109,7 @@ impl Cache {
         &self,
         existing: Option<i64>,
         account: &str,
-        role: FolderRole,
+        folder: FolderId,
         date: i64,
         from: (&str, &str),
         to: &str,
@@ -812,11 +1131,11 @@ impl Cache {
                 }
             }
             c.execute(
-                "insert into messages (account_id, folder, message_id, date, from_name, from_email, to_text, cc_text, subject, unread, flagged, local_only, pending, preview, draft_text)
-                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, 0, ?10, ?11, ?12, ?13)",
+                "insert into messages (account_id, folder, folder_id, message_id, date, from_name, from_email, to_text, cc_text, subject, unread, flagged, local_only, pending, preview, draft_text)
+                 values (?1, '', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, 0, ?10, ?11, ?12, ?13)",
                 params![
                     account,
-                    role.as_str(),
+                    folder.0,
                     message_id,
                     date,
                     from.0,
@@ -933,6 +1252,11 @@ mod tests {
         assert_eq!(vec![true, false, true, true], kept(&cache));
     }
 
+    /// The account's folder with this role (created when missing).
+    fn rf(cache: &Cache, account: &str, role: FolderRole) -> FolderId {
+        cache.ensure_role_folder(account, role).unwrap()
+    }
+
     fn header(uid: u32, mid: &str) -> HeaderRow {
         HeaderRow {
             uid: Some(uid),
@@ -949,16 +1273,24 @@ mod tests {
     fn upserts_by_uid_and_lists_newest_first() {
         let cache = Cache::in_memory().unwrap();
         let (a, new_a) = cache
-            .upsert_header("acc", FolderRole::Inbox, &header(1, "<1@example.com>"))
+            .upsert_header(
+                "acc",
+                rf(&cache, "acc", FolderRole::Inbox),
+                &header(1, "<1@example.com>"),
+            )
             .unwrap();
         let (b, _) = cache
-            .upsert_header("acc", FolderRole::Inbox, &header(2, "<2@example.com>"))
+            .upsert_header(
+                "acc",
+                rf(&cache, "acc", FolderRole::Inbox),
+                &header(2, "<2@example.com>"),
+            )
             .unwrap();
         assert!(new_a);
         let (again, new_again) = cache
             .upsert_header(
                 "acc",
-                FolderRole::Inbox,
+                rf(&cache, "acc", FolderRole::Inbox),
                 &HeaderRow {
                     unread: false,
                     ..header(1, "<1@example.com>")
@@ -969,35 +1301,55 @@ mod tests {
         let list = cache.list().unwrap();
         assert_eq!(list.iter().map(|m| m.id).collect::<Vec<_>>(), vec![b, a]);
         assert!(!list[1].unread);
-        assert_eq!(cache.uids("acc", FolderRole::Inbox).unwrap().len(), 2);
+        assert_eq!(
+            cache
+                .uids(rf(&cache, "acc", FolderRole::Inbox))
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]
     fn a_moved_message_keeps_its_id_when_the_server_copy_arrives() {
         let cache = Cache::in_memory().unwrap();
         let (id, _) = cache
-            .upsert_header("acc", FolderRole::Inbox, &header(7, "<m@example.com>"))
+            .upsert_header(
+                "acc",
+                rf(&cache, "acc", FolderRole::Inbox),
+                &header(7, "<m@example.com>"),
+            )
             .unwrap();
-        cache.mark_moved(id, FolderRole::Archive, None).unwrap();
+        cache
+            .mark_moved(id, rf(&cache, "acc", FolderRole::Archive), None)
+            .unwrap();
         let (adopted, new) = cache
-            .upsert_header("acc", FolderRole::Archive, &header(70, "<m@example.com>"))
+            .upsert_header(
+                "acc",
+                rf(&cache, "acc", FolderRole::Archive),
+                &header(70, "<m@example.com>"),
+            )
             .unwrap();
         assert_eq!((adopted, new), (id, false));
         let m = cache.get(id).unwrap().unwrap();
-        assert_eq!((m.folder, m.uid), (FolderRole::Archive, Some(70)));
+        assert_eq!((m.role, m.uid), (Some(FolderRole::Archive), Some(70)));
     }
 
     #[test]
     fn uid_validity_reset_keeps_local_drafts() {
         let cache = Cache::in_memory().unwrap();
         cache
-            .upsert_header("acc", FolderRole::Drafts, &header(1, "<1@example.com>"))
+            .upsert_header(
+                "acc",
+                rf(&cache, "acc", FolderRole::Drafts),
+                &header(1, "<1@example.com>"),
+            )
             .unwrap();
         let local = cache
             .save_local(
                 None,
                 "acc",
-                FolderRole::Drafts,
+                rf(&cache, "acc", FolderRole::Drafts),
                 1,
                 ("You", "you@example.com"),
                 "",
@@ -1009,7 +1361,9 @@ mod tests {
                 false,
             )
             .unwrap();
-        cache.clear_folder("acc", FolderRole::Drafts).unwrap();
+        cache
+            .clear_folder(rf(&cache, "acc", FolderRole::Drafts))
+            .unwrap();
         let ids: Vec<_> = cache.list().unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, vec![local]);
     }
@@ -1018,7 +1372,11 @@ mod tests {
     fn bodies_over_the_cap_keep_the_result_but_not_the_raw_bytes() {
         let cache = Cache::in_memory().unwrap();
         let (id, _) = cache
-            .upsert_header("acc", FolderRole::Inbox, &header(1, "<1@example.com>"))
+            .upsert_header(
+                "acc",
+                rf(&cache, "acc", FolderRole::Inbox),
+                &header(1, "<1@example.com>"),
+            )
             .unwrap();
         cache
             .store_body(id, &vec![b'a'; MAX_RAW_BYTES + 1], "{}", "preview")
@@ -1036,17 +1394,23 @@ mod tests {
     fn removing_an_account_removes_its_rows_and_folders() {
         let cache = Cache::in_memory().unwrap();
         cache
-            .upsert_header("a", FolderRole::Inbox, &header(1, "<1@example.com>"))
+            .upsert_header(
+                "a",
+                rf(&cache, "a", FolderRole::Inbox),
+                &header(1, "<1@example.com>"),
+            )
             .unwrap();
         cache
-            .upsert_header("b", FolderRole::Inbox, &header(1, "<1@example.com>"))
+            .upsert_header(
+                "b",
+                rf(&cache, "b", FolderRole::Inbox),
+                &header(1, "<1@example.com>"),
+            )
             .unwrap();
         cache
             .set_folder_state(
-                "a",
-                FolderRole::Inbox,
+                rf(&cache, "a", FolderRole::Inbox),
                 &FolderState {
-                    remote_id: "INBOX".into(),
                     uid_validity: Some(1),
                     ..Default::default()
                 },
@@ -1056,7 +1420,8 @@ mod tests {
         cache.trust_sender("b", "x@example.com", 1).unwrap();
         cache.delete_account("a").unwrap();
         assert!(cache.list().unwrap().iter().all(|m| m.account_id == "b"));
-        assert_eq!(cache.folder_state("a", FolderRole::Inbox).unwrap(), None);
+        assert!(cache.role_folder("a", FolderRole::Inbox).unwrap().is_none());
+        assert!(cache.folders().unwrap().iter().all(|f| f.account_id == "b"));
         let left = cache.trusted_senders().unwrap();
         assert_eq!(1, left.len());
         assert_eq!("b", left[0].account_id);
@@ -1080,6 +1445,150 @@ mod tests {
         assert!(cache.trusted_senders().unwrap().is_empty());
     }
 
+    // ---- schema 2 → 3 --------------------------------------------------------------------
+
+    /// The version 2 schema, frozen as it shipped.
+    const V2_SCHEMA: &str = include_str!("../tests/fixtures/cache-v2-schema.sql");
+
+    /// A version 2 store: an IMAP account with synced Inbox and Archive, a Graph account with a
+    /// delta link, a local draft of an account without a Drafts folder, trusted senders.
+    fn v2_store() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(V2_SCHEMA).unwrap();
+        conn.execute_batch(
+            "insert into folders values ('imap', 'inbox', 'INBOX', 7, 99, null);
+             insert into folders values ('imap', 'archive', 'Archive', 8, null, null);
+             insert into folders values ('ms', 'inbox', 'AAMkInbox=', null, null, 'https://graph.example.com/delta?token=1');
+             insert into messages (id, account_id, folder, uid, message_id, date, subject, inspection, raw, raw_size)
+                 values (5, 'imap', 'inbox', 11, 'a@example.com', 100, 'Inbox one', '{\"preview\":\"kept\"}', x'6869', 2);
+             insert into messages (id, account_id, folder, uid, message_id, date, subject)
+                 values (9, 'imap', 'archive', 3, 'b@example.com', 50, 'Archived');
+             insert into messages (id, account_id, folder, remote_id, date, subject)
+                 values (12, 'ms', 'inbox', 'AAMkMsg=', 70, 'Graph one');
+             insert into messages (id, account_id, folder, date, subject, local_only, draft_text)
+                 values (20, 'imap', 'drafts', 80, 'Local draft', 1, 'text');
+             insert into trusted_senders values ('imap', 'ana@example.org', 1);
+             insert into accounts values ('imap', 0, '{}');
+             insert into meta values ('inspector', 2);
+             pragma user_version = 2;",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn a_version_2_store_keeps_message_ids_results_trust_and_sync_state() {
+        let cache = Cache::from_connection(v2_store()).unwrap();
+        let version: i32 = cache
+            .with(|c| c.pragma_query_value(None, "user_version", |r| r.get(0)))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+
+        let messages = cache.list().unwrap();
+        let by_id = |id: i64| messages.iter().find(|m| m.id == id).unwrap();
+        assert_eq!(messages.len(), 4);
+        assert_eq!(by_id(5).role, Some(FolderRole::Inbox));
+        assert_eq!(by_id(5).uid, Some(11));
+        assert_eq!(
+            by_id(5).inspection.as_deref(),
+            Some("{\"preview\":\"kept\"}")
+        );
+        assert_eq!(cache.raw(5).unwrap().as_deref(), Some(&b"hi"[..]));
+        assert_eq!(by_id(9).role, Some(FolderRole::Archive));
+        assert_eq!(by_id(12).role, Some(FolderRole::Inbox));
+        assert_ne!(by_id(12).folder, by_id(5).folder, "one inbox per account");
+        assert_eq!(by_id(20).role, Some(FolderRole::Drafts));
+        assert_eq!(by_id(20).folder_key(), FolderKey::Role(FolderRole::Drafts));
+
+        // No resync: the folders keep their state and server ids.
+        let inbox = cache
+            .role_folder("imap", FolderRole::Inbox)
+            .unwrap()
+            .unwrap();
+        assert_eq!(inbox.remote_id.as_deref(), Some("INBOX"));
+        assert_eq!(
+            cache.folder_state(inbox.id).unwrap(),
+            Some(FolderState {
+                uid_validity: Some(7),
+                highest_modseq: Some(99),
+                delta_link: None,
+            })
+        );
+        let graph_inbox = cache.role_folder("ms", FolderRole::Inbox).unwrap().unwrap();
+        assert_eq!(graph_inbox.remote_id.as_deref(), Some("AAMkInbox="));
+        assert_eq!(
+            cache
+                .folder_state(graph_inbox.id)
+                .unwrap()
+                .unwrap()
+                .delta_link
+                .as_deref(),
+            Some("https://graph.example.com/delta?token=1")
+        );
+        // The local draft's folder exists only on this PC.
+        let drafts = cache
+            .role_folder("imap", FolderRole::Drafts)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (drafts.remote_id, cache.folder_state(drafts.id).unwrap()),
+            (None, None)
+        );
+
+        assert_eq!(cache.trusted_senders().unwrap().len(), 1);
+        let (tables, old_indexes): (Vec<String>, i64) = cache
+            .with(|c| {
+                let mut stmt = c.prepare("select name from sqlite_schema where type = 'table'")?;
+                let tables = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                let old = c.query_row(
+                    "select count(*) from sqlite_schema where name in ('messages_list', 'messages_uid')",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok((tables, old))
+            })
+            .unwrap();
+        assert!(!tables.iter().any(|t| t == "folders"), "{tables:?}");
+        assert_eq!(old_indexes, 0);
+
+        // New rows go next to the old ones; reopening changes nothing.
+        let (id, new) = cache
+            .upsert_header("imap", inbox.id, &header(12, "<c@example.com>"))
+            .unwrap();
+        assert!(new && id > 20);
+        let conn = cache.conn.into_inner().unwrap();
+        let cache = Cache::from_connection(conn).unwrap();
+        assert_eq!(cache.list().unwrap().len(), 5);
+        assert_eq!(cache.folders().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_store_from_a_newer_version_is_refused() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        let err = Cache::from_connection(conn).err().unwrap();
+        assert_eq!(err.code, crate::error::codes::STORAGE);
+    }
+
+    #[test]
+    fn a_new_store_starts_without_folders_and_creates_role_folders_on_demand() {
+        let cache = Cache::in_memory().unwrap();
+        assert!(cache.folders().unwrap().is_empty());
+        let drafts = cache.ensure_role_folder("acc", FolderRole::Drafts).unwrap();
+        assert_eq!(
+            cache.ensure_role_folder("acc", FolderRole::Drafts).unwrap(),
+            drafts
+        );
+        assert_ne!(
+            cache
+                .ensure_role_folder("other", FolderRole::Drafts)
+                .unwrap(),
+            drafts
+        );
+        assert_eq!(cache.folder_state(drafts).unwrap(), None);
+    }
+
     // ---- encryption at rest ----------------------------------------------------------------
 
     use crate::at_rest::testing::FakeProtector;
@@ -1088,7 +1597,6 @@ mod tests {
 
     fn inbox() -> FolderState {
         FolderState {
-            remote_id: "INBOX".into(),
             uid_validity: Some(1),
             ..Default::default()
         }
@@ -1101,7 +1609,7 @@ mod tests {
         let (id, _) = cache
             .upsert_header(
                 "acc",
-                FolderRole::Inbox,
+                rf(&cache, "acc", FolderRole::Inbox),
                 &HeaderRow {
                     subject: SUBJECT.into(),
                     ..header(1, "<1@example.com>")
@@ -1113,7 +1621,7 @@ mod tests {
             .store_body(id, raw.as_bytes(), "{}", "preview")
             .unwrap();
         cache
-            .set_folder_state("acc", FolderRole::Inbox, &inbox())
+            .set_folder_state(rf(&cache, "acc", FolderRole::Inbox), &inbox())
             .unwrap();
     }
 
@@ -1145,7 +1653,13 @@ mod tests {
                 Ok((tables, version, inspector))
             })
             .unwrap();
-        for table in ["accounts", "folders", "messages", "meta", "trusted_senders"] {
+        for table in [
+            "accounts",
+            "mail_folders",
+            "messages",
+            "meta",
+            "trusted_senders",
+        ] {
             assert!(
                 tables.iter().any(|t| t == table),
                 "{table} missing: {tables:?}"
@@ -1188,7 +1702,9 @@ mod tests {
         assert_eq!(start, CacheStart::Opened);
         assert_eq!(cache.list().unwrap()[0].subject, SUBJECT);
         assert_eq!(
-            cache.folder_state("acc", FolderRole::Inbox).unwrap(),
+            cache
+                .folder_state(rf(&cache, "acc", FolderRole::Inbox))
+                .unwrap(),
             Some(inbox())
         );
     }
@@ -1202,7 +1718,7 @@ mod tests {
         assert!(cache.list().unwrap().is_empty());
         assert!(cache.load_accounts().unwrap().is_empty());
         // No folder state left: the next sync is a full first sync.
-        assert_eq!(cache.folder_state("acc", FolderRole::Inbox).unwrap(), None);
+        assert!(cache.folders().unwrap().is_empty());
         drop(cache);
         // The new key belongs to the new user; the old one is gone.
         let (_, start) = Cache::open(dir.path(), &FakeProtector(2)).unwrap();
@@ -1249,7 +1765,11 @@ mod tests {
         assert_eq!(start, CacheStart::Rebuilt(RebuildReason::Unencrypted));
         assert!(cache.list().unwrap().is_empty());
         cache
-            .upsert_header("acc", FolderRole::Inbox, &header(1, "<1@example.com>"))
+            .upsert_header(
+                "acc",
+                rf(&cache, "acc", FolderRole::Inbox),
+                &header(1, "<1@example.com>"),
+            )
             .unwrap();
         drop(cache);
         assert!(!starts_with_plain_header(&path));

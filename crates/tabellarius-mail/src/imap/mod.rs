@@ -15,7 +15,7 @@ pub use conn::{ImapSession, MailStream, login, timed};
 use crate::cache::{Cache, FolderState};
 use crate::error::{MailError, MailResult};
 use crate::headers::parse_header_block;
-use crate::model::{FolderRole, ImapAccountSettings};
+use crate::model::{FolderId, FolderRole, ImapAccountSettings};
 
 /// Headers kept per folder on the first sync (newest first). Later syncs add every new message.
 pub const MAX_HEADERS_INBOX: usize = 5000;
@@ -250,29 +250,18 @@ impl ImapClient {
         Ok(found)
     }
 
-    async fn folder_name(&self, role: FolderRole) -> MailResult<String> {
-        self.folders().await?.get(&role).cloned().ok_or_else(|| {
-            MailError::invalid(format!(
-                "This account has no {} folder on the server.",
-                role.as_str()
-            ))
-        })
-    }
-
-    /// Syncs one folder's headers and flags into the cache.
+    /// Syncs one folder's headers and flags into the cache (`name`: its mailbox path; `limit`:
+    /// headers kept on the first sync, newest first).
     pub async fn sync_folder(
         &self,
         cache: &Cache,
         account: &str,
-        role: FolderRole,
+        folder: FolderId,
+        name: &str,
+        limit: usize,
         mut progress: impl FnMut(usize, usize) + Send,
     ) -> MailResult<FolderSync> {
-        let name = self.folder_name(role).await?;
-        let limit = if role == FolderRole::Inbox {
-            MAX_HEADERS_INBOX
-        } else {
-            MAX_HEADERS_OTHER
-        };
+        let name = name.to_string();
         self.with_session(async |c| {
             let condstore = c.capabilities.contains("CONDSTORE");
             let mailbox = if condstore {
@@ -282,12 +271,12 @@ impl ImapClient {
             }
             .map_err(imap_err)?;
             c.selected = Some(name.clone());
-            let previous = cache.folder_state(account, role)?;
+            let previous = cache.folder_state(folder)?;
             let validity_changed = previous
                 .as_ref()
                 .is_some_and(|p| p.uid_validity != mailbox.uid_validity);
             if validity_changed {
-                cache.clear_folder(account, role)?;
+                cache.clear_folder(folder)?;
             }
             let known_modseq = previous
                 .as_ref()
@@ -302,9 +291,9 @@ impl ImapClient {
                     .await?
                     .map_err(imap_err)?
             };
-            let local: HashSet<u32> = cache.uids(account, role)?.into_iter().collect();
+            let local: HashSet<u32> = cache.uids(folder)?.into_iter().collect();
             let gone: Vec<u32> = local.difference(&server).copied().collect();
-            cache.remove_uids(account, role, &gone)?;
+            cache.remove_uids(folder, &gone)?;
 
             // New messages, newest first, bounded on the first sync.
             let mut new: Vec<u32> = server.difference(&local).copied().collect();
@@ -335,7 +324,7 @@ impl ImapClient {
                     let flags: Vec<Flag<'_>> = fetch.flags().collect();
                     header.unread = !flags.contains(&Flag::Seen);
                     header.flagged = flags.contains(&Flag::Flagged);
-                    if cache.upsert_header(account, role, &header)?.1 {
+                    if cache.upsert_header(account, folder, &header)?.1 {
                         added += 1;
                     }
                 }
@@ -360,8 +349,7 @@ impl ImapClient {
                         let Some(uid) = fetch.uid else { continue };
                         let flags: Vec<Flag<'_>> = fetch.flags().collect();
                         cache.set_flags_by_uid(
-                            account,
-                            role,
+                            folder,
                             uid,
                             !flags.contains(&Flag::Seen),
                             flags.contains(&Flag::Flagged),
@@ -369,12 +357,10 @@ impl ImapClient {
                     }
                 }
             }
-            cache.drop_stale_pending(account, role)?;
+            cache.drop_stale_pending(folder)?;
             cache.set_folder_state(
-                account,
-                role,
+                folder,
                 &FolderState {
-                    remote_id: name.clone(),
                     uid_validity: mailbox.uid_validity,
                     highest_modseq: mailbox.highest_modseq,
                     delta_link: None,
@@ -400,7 +386,7 @@ impl ImapClient {
 
     /// UID of a message that was moved or appended by this app and has not been synced since,
     /// found by its Message-ID.
-    pub async fn find_uid(&self, role: FolderRole, message_id: &str) -> MailResult<Option<u32>> {
+    pub async fn find_uid(&self, name: &str, message_id: &str) -> MailResult<Option<u32>> {
         if message_id.is_empty()
             || message_id
                 .chars()
@@ -408,9 +394,8 @@ impl ImapClient {
         {
             return Ok(None);
         }
-        let name = self.folder_name(role).await?;
         self.with_session(async |c| {
-            Self::select(c, &name).await?;
+            Self::select(c, name).await?;
             let found = timed(
                 c.session
                     .uid_search(format!("HEADER Message-ID \"{message_id}\"")),
@@ -423,10 +408,9 @@ impl ImapClient {
     }
 
     /// The whole message (BODY.PEEK[]: reading it does not mark it as read).
-    pub async fn fetch_raw(&self, role: FolderRole, uid: u32) -> MailResult<Vec<u8>> {
-        let name = self.folder_name(role).await?;
+    pub async fn fetch_raw(&self, name: &str, uid: u32) -> MailResult<Vec<u8>> {
         self.with_session(async |c| {
-            Self::select(c, &name).await?;
+            Self::select(c, name).await?;
             let fetches: Vec<Fetch> =
                 timed(c.session.uid_fetch(uid.to_string(), "(UID BODY.PEEK[])"))
                     .await?
@@ -444,13 +428,12 @@ impl ImapClient {
         .await
     }
 
-    async fn store(&self, role: FolderRole, uids: &[u32], query: &str) -> MailResult<()> {
+    async fn store(&self, name: &str, uids: &[u32], query: &str) -> MailResult<()> {
         if uids.is_empty() {
             return Ok(());
         }
-        let name = self.folder_name(role).await?;
         self.with_session(async |c| {
-            Self::select(c, &name).await?;
+            Self::select(c, name).await?;
             let _: Vec<Fetch> = timed(c.session.uid_store(uid_set(uids), query))
                 .await?
                 .map_err(imap_err)?
@@ -462,45 +445,38 @@ impl ImapClient {
         .await
     }
 
-    pub async fn set_seen(&self, role: FolderRole, uids: &[u32], seen: bool) -> MailResult<()> {
+    pub async fn set_seen(&self, name: &str, uids: &[u32], seen: bool) -> MailResult<()> {
         let op = if seen {
             "+FLAGS.SILENT (\\Seen)"
         } else {
             "-FLAGS.SILENT (\\Seen)"
         };
-        self.store(role, uids, op).await
+        self.store(name, uids, op).await
     }
 
-    pub async fn set_flagged(
-        &self,
-        role: FolderRole,
-        uids: &[u32],
-        flagged: bool,
-    ) -> MailResult<()> {
+    pub async fn set_flagged(&self, name: &str, uids: &[u32], flagged: bool) -> MailResult<()> {
         let op = if flagged {
             "+FLAGS.SILENT (\\Flagged)"
         } else {
             "-FLAGS.SILENT (\\Flagged)"
         };
-        self.store(role, uids, op).await
+        self.store(name, uids, op).await
     }
 
     /// MOVE when the server has it; otherwise COPY + \Deleted + (UID) EXPUNGE.
-    pub async fn move_to(&self, from: FolderRole, uids: &[u32], to: FolderRole) -> MailResult<()> {
+    pub async fn move_to(&self, source: &str, uids: &[u32], target: &str) -> MailResult<()> {
         if uids.is_empty() {
             return Ok(());
         }
-        let source = self.folder_name(from).await?;
-        let target = self.folder_name(to).await?;
         self.with_session(async |c| {
-            Self::select(c, &source).await?;
+            Self::select(c, source).await?;
             let set = uid_set(uids);
             if c.capabilities.contains("MOVE") {
-                timed(c.session.uid_mv(&set, quoted(&target)?))
+                timed(c.session.uid_mv(&set, quoted(target)?))
                     .await?
                     .map_err(imap_err)?;
             } else {
-                timed(c.session.uid_copy(&set, quoted(&target)?))
+                timed(c.session.uid_copy(&set, quoted(target)?))
                     .await?
                     .map_err(imap_err)?;
                 Self::expunge(c, &set).await?;
@@ -536,28 +512,23 @@ impl ImapClient {
     }
 
     /// Removes messages for good (deleting from Trash).
-    pub async fn delete_permanently(&self, role: FolderRole, uids: &[u32]) -> MailResult<()> {
+    pub async fn delete_permanently(&self, name: &str, uids: &[u32]) -> MailResult<()> {
         if uids.is_empty() {
             return Ok(());
         }
-        let name = self.folder_name(role).await?;
         self.with_session(async |c| {
-            Self::select(c, &name).await?;
+            Self::select(c, name).await?;
             Self::expunge(c, &uid_set(uids)).await
         })
         .await
     }
 
     /// Files a sent message in the Sent folder (\Seen).
-    pub async fn append_sent(&self, raw: &[u8]) -> MailResult<()> {
-        let name = self.folder_name(FolderRole::Sent).await?;
+    pub async fn append_sent(&self, name: &str, raw: &[u8]) -> MailResult<()> {
         self.with_session(async |c| {
-            timed(
-                c.session
-                    .append(quoted(&name)?, Some("(\\Seen)"), None, raw),
-            )
-            .await?
-            .map_err(imap_err)
+            timed(c.session.append(quoted(name)?, Some("(\\Seen)"), None, raw))
+                .await?
+                .map_err(imap_err)
         })
         .await
     }

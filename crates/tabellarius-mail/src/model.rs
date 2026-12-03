@@ -190,6 +190,128 @@ impl FolderRole {
     }
 }
 
+/// Local id of a mail folder (a row of the local store; never reused).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FolderId(pub i64);
+
+/// How the UI names a folder: the role (`"inbox"`, …) for role folders, so every account's inbox
+/// shares one key, and `"f<id>"` for any other folder (one account's folder).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FolderKey {
+    Role(FolderRole),
+    Custom(FolderId),
+}
+
+impl FolderKey {
+    pub fn parse(value: &str) -> Option<FolderKey> {
+        if let Some(role) = FolderRole::parse(value) {
+            return Some(FolderKey::Role(role));
+        }
+        let digits = value.strip_prefix('f')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .map(|id| FolderKey::Custom(FolderId(id)))
+    }
+}
+
+impl std::fmt::Display for FolderKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FolderKey::Role(role) => f.write_str(role.as_str()),
+            FolderKey::Custom(FolderId(id)) => write!(f, "f{id}"),
+        }
+    }
+}
+
+impl PartialEq<FolderRole> for FolderKey {
+    fn eq(&self, other: &FolderRole) -> bool {
+        *self == FolderKey::Role(*other)
+    }
+}
+
+impl Serialize for FolderKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for FolderKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        FolderKey::parse(&value).ok_or_else(|| serde::de::Error::custom("unknown folder"))
+    }
+}
+
+/// A folder of one account as the local store keeps it. `remote_id` is the IMAP mailbox path
+/// (as on the wire, modified UTF-7) or the Graph folder id; `None` for a folder that exists only
+/// on this PC (local drafts of an account without a server Drafts folder).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folder {
+    pub id: FolderId,
+    pub account_id: String,
+    pub role: Option<FolderRole>,
+    pub remote_id: Option<String>,
+    pub parent: Option<FolderId>,
+    /// Display name (decoded leaf name).
+    pub name: String,
+    /// IMAP hierarchy delimiter.
+    pub delimiter: Option<String>,
+    /// False for IMAP `\Noselect` parents: a tree node without messages.
+    pub selectable: bool,
+    pub subscribed: bool,
+    /// Last counts the server reported (`None` until known).
+    pub unread: Option<u32>,
+    pub total: Option<u32>,
+    /// Unix seconds of the last header sync (`None`: never synced).
+    pub last_synced_at: Option<i64>,
+}
+
+impl Folder {
+    pub fn key(&self) -> FolderKey {
+        match self.role {
+            Some(role) => FolderKey::Role(role),
+            None => FolderKey::Custom(self.id),
+        }
+    }
+}
+
+/// A folder as a server lists it (input of `Cache::reconcile_folders`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DiscoveredFolder {
+    pub remote_id: String,
+    pub parent_remote_id: Option<String>,
+    pub name: String,
+    pub delimiter: Option<String>,
+    pub role: Option<FolderRole>,
+    pub selectable: bool,
+    pub subscribed: bool,
+    pub unread: Option<u32>,
+    pub total: Option<u32>,
+}
+
+/// A folder for the UI (see "Mail engine" in docs/ARCHITECTURE.md). `parentKey` is resolved
+/// within the same account (role keys are shared by every account).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderDto {
+    pub key: FolderKey,
+    pub account_id: String,
+    pub role: Option<FolderRole>,
+    pub name: String,
+    pub parent_key: Option<FolderKey>,
+    pub selectable: bool,
+    pub subscribed: bool,
+    pub unread: Option<u32>,
+    pub total: Option<u32>,
+    /// Headers were synced at least once (custom folders sync when opened).
+    pub synced: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AccountStatus {
@@ -225,7 +347,7 @@ pub struct AddressDto {
 pub struct MessageDto {
     pub id: String,
     pub account_id: String,
-    pub folder: FolderRole,
+    pub folder: FolderKey,
     /// RFC 3339.
     pub date: String,
     pub from: AddressDto,
@@ -395,6 +517,32 @@ mod tests {
         assert!(has_scope(&granted, "Mail.Read"));
         assert!(has_scope(&granted, "user.read"));
         assert!(!has_scope(&granted, "Mail.ReadWrite"));
+    }
+
+    #[test]
+    fn folder_keys_are_roles_or_local_ids() {
+        assert_eq!(
+            FolderKey::parse("inbox"),
+            Some(FolderKey::Role(FolderRole::Inbox))
+        );
+        assert_eq!(
+            FolderKey::parse("f12"),
+            Some(FolderKey::Custom(FolderId(12)))
+        );
+        for bad in ["", "f", "f0", "f-1", "f1a", "F12", "12", "outbox", "f+1"] {
+            assert_eq!(FolderKey::parse(bad), None, "{bad}");
+        }
+        assert_eq!(FolderKey::Custom(FolderId(7)).to_string(), "f7");
+        assert_eq!(
+            serde_json::to_value(FolderKey::Role(FolderRole::Spam)).unwrap(),
+            "spam"
+        );
+        assert_eq!(
+            serde_json::from_value::<FolderKey>(serde_json::json!("f3")).unwrap(),
+            FolderKey::Custom(FolderId(3))
+        );
+        assert!(serde_json::from_value::<FolderKey>(serde_json::json!("nope")).is_err());
+        assert!(FolderKey::Role(FolderRole::Sent) == FolderRole::Sent);
     }
 
     #[test]

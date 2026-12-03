@@ -14,7 +14,8 @@ use std::sync::Arc;
 
 use tabellarius_mail::credentials::MemorySecretStore;
 use tabellarius_mail::model::{
-    AccountSyncProgress, DraftInput, FolderRole, ImapAccountInput, Security, ServerSettings,
+    AccountSyncProgress, DraftInput, FolderKey, FolderRole, ImapAccountInput, Security,
+    ServerSettings,
 };
 use tabellarius_mail::{Engine, EngineConfig, EngineEvents};
 
@@ -134,7 +135,7 @@ async fn greenmail_end_to_end() {
         .unwrap();
     assert_eq!(
         (archived.folder, archived.unread),
-        (FolderRole::Archive, false)
+        (FolderKey::Role(FolderRole::Archive), false)
     );
     println!("marked read and archived");
 
