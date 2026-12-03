@@ -687,3 +687,88 @@ async fn a_folder_sync_during_a_full_sync_waits_for_it() {
             .any(|c| c.contains("SELECT") && c.contains("Projects"))
     );
 }
+
+fn status_commands(s: &Setup) -> usize {
+    s.imap
+        .state
+        .lock()
+        .unwrap()
+        .log
+        .iter()
+        .filter(|c| c.starts_with("STATUS"))
+        .count()
+}
+
+#[tokio::test]
+async fn without_subscriptions_custom_folder_counts_are_not_asked_for() {
+    let s = setup().await;
+    {
+        let mut st = s.imap.state.lock().unwrap();
+        st.create("Projects");
+        st.refuse_lsub = true;
+    }
+    s.engine
+        .add_imap_account(input(&s, "app-password"))
+        .await
+        .unwrap();
+    s.engine.sync_all().await.unwrap();
+    let projects = s
+        .engine
+        .folders()
+        .unwrap()
+        .into_iter()
+        .find(|f| f.name == "Projects")
+        .unwrap();
+    assert!(
+        projects.subscribed,
+        "unknown subscriptions show every folder"
+    );
+    assert_eq!(
+        status_commands(&s),
+        0,
+        "every folder would count as subscribed"
+    );
+}
+
+#[tokio::test]
+async fn counts_are_asked_for_a_bounded_number_of_folders_per_round() {
+    let s = setup().await;
+    {
+        let mut st = s.imap.state.lock().unwrap();
+        for n in 0..70 {
+            st.create(&format!("Folder {n:02}"));
+        }
+    }
+    s.engine
+        .add_imap_account(input(&s, "app-password"))
+        .await
+        .unwrap();
+    s.engine.sync_all().await.unwrap();
+    let asked = status_commands(&s);
+    assert!(asked > 0 && asked <= 50, "{asked} STATUS commands");
+}
+
+#[tokio::test]
+async fn a_failed_folder_list_does_not_stop_the_sync() {
+    let s = setup().await;
+    s.engine
+        .add_imap_account(input(&s, "app-password"))
+        .await
+        .unwrap();
+    s.engine.sync_all().await.unwrap();
+    {
+        let mut st = s.imap.state.lock().unwrap();
+        st.refuse_list = true;
+        st.add(
+            "INBOX",
+            "From: B <b@example.org>\nSubject: New\nMessage-ID: <new@example.org>\n\nnew\n",
+            false,
+        );
+    }
+    let added = s.engine.sync_all().await.unwrap().added;
+    assert_eq!(added, 1);
+    assert_eq!(
+        s.engine.accounts()[0].status,
+        tabellarius_mail::model::AccountStatus::Connected
+    );
+}

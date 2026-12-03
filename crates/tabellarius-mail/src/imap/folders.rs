@@ -235,6 +235,7 @@ pub fn discover(entries: &[ListEntry], subscribed: Option<&HashSet<String>>) -> 
     FolderListing {
         folders: folders.into_values().collect(),
         complete: inbox_listed,
+        subscriptions_known: subscribed.is_some(),
     }
 }
 

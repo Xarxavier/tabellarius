@@ -191,14 +191,21 @@ impl ImapClient {
                     attributes: n.attributes().iter().map(attribute_text).collect(),
                 })
                 .collect();
-            // Subscriptions are a display hint: a server that refuses LSUB shows every folder.
+            // Every account has an INBOX: an empty answer is a refused or broken LIST (the
+            // library reports a NO, or a connection closed mid-answer, as no entries).
+            if entries.is_empty() {
+                return Err(MailError::protocol("the server listed no folders"));
+            }
+            // Subscriptions are a display hint: a server that refuses LSUB (or answers it with
+            // nothing, which is how a refusal reaches us) shows every folder.
             let subscribed: Option<HashSet<String>> =
                 match timed(c.session.lsub(Some(""), Some("*"))).await? {
                     Ok(stream) => stream
                         .try_collect::<Vec<_>>()
                         .await
                         .ok()
-                        .map(|names| names.iter().map(|n| n.name().to_string()).collect()),
+                        .map(|names| names.iter().map(|n| n.name().to_string()).collect())
+                        .filter(|names: &HashSet<String>| !names.is_empty()),
                     Err(_) => None,
                 };
             Ok(discover(&entries, subscribed.as_ref()))
@@ -207,14 +214,22 @@ impl ImapClient {
     }
 
     /// Unread and total messages of each mailbox (STATUS); folders the server refuses are left
-    /// out.
-    pub async fn folder_counts(&self, names: &[String]) -> MailResult<Vec<(String, u32, u32)>> {
+    /// out, and so are those left when `budget` runs out.
+    pub async fn folder_counts(
+        &self,
+        names: &[String],
+        budget: Duration,
+    ) -> MailResult<Vec<(String, u32, u32)>> {
         if names.is_empty() {
             return Ok(Vec::new());
         }
+        let deadline = std::time::Instant::now() + budget;
         self.with_session(async |c| {
             let mut out = Vec::new();
             for name in names {
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
                 if let Ok(status) =
                     timed(c.session.status(quoted(name)?, "(MESSAGES UNSEEN)")).await?
                 {

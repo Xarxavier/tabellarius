@@ -37,6 +37,10 @@ pub const POLL_EVERY: Duration = Duration::from_secs(3 * 60);
 /// How often background syncs list an account's folders again and ask the server for the
 /// custom folders' message counts (a full sync always lists them; counts stay throttled).
 pub const FOLDER_REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
+/// Custom folders asked for counts (IMAP STATUS) per round, taken in turn, and the time one
+/// round may take; the rest waits for the next round.
+const STATUS_PER_ROUND: usize = 50;
+const STATUS_BUDGET: Duration = Duration::from_secs(20);
 /// Delta pages per role folder and sync (100 messages each); bigger first syncs resume later.
 const ROLE_DELTA_PAGES: usize = 50;
 /// First sync of a custom folder: the newest IMAP headers kept, the Graph window in days and
@@ -120,6 +124,11 @@ pub struct Engine {
     folders_listed: StdMutex<HashMap<String, Instant>>,
     /// When each account's custom folder counts were last asked for.
     counts_fetched: StdMutex<HashMap<String, Instant>>,
+    /// IMAP accounts whose server did not say which folders are subscribed (every folder then
+    /// counts as subscribed, so their counts are not asked for in bulk).
+    subscriptions_unknown: StdMutex<HashSet<String>>,
+    /// Where each account's next round of STATUS commands starts.
+    status_cursor: StdMutex<HashMap<String, usize>>,
     /// Custom folders being synced now (see [`SyncingFolder`]).
     syncing: StdMutex<HashSet<FolderId>>,
     /// One lock per account: its full or background sync and the sync of one of its custom
@@ -259,6 +268,8 @@ impl Engine {
             watchers: StdMutex::new(HashMap::new()),
             folders_listed: StdMutex::new(HashMap::new()),
             counts_fetched: StdMutex::new(HashMap::new()),
+            subscriptions_unknown: StdMutex::new(HashSet::new()),
+            status_cursor: StdMutex::new(HashMap::new()),
             syncing: StdMutex::new(HashSet::new()),
             account_locks: StdMutex::new(HashMap::new()),
         }))
@@ -948,7 +959,9 @@ impl Engine {
     }
 
     /// Lists the IMAP account's folders into the store when asked (`force`), when the list is
-    /// old, or when the store has no inbox for it yet.
+    /// old, or when the store has no inbox for it yet. A failed listing keeps the stored folders
+    /// (and waits `FOLDER_REFRESH_EVERY` before a background sync tries again); it is an error
+    /// only while the account has no folders yet.
     async fn refresh_imap_folders(
         &self,
         account: &AccountConfig,
@@ -963,7 +976,23 @@ impl Engine {
             return Ok(());
         }
         let started = Instant::now();
-        let listing = client.list_folders().await?;
+        let listing = match client.list_folders().await {
+            Ok(listing) => listing,
+            Err(e) if known => {
+                tracing::info!("folder list unavailable: {}", e.code);
+                mark_done(&self.folders_listed, &account.id);
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        {
+            let mut unknown = self.subscriptions_unknown.lock().expect("subscriptions");
+            if listing.subscriptions_known {
+                unknown.remove(&account.id);
+            } else {
+                unknown.insert(account.id.clone());
+            }
+        }
         let report = self
             .cache
             .reconcile_folders(&account.id, &listing, now_secs())?;
@@ -973,12 +1002,22 @@ impl Engine {
     }
 
     /// Unread/total counts of the subscribed custom folders (STATUS), at most every
-    /// `FOLDER_REFRESH_EVERY`; failures only leave the old counts.
+    /// `FOLDER_REFRESH_EVERY`, `STATUS_PER_ROUND` folders in turn within `STATUS_BUDGET`; none
+    /// when the server did not say which folders are subscribed (a custom folder still gets its
+    /// counts when opened). Failures only leave the old counts.
     async fn refresh_imap_counts(&self, account: &AccountConfig, client: &ImapClient) {
         if !due(&self.counts_fetched, &account.id) {
             return;
         }
         mark_done(&self.counts_fetched, &account.id);
+        if self
+            .subscriptions_unknown
+            .lock()
+            .expect("subscriptions")
+            .contains(&account.id)
+        {
+            return;
+        }
         let Ok(folders) = self.account_folders(&account.id) else {
             return;
         };
@@ -986,8 +1025,21 @@ impl Engine {
             .iter()
             .filter(|f| f.role.is_none() && f.selectable && f.subscribed && f.remote_id.is_some())
             .collect();
-        let names: Vec<String> = custom.iter().filter_map(|f| f.remote_id.clone()).collect();
-        match client.folder_counts(&names).await {
+        let names: Vec<String> = {
+            let mut cursors = self.status_cursor.lock().expect("status cursor");
+            let cursor = cursors.entry(account.id.clone()).or_default();
+            let start = if *cursor < custom.len() { *cursor } else { 0 };
+            let round: Vec<String> = custom
+                .iter()
+                .cycle()
+                .skip(start)
+                .take(custom.len().min(STATUS_PER_ROUND))
+                .filter_map(|f| f.remote_id.clone())
+                .collect();
+            *cursor = start + round.len();
+            round
+        };
+        match client.folder_counts(&names, STATUS_BUDGET).await {
             Ok(counts) => {
                 for (name, unread, total) in counts {
                     if let Some(f) = custom
@@ -1311,7 +1363,9 @@ impl Engine {
                         |_, _| {},
                     )
                     .await?;
-                if let Ok(counts) = client.folder_counts(&[remote.to_string()]).await
+                if let Ok(counts) = client
+                    .folder_counts(&[remote.to_string()], STATUS_BUDGET)
+                    .await
                     && let Some((_, unread, total)) = counts.first()
                 {
                     self.cache.set_folder_counts(id, *unread, *total)?;

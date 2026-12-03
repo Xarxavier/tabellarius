@@ -301,6 +301,9 @@ pub struct FolderListing {
     /// True only when the server's own answer named the inbox and was not cut at a limit: an
     /// incomplete listing adds and updates folders but never marks any as gone.
     pub complete: bool,
+    /// False when the server did not say which folders are subscribed (IMAP without an LSUB
+    /// answer): every folder then counts as subscribed.
+    pub subscriptions_known: bool,
 }
 
 /// What one `Cache::reconcile_folders` did (counts only, for the diagnostic log).

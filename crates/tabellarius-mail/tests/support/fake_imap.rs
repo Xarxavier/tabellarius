@@ -39,6 +39,10 @@ pub struct State {
     pub noselect: BTreeSet<String>,
     /// Header fetches answered before the connection drops on the next one (`None`: never).
     pub header_fetches_left: Option<usize>,
+    /// LSUB answers BAD (a server without subscriptions).
+    pub refuse_lsub: bool,
+    /// The connection drops on LIST.
+    pub refuse_list: bool,
 }
 
 impl State {
@@ -125,6 +129,8 @@ impl FakeImap {
             unsubscribed: BTreeSet::new(),
             noselect: BTreeSet::new(),
             header_fetches_left: None,
+            refuse_lsub: false,
+            refuse_list: false,
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -229,6 +235,19 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) -> std::
         } else if upper.starts_with("LIST") || upper.starts_with("LSUB") {
             let lsub = upper.starts_with("LSUB");
             let verb = if lsub { "LSUB" } else { "LIST" };
+            let refused = {
+                let s = state.lock().unwrap();
+                if lsub { s.refuse_lsub } else { s.refuse_list }
+            };
+            if refused && !lsub {
+                // The connection drops while listing.
+                return Ok(());
+            }
+            if refused {
+                out.extend_from_slice(format!("{tag} NO {verb} refused\r\n").as_bytes());
+                write.write_all(&out).await?;
+                continue;
+            }
             let s = state.lock().unwrap();
             for (name, f) in &s.folders {
                 if lsub && s.unsubscribed.contains(name) {

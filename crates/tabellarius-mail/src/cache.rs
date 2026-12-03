@@ -1608,6 +1608,7 @@ mod tests {
             let listing = FolderListing {
                 folders: folders.to_vec(),
                 complete,
+                subscriptions_known: true,
             };
             self.reconcile_folders(account, &listing, now)
         }

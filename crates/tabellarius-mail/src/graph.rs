@@ -173,6 +173,7 @@ pub fn discover(tree: &GraphFolderTree, roles: &HashMap<FolderRole, String>) -> 
     FolderListing {
         folders: out,
         complete: inbox_listed && !tree.truncated,
+        subscriptions_known: true,
     }
 }
 
