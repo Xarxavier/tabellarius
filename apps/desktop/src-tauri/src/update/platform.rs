@@ -1,21 +1,31 @@
-//! The Windows side of the updater: package identity (Store installs), the Windows notification,
-//! the file swap into the `/install.ps1` folder and the restart. Other platforms never update
-//! themselves.
+//! The Windows side of the updater: package identity (Store installs), free disk space, the
+//! Windows notification, and the [`Installer`] that updates the `/install.ps1` copy (staging and
+//! swap in `install.rs`, handoff to the new version in `handoff.rs`). Other platforms never
+//! update themselves.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::error::{UpdateError, codes};
-use super::install::{self, EXE_NAME};
+use super::handoff::{self, HandoffHost, Launched};
+use super::install::{self, EXE_NAME, RealFs, Recovery, UpdateLock};
 use super::service::{Installer, Notifier};
+use crate::mail::MailState;
 
-/// Passed to the new version after an update, so it first waits for this one to exit.
+/// Passed to the new version after an update, followed by the update's tag.
 pub const UPDATED_ARG: &str = "--updated";
 /// Asks the UI to bring the update banner into view (the notification was clicked).
 pub const EVENT_FOCUS: &str = "update://focus";
 /// Uninstall entry written by `/install.ps1` (Settings > Apps).
 const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Tabellarius";
+/// How long the new version keeps trying to remove the replaced files while the previous
+/// version exits.
+const CLEAN_UP_WITHIN: Duration = Duration::from_secs(60);
+const CLEAN_UP_EVERY: Duration = Duration::from_millis(500);
+const BYTES_PER_KIB: u64 = 1024;
 
 /// True when the app runs with a package identity (installed from the Microsoft Store as MSIX):
 /// the Store updates it, so the app never checks or replaces itself.
@@ -27,6 +37,20 @@ pub fn is_packaged() -> bool {
 #[cfg(not(windows))]
 pub fn is_packaged() -> bool {
     false
+}
+
+/// The tag after `--updated`, when this run was started by an update.
+pub fn updated_tag(args: impl IntoIterator<Item = std::ffi::OsString>) -> Option<String> {
+    let mut args = args.into_iter().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == UPDATED_ARG {
+            return args
+                .next()
+                .and_then(|tag| tag.into_string().ok())
+                .filter(|tag| install::is_tag(tag));
+        }
+    }
+    None
 }
 
 /// `%LOCALAPPDATA%\Programs\Tabellarius` (Windows only).
@@ -50,6 +74,40 @@ pub fn focus_main_window(app: &AppHandle) {
     let _ = app.emit(EVENT_FOCUS, ());
 }
 
+/// Free bytes for the current user on the volume of `dir`.
+#[cfg(windows)]
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    native::free_bytes(dir)
+}
+
+#[cfg(not(windows))]
+pub fn free_bytes(_dir: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod native {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows::core::PCWSTR;
+
+    pub fn free_bytes(dir: &Path) -> Option<u64> {
+        let wide: Vec<u16> = dir
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free = 0u64;
+        // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call, and `free`
+        // is a valid u64 the call writes to; the other outputs are not requested.
+        unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut free), None, None) }.ok()?;
+        Some(free)
+    }
+}
+
 /// Runs a system tool without a console window; returns whether it succeeded.
 #[cfg(windows)]
 fn run_quietly(program: &str, args: &[&str]) -> bool {
@@ -65,20 +123,43 @@ fn run_quietly(program: &str, args: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// The copy installed by `/install.ps1` replacing itself (see `install.rs`).
+/// Sets one value under `key` in the current user's registry (best effort).
+#[cfg(windows)]
+fn reg_set(key: &str, name: &str, kind: &str, data: &str) -> bool {
+    run_quietly(
+        "reg.exe",
+        &["add", key, "/v", name, "/t", kind, "/d", data, "/f"],
+    )
+}
+
+/// A swapped update waiting for the handoff.
+struct Pending {
+    tag: String,
+    to: String,
+    /// Held until the update is committed or rolled back.
+    _lock: UpdateLock,
+}
+
+/// The copy installed by `/install.ps1` replacing itself.
 pub struct PortableInstaller {
     pub app: AppHandle,
     /// `None` off Windows or without `%LOCALAPPDATA%`.
     pub install_dir: Option<PathBuf>,
     pub current_exe: Option<PathBuf>,
+    pub data_dir: PathBuf,
+    pub current_version: String,
+    pending: Mutex<Option<Pending>>,
 }
 
 impl PortableInstaller {
-    pub fn new(app: AppHandle) -> Self {
+    pub fn new(app: AppHandle, data_dir: PathBuf, current_version: String) -> Self {
         Self {
             app,
             install_dir: installer_dir(),
             current_exe: std::env::current_exe().ok(),
+            data_dir,
+            current_version,
+            pending: Mutex::new(None),
         }
     }
 
@@ -90,17 +171,31 @@ impl PortableInstaller {
         })
     }
 
-    /// Removes the files the previous update replaced. With `after_update`, first waits (up to
-    /// 15 s) for the previous process to exit.
-    pub fn clean_up(&self, after_update: bool) {
+    fn not_installed() -> UpdateError {
+        UpdateError::new(codes::NOT_INSTALLED, "This copy cannot update itself")
+    }
+
+    /// On every start: finishes an interrupted update and removes leftovers (never waits).
+    /// `updated_tag`: this run was started by that update; its replaced files are removed in the
+    /// background once the previous version has committed it and exited.
+    pub fn recover(&self, updated_tag: Option<&str>) -> Recovery {
         let Some(dir) = self.dir() else {
-            return;
+            return Recovery::Clean;
         };
-        if after_update {
-            install::wait_for_previous_process(dir, std::time::Duration::from_secs(15));
-        } else {
-            install::remove_old_files(dir);
+        let recovery = install::recover(dir, updated_tag, &RealFs);
+        if updated_tag.is_some() {
+            let dir = dir.to_owned();
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                while started.elapsed() < CLEAN_UP_WITHIN {
+                    if !dir.join(install::JOURNAL).exists() && install::sweep(&dir) == 0 {
+                        return;
+                    }
+                    std::thread::sleep(CLEAN_UP_EVERY);
+                }
+            });
         }
+        recovery
     }
 
     /// Keeps Settings > Apps showing the installed version, as `/install.ps1` does (only when its
@@ -110,42 +205,39 @@ impl PortableInstaller {
         if !run_quietly("reg.exe", &["query", UNINSTALL_KEY]) {
             return;
         }
-        let _ = run_quietly(
-            "reg.exe",
-            &[
-                "add",
-                UNINSTALL_KEY,
-                "/v",
-                "DisplayVersion",
-                "/t",
-                "REG_SZ",
-                "/d",
-                version,
-                "/f",
-            ],
-        );
+        reg_set(UNINSTALL_KEY, "DisplayVersion", "REG_SZ", version);
         if let Ok(meta) = std::fs::metadata(dir.join(EXE_NAME)) {
-            let kib = meta.len().div_ceil(1024).to_string();
-            let _ = run_quietly(
-                "reg.exe",
-                &[
-                    "add",
-                    UNINSTALL_KEY,
-                    "/v",
-                    "EstimatedSize",
-                    "/t",
-                    "REG_DWORD",
-                    "/d",
-                    &kib,
-                    "/f",
-                ],
-            );
+            let kib = meta.len().div_ceil(BYTES_PER_KIB).to_string();
+            reg_set(UNINSTALL_KEY, "EstimatedSize", "REG_DWORD", &kib);
         }
     }
 
     #[cfg(not(windows))]
     fn update_uninstall_entry(&self, _version: &str, _dir: &Path) {
-        let _ = UNINSTALL_KEY;
+        let _ = (UNINSTALL_KEY, BYTES_PER_KIB);
+    }
+}
+
+/// The running app as the handoff sees it.
+struct AppHost<'a> {
+    app: &'a AppHandle,
+    dir: &'a Path,
+}
+
+impl HandoffHost for AppHost<'_> {
+    fn pause_mail(&self) {
+        self.app.state::<MailState>().pause();
+    }
+    fn resume_mail(&self) {
+        self.app.state::<MailState>().resume();
+    }
+    fn launch(&self, tag: &str) -> std::io::Result<Box<dyn Launched>> {
+        let child = std::process::Command::new(self.dir.join(EXE_NAME))
+            .arg(UPDATED_ARG)
+            .arg(tag)
+            .current_dir(self.dir)
+            .spawn()?;
+        Ok(Box::new(child))
     }
 }
 
@@ -154,32 +246,48 @@ impl Installer for PortableInstaller {
         self.dir().is_some()
     }
 
-    fn install(&self, zip: &Path, work: &Path, version: &str) -> Result<(), UpdateError> {
-        let dir = self.dir().ok_or_else(|| {
-            UpdateError::new(codes::NOT_INSTALLED, "This copy cannot update itself")
-        })?;
-        let files = install::extract(zip, work)?;
-        install::swap_in(dir, work, &files)?;
-        self.update_uninstall_entry(version, dir);
+    fn free_bytes(&self, dir: &Path) -> Option<u64> {
+        free_bytes(dir)
+    }
+
+    fn install(&self, zip: &Path, version: &str) -> Result<(), UpdateError> {
+        let dir = self.dir().ok_or_else(Self::not_installed)?;
+        let lock = install::try_update_lock(dir)
+            .ok_or_else(|| UpdateError::new(codes::BUSY, "An update is already running"))?;
+        let staged = install::stage(zip, dir, &free_bytes)?;
+        let journal = install::swap(dir, &staged, &self.current_version, version, &RealFs)?;
+        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(Pending {
+            tag: journal.tag,
+            to: version.to_owned(),
+            _lock: lock,
+        });
         Ok(())
     }
 
-    fn restart(&self) -> Result<(), UpdateError> {
-        let dir = self.dir().ok_or_else(|| {
-            UpdateError::new(codes::NOT_INSTALLED, "This copy cannot update itself")
-        })?;
-        std::process::Command::new(dir.join(EXE_NAME))
-            .arg(UPDATED_ARG)
-            .current_dir(dir)
-            .spawn()
-            .map_err(|_| {
-                UpdateError::new(
-                    codes::RESTART_FAILED,
-                    "The new version is installed; start Tabellarius again to use it",
-                )
-            })?;
-        // Runs the normal exit (statistics `close`, mail engine shutdown); the new process
-        // waits for it before opening the mail store.
+    fn hand_over(&self) -> Result<(), UpdateError> {
+        let dir = self.dir().ok_or_else(Self::not_installed)?;
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or_else(|| UpdateError::new(codes::NOT_AVAILABLE, "No update is installed"))?;
+        let host = AppHost {
+            app: &self.app,
+            dir,
+        };
+        handoff::hand_over(
+            dir,
+            &self.data_dir,
+            &pending.tag,
+            handoff::CONFIRM_WITHIN,
+            &host,
+            &RealFs,
+        )?;
+        self.update_uninstall_entry(&pending.to, dir);
+        drop(pending);
+        // The normal exit (statistics `close`, mail engine shutdown); exiting releases the mail
+        // store lock the new version is waiting for.
         self.app.exit(0);
         Ok(())
     }
@@ -268,41 +376,31 @@ mod toast {
 
 impl Notifier for ToastNotifier {
     #[cfg(windows)]
-    fn notify(&self, version: &str) {
+    fn notify(&self, version: &str) -> bool {
         // The id is the fixed app identifier (letters, digits and dots).
         if !self
             .app_id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '.')
         {
-            return;
+            return false;
         }
         let key = format!(r"HKCU\Software\Classes\AppUserModelId\{}", self.app_id);
-        let _ = run_quietly(
-            "reg.exe",
-            &[
-                "add",
-                &key,
-                "/v",
-                "DisplayName",
-                "/t",
-                "REG_SZ",
-                "/d",
-                "Tabellarius",
-                "/f",
-            ],
-        );
-        if toast::show(&self.app, &self.app_id, &toast_xml(version, self.spanish)).is_err() {
+        reg_set(&key, "DisplayName", "REG_SZ", "Tabellarius");
+        let shown = toast::show(&self.app, &self.app_id, &toast_xml(version, self.spanish)).is_ok();
+        if !shown {
             tracing::info!(
                 code = "tabUpdateNotificationFailed",
                 "update notification not shown"
             );
         }
+        shown
     }
 
     #[cfg(not(windows))]
-    fn notify(&self, _version: &str) {
+    fn notify(&self, _version: &str) -> bool {
         let _ = (&self.app, &self.app_id, self.spanish);
+        false
     }
 }
 
@@ -316,6 +414,28 @@ mod tests {
         assert!(xml.contains("<text>Tabellarius 0.4.0 is available</text>"));
         assert!(toast_xml("0.4.0", true).contains("está disponible"));
         assert_eq!(xml_escape("a<b>&\"'"), "a&lt;b&gt;&amp;&quot;&apos;");
+    }
+
+    #[test]
+    fn the_update_tag_is_read_from_the_arguments() {
+        let tag = "0123456789abcdef0123456789abcdef";
+        let args = |list: &[&str]| {
+            list.iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            updated_tag(args(&["Tabellarius.exe", UPDATED_ARG, tag])).as_deref(),
+            Some(tag)
+        );
+        for bad in [
+            args(&["Tabellarius.exe"]),
+            args(&["Tabellarius.exe", UPDATED_ARG]),
+            args(&["Tabellarius.exe", UPDATED_ARG, "..\\x"]),
+            args(&[UPDATED_ARG, tag]),
+        ] {
+            assert_eq!(updated_tag(bad.clone()), None, "{bad:?}");
+        }
     }
 
     #[test]

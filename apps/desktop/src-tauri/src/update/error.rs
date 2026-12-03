@@ -13,7 +13,11 @@ pub mod codes {
     pub const NOT_INSTALLED: &str = "tabUpdateNotInstalled";
     pub const BUSY: &str = "tabUpdateBusy";
     pub const INSTALL_FAILED: &str = "tabUpdateInstallFailed";
+    /// The new version did not start (or never confirmed it did); the previous one was put back.
     pub const RESTART_FAILED: &str = "tabUpdateRestartFailed";
+    /// An interrupted update could not be undone; the journal is kept for the next start.
+    pub const ROLLBACK_FAILED: &str = "tabUpdateRollbackFailed";
+    pub const NO_SPACE: &str = "tabUpdateNoSpace";
 }
 
 /// How update commands reject: `{ code, message }`, like the mail commands. Messages never carry

@@ -1,17 +1,19 @@
 import {
+  afterNextRender,
   ChangeDetectionStrategy,
   Component,
   computed,
   effect,
   ElementRef,
   inject,
+  Injector,
   untracked,
   viewChild,
 } from '@angular/core';
 import { Icon } from '@tab/ui';
 
 import { I18n, MessageKey, TPipe } from '../i18n';
-import { UpdateService } from './update.service';
+import { UpdateNotice, UpdateService } from './update.service';
 
 /** Failure codes with their own wording; anything else gets the generic text. */
 const FAILURE_TEXT: Readonly<Record<string, MessageKey>> = {
@@ -20,22 +22,33 @@ const FAILURE_TEXT: Readonly<Record<string, MessageKey>> = {
   tabUpdateNetwork: 'update.failedNetwork',
   tabUpdateHttpStatus: 'update.failedNetwork',
   tabUpdateRestartFailed: 'update.failedRestart',
+  tabUpdateRollbackFailed: 'update.failedRollback',
+  tabUpdateNoSpace: 'update.failedSpace',
+};
+
+const HEADINGS: Readonly<Record<UpdateNotice, MessageKey>> = {
+  available: 'update.available',
+  rollbackFailed: 'update.attention',
+  checkFailing: 'update.cantCheck',
 };
 
 /**
  * "Tabellarius x.y.z is available" banner under the title bar: "Update now" (download, verify,
  * install, restart; progress and errors shown here) and "Later" (hides it for this version).
- * Copies not installed with the installer only get the hint to run it again.
+ * Copies not installed with the installer only get the hint to run it again. It also says when
+ * an interrupted update could not be undone, and, quietly, when updates could not be checked
+ * for about a day.
  */
 @Component({
   selector: 'tab-update-banner',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [Icon, TPipe],
   template: `
-    @if (update.visible() && update.status(); as s) {
+    @if (update.notice() && update.status(); as s) {
       <section
         #banner
         class="glass edge update-banner"
+        [class.is-quiet]="update.notice() === 'checkFailing'"
         role="region"
         tabindex="-1"
         [attr.aria-label]="'update.label' | t"
@@ -43,7 +56,7 @@ const FAILURE_TEXT: Readonly<Record<string, MessageKey>> = {
       >
         <span class="ub-icon" aria-hidden="true"><tab-icon name="download" /></span>
         <div class="ub-text">
-          <h2>{{ 'update.available' | t: { v: s.available ?? '' } }}</h2>
+          <h2>{{ heading() | t: { v: s.available ?? '' } }}</h2>
           <p role="status">{{ detail() }}</p>
           @if (percent(); as p) {
             <div
@@ -59,12 +72,12 @@ const FAILURE_TEXT: Readonly<Record<string, MessageKey>> = {
           }
         </div>
         <div class="ub-actions">
-          @if (s.canInstall && !update.busy()) {
+          @if (s.available && s.canInstall && !update.busy()) {
             <button #primary class="btn btn-primary" type="button" (click)="update.install()">
               {{ (s.phase.state === 'failed' ? 'update.retry' : 'update.now') | t }}
             </button>
           }
-          @if (!update.busy()) {
+          @if (!update.busy() && update.notice() !== 'rollbackFailed') {
             <button class="btn btn-quiet" type="button" (click)="update.later()">
               {{ 'update.later' | t }}
             </button>
@@ -88,6 +101,12 @@ const FAILURE_TEXT: Readonly<Record<string, MessageKey>> = {
     }
     .update-banner:focus {
       outline: none;
+    }
+    .update-banner.is-quiet {
+      padding-block: 8px;
+    }
+    .update-banner.is-quiet .ub-icon {
+      color: var(--hud-text-2);
     }
     .ub-icon {
       width: var(--hud-icon-button);
@@ -127,6 +146,7 @@ const FAILURE_TEXT: Readonly<Record<string, MessageKey>> = {
 export class UpdateBanner {
   protected readonly update = inject(UpdateService);
   private readonly i18n = inject(I18n);
+  private readonly injector = inject(Injector);
   private readonly banner = viewChild<ElementRef<HTMLElement>>('banner');
   private readonly primary = viewChild<ElementRef<HTMLButtonElement>>('primary');
 
@@ -140,9 +160,12 @@ export class UpdateBanner {
     );
   });
 
+  protected readonly heading = computed(() => HEADINGS[this.update.notice() ?? 'available']);
+
   protected readonly detail = computed(() => {
     const s = this.update.status();
     if (!s) return '';
+    if (this.update.notice() === 'checkFailing') return this.i18n.t('update.cantCheckDetail');
     switch (s.phase.state) {
       case 'downloading':
         return this.i18n.t('update.downloading', { p: this.percent() ?? 0 });
@@ -160,12 +183,13 @@ export class UpdateBanner {
   });
 
   constructor() {
-    // The notification was clicked: move focus to the banner's main action.
+    // The notification was clicked: move focus to the banner's main action once it is rendered.
     effect(() => {
       if (!this.update.focusRequests()) return;
       untracked(() =>
-        requestAnimationFrame(() =>
-          (this.primary()?.nativeElement ?? this.banner()?.nativeElement)?.focus(),
+        afterNextRender(
+          () => (this.primary()?.nativeElement ?? this.banner()?.nativeElement)?.focus(),
+          { injector: this.injector },
         ),
       );
     });

@@ -166,8 +166,11 @@ pub(crate) mod tests {
     }
 
     impl FakeFetcher {
+        /// Serves `body` at `url` from now on (replacing what was served there).
         pub fn serve(&self, url: &str, body: Result<Vec<u8>, UpdateError>) {
-            self.bodies.lock().unwrap().push((url.to_owned(), body));
+            let mut bodies = self.bodies.lock().unwrap();
+            bodies.retain(|(u, _)| u != url);
+            bodies.push((url.to_owned(), body));
         }
 
         pub fn requests(&self) -> Vec<String> {

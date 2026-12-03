@@ -87,7 +87,10 @@ export abstract class MailStore {
   /** False until accounts and messages have been read the first time. */
   readonly loaded: Signal<boolean> = signal(true).asReadonly();
 
-  /** Resolves once the first load has finished (successfully or not). */
+  /** True while the desktop side is still opening the mail store (another copy holds it). */
+  readonly starting: Signal<boolean> = signal(false).asReadonly();
+
+  /** Resolves once the first load has finished (successfully or not; not while starting). */
   ready(): Promise<void> {
     return Promise.resolve();
   }

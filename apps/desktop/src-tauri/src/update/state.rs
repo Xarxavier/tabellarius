@@ -1,6 +1,6 @@
 //! What the updater remembers between runs (`update.json` in the app's local data folder):
-//! the last version announced with a Windows notification and the version whose banner the user
-//! dismissed. Nothing else, and nothing that is ever sent.
+//! the last version announced with a Windows notification, the version whose banner the user
+//! dismissed and how many checks in a row failed. Nothing else, and nothing that is ever sent.
 
 use std::fs;
 use std::path::Path;
@@ -16,6 +16,8 @@ pub struct UpdateState {
     pub notified: Option<String>,
     /// The version whose banner the user put off with "Later".
     pub dismissed: Option<String>,
+    /// Consecutive failed checks (reset by a successful one).
+    pub failed_checks: u32,
 }
 
 impl UpdateState {
@@ -81,6 +83,7 @@ mod tests {
         let state = UpdateState {
             notified: Some("0.3.0".into()),
             dismissed: None,
+            failed_checks: 2,
         };
         state.save(dir.path()).unwrap();
         assert_eq!(UpdateState::load(dir.path()), state);

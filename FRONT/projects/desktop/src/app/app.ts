@@ -131,6 +131,7 @@ export class App {
   protected readonly paletteItems = computed(() => this.paletteEntries().map((e) => e.item));
 
   protected readonly syncLabel = computed(() => {
+    if (this.store.starting()) return this.i18n.t('shell.openingMail');
     if (this.sync.syncing()) return this.i18n.t('shell.syncing');
     const at = this.sync.lastSyncedAt();
     if (!at) return this.i18n.t('shell.notSynced');

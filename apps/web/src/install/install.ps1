@@ -344,6 +344,12 @@ param(
                     Start-Sleep -Seconds 1
                 }
             }
+            # A fresh copy supersedes an interrupted in-app update: drop its journal (so the app
+            # never rolls back over this install) and its tagged leftover files.
+            Remove-Item -LiteralPath (Join-Path $InstallDir 'update.pending') -Force -ErrorAction SilentlyContinue
+            Get-ChildItem -LiteralPath $InstallDir -File -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -cmatch '\.[0-9a-f]{32}\.(old|new)$' } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
             if (-not (Test-Path -LiteralPath $ExePath)) {
                 Write-Warn "$ExePath is missing after copying: it may have been quarantined."
                 Write-QuarantineHelp

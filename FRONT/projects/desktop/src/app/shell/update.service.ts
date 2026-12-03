@@ -21,8 +21,16 @@ export interface UpdateStatus {
   readonly dismissed: boolean;
   /** "Update now" can replace this copy (it was installed with the installer). */
   readonly canInstall: boolean;
+  /** Several checks in a row (about a day) could not reach the update server. */
+  readonly checkFailing: boolean;
   readonly phase: UpdatePhase;
 }
+
+/** What the banner is about. */
+export type UpdateNotice = 'available' | 'rollbackFailed' | 'checkFailing';
+
+/** An interrupted update could not be undone: shown even without a newer version. */
+export const ROLLBACK_FAILED = 'tabUpdateRollbackFailed';
 
 export const UPDATE_STATUS_EVENT = 'update://status';
 /** The Windows notification was clicked: bring the banner into view. */
@@ -39,19 +47,26 @@ export class UpdateService {
   readonly status = signal<UpdateStatus | null>(null);
   /** Bumped each time the notification is clicked. */
   readonly focusRequests = signal(0);
-  /** Shown again after "Later" when the user clicked the notification. */
+  /** Shown again after "Later" when the user clicked the notification (for that version). */
   private readonly forced = signal(false);
+  /** "Can't check for updates" hidden for this session. */
+  private readonly checkHintHidden = signal(false);
 
   readonly busy = computed(() => {
     const state = this.status()?.phase.state;
     return state === 'downloading' || state === 'installing' || state === 'restarting';
   });
 
-  readonly visible = computed(() => {
+  /** What the banner shows, or `null` when it is hidden. */
+  readonly notice = computed<UpdateNotice | null>(() => {
     const s = this.status();
-    if (!s || !s.enabled || !s.available) return false;
-    return !s.dismissed || this.forced() || this.busy();
+    if (!s || !s.enabled) return null;
+    if (s.phase.state === 'failed' && s.phase.code === ROLLBACK_FAILED) return 'rollbackFailed';
+    if (s.available) return !s.dismissed || this.forced() || this.busy() ? 'available' : null;
+    return s.checkFailing && !this.checkHintHidden() ? 'checkFailing' : null;
   });
+
+  readonly visible = computed(() => this.notice() !== null);
 
   constructor() {
     const unlisten: Unlisten[] = [];
@@ -62,7 +77,7 @@ export class UpdateService {
     });
     const keep = (u: Unlisten) => (destroyed ? u() : unlisten.push(u));
     void this.bridge
-      .listen<UpdateStatus>(UPDATE_STATUS_EVENT, (status) => this.status.set(status))
+      .listen<UpdateStatus>(UPDATE_STATUS_EVENT, (status) => this.apply(status))
       .then(keep, () => undefined);
     void this.bridge
       .listen<void>(UPDATE_FOCUS_EVENT, () => {
@@ -72,10 +87,16 @@ export class UpdateService {
       .then(keep, () => undefined);
     void this.bridge.invoke<UpdateStatus>('update_status').then(
       (status) => {
-        if (status && !this.status()) this.status.set(status);
+        if (status && !this.status()) this.apply(status);
       },
       () => undefined,
     );
+  }
+
+  /** A notification click brings back only the version it was about. */
+  private apply(status: UpdateStatus): void {
+    if (status.available !== this.status()?.available) this.forced.set(false);
+    this.status.set(status);
   }
 
   /** "Update now". Progress, errors and the restart arrive as status events. */
@@ -95,10 +116,13 @@ export class UpdateService {
   /** "Later": hides the banner for this version (a newer one shows it again). */
   async later(): Promise<void> {
     const version = this.status()?.available;
-    if (!version) return;
+    if (!version) {
+      this.checkHintHidden.set(true);
+      return;
+    }
     this.forced.set(false);
     try {
-      this.status.set(await this.bridge.invoke<UpdateStatus>('update_dismiss', { version }));
+      this.apply(await this.bridge.invoke<UpdateStatus>('update_dismiss', { version }));
     } catch {
       const current = this.status();
       if (current) this.status.set({ ...current, dismissed: true });

@@ -1,7 +1,7 @@
 //! Tauri commands and events over the mail engine (`tabellarius-mail`). Contract: "Mail engine"
 //! in docs/ARCHITECTURE.md. Errors reach the UI as `{ code, message }`.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use serde_json::Value;
 use tabellarius_mail::calendar::EventDraftInput;
@@ -15,19 +15,123 @@ use tabellarius_mail::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::store_lock::StoreLock;
+
 pub const EVENT_SYNC_PROGRESS: &str = "mail://sync-progress";
 pub const EVENT_MAIL_CHANGED: &str = "mail://changed";
 pub const EVENT_CALENDAR_CHANGED: &str = "calendar://changed";
 /// Windows could not sign in the account; the sign-in continues in the browser.
 pub const EVENT_SIGN_IN_FALLBACK: &str = "mail://sign-in-fallback";
 
-/// The engine, once it could be opened (a broken cache or credential store leaves `None` and
-/// every command answers the error).
-pub struct MailState(pub Result<Arc<Engine>, MailError>);
+/// Codes of the engine's own availability (mirrored in the UI's error catalog).
+pub mod codes {
+    /// The store is not open yet (waiting for another copy of the app to release it).
+    pub const STARTING: &str = "tabMailStarting";
+    /// Another copy of the app kept the store; this one never opens it.
+    pub const STORE_IN_USE: &str = "tabMailStoreInUse";
+    /// Paused while the app hands over to its new version.
+    pub const UPDATING: &str = "tabMailUpdating";
+}
+
+enum Slot {
+    Starting,
+    Open {
+        engine: Arc<Engine>,
+        _lock: StoreLock,
+    },
+    Paused {
+        engine: Arc<Engine>,
+        lock: StoreLock,
+    },
+    Failed(MailError),
+}
+
+/// The engine, once it could be opened (a broken cache or credential store leaves the error and
+/// every command answers it). Opened only while this process holds the store lock.
+pub struct MailState(RwLock<Slot>);
 
 impl MailState {
+    /// Waiting for the store lock.
+    pub fn starting() -> Self {
+        Self(RwLock::new(Slot::Starting))
+    }
+
+    fn slot(&self) -> std::sync::RwLockWriteGuard<'_, Slot> {
+        self.0.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The engine opened (or failed to open) under `lock`.
+    pub fn opened(&self, engine: MailResult<Arc<Engine>>, lock: StoreLock) {
+        *self.slot() = match engine {
+            Ok(engine) => Slot::Open {
+                engine,
+                _lock: lock,
+            },
+            Err(error) => Slot::Failed(error),
+        };
+    }
+
+    /// The store lock could not be taken: this copy never opens the store.
+    pub fn store_in_use(&self) {
+        *self.slot() = Slot::Failed(MailError::new(
+            codes::STORE_IN_USE,
+            "Another Tabellarius window is using your mail. Close it, then start Tabellarius again.",
+        ));
+    }
+
     fn engine(&self) -> MailResult<Arc<Engine>> {
-        self.0.clone()
+        match &*self.0.read().unwrap_or_else(PoisonError::into_inner) {
+            Slot::Open { engine, .. } => Ok(engine.clone()),
+            Slot::Starting => Err(MailError::new(
+                codes::STARTING,
+                "Tabellarius is still opening your mail.",
+            )),
+            Slot::Paused { .. } => Err(MailError::new(
+                codes::UPDATING,
+                "Tabellarius is restarting to finish the update.",
+            )),
+            Slot::Failed(error) => Err(error.clone()),
+        }
+    }
+
+    /// Stops background work and refuses commands (the update handoff); keeps the store lock.
+    pub fn pause(&self) {
+        let mut slot = self.slot();
+        *slot = match std::mem::replace(&mut *slot, Slot::Starting) {
+            Slot::Open { engine, _lock } => {
+                engine.shutdown();
+                Slot::Paused {
+                    engine,
+                    lock: _lock,
+                }
+            }
+            other => other,
+        };
+    }
+
+    /// Undoes [`MailState::pause`] (the handoff failed).
+    pub fn resume(&self) {
+        let mut slot = self.slot();
+        *slot = match std::mem::replace(&mut *slot, Slot::Starting) {
+            Slot::Paused { engine, lock } => {
+                tauri::async_runtime::spawn({
+                    let engine = engine.clone();
+                    async move { engine.start_watchers() }
+                });
+                Slot::Open {
+                    engine,
+                    _lock: lock,
+                }
+            }
+            other => other,
+        };
+    }
+
+    /// At exit: stops the engine's background work.
+    pub fn shutdown(&self) {
+        if let Slot::Open { engine, .. } | Slot::Paused { engine, .. } = &*self.slot() {
+            engine.shutdown();
+        }
     }
 }
 

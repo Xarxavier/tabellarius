@@ -10,13 +10,14 @@ pub mod locale;
 pub mod mail;
 pub mod privacy;
 pub mod stats;
+pub mod store_lock;
 pub mod update;
 pub mod wam;
 pub mod window_snap;
 
 use std::sync::Arc;
 
-use tauri::{Manager, RunEvent, State};
+use tauri::{Emitter, Manager, RunEvent, State};
 
 /// `stats_info`: whether this build sends statistics, the current setting and what is sent.
 #[tauri::command]
@@ -72,6 +73,36 @@ fn open_mail_engine(
     Ok(engine)
 }
 
+/// Opens the mail engine once this process holds the mail store lock (see `store_lock.rs`).
+/// Free (the usual case): at once. Held by another copy (the previous version finishing an
+/// update, or a second start): waits for it on a background thread, bounded, while mail
+/// commands answer "starting"; then opens the store or reports it as in use. Either way the UI
+/// is told to reload (`mail://changed`).
+fn open_mail_when_free(app: &tauri::AppHandle, dir: std::path::PathBuf, after_update: bool) {
+    if let Some(lock) = store_lock::try_acquire(&dir) {
+        app.state::<mail::MailState>()
+            .opened(open_mail_engine(app, dir), lock);
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let limit = if after_update {
+            store_lock::WAIT_AFTER_UPDATE
+        } else {
+            store_lock::WAIT_ON_START
+        };
+        let state = app.state::<mail::MailState>();
+        match store_lock::acquire(&dir, limit) {
+            Some(lock) => state.opened(open_mail_engine(&app, dir), lock),
+            None => {
+                tracing::info!(code = mail::codes::STORE_IN_USE, "mail store in use");
+                state.store_in_use();
+            }
+        }
+        let _ = app.emit(mail::EVENT_MAIL_CHANGED, ());
+    });
+}
+
 /// True only for `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/authorize?…` (parsed,
 /// scheme/host/port/path compared exactly; no credentials).
 fn is_sign_in_url(candidate: &str) -> bool {
@@ -91,8 +122,15 @@ fn is_sign_in_url(candidate: &str) -> bool {
 
 /// Starts the desktop app.
 pub fn run() {
-    let after_update = update::started_after_update();
+    let updated_tag = update::launched_by_update();
     let app = tauri::Builder::default()
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Finished
+            {
+                update::window_loaded(webview.app_handle());
+            }
+        })
         .setup(move |app| {
             // %LOCALAPPDATA%\<identifier> on Windows: per machine (an install id must not roam)
             // and writable when packaged as MSIX, where it is redirected into the package's
@@ -108,11 +146,11 @@ pub fn run() {
             let usage = stats::Stats::new(dir.clone(), transport, runtime);
             usage.start_if_enabled();
             app.manage(usage);
-            // Before the mail engine: after an update restart this waits for the previous
-            // process to exit, so two copies never open the mail store at once.
-            let updater = update::init(app.handle(), dir.clone(), after_update);
-            app.manage(update::UpdaterState(updater));
-            app.manage(mail::MailState(open_mail_engine(app.handle(), dir)));
+            // Before the mail engine: finishes or undoes an interrupted update (never waits).
+            let after_update = updated_tag.is_some();
+            app.manage(update::init(app.handle(), dir.clone(), updated_tag.clone()));
+            app.manage(mail::MailState::starting());
+            open_mail_when_free(app.handle(), dir, after_update);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -161,9 +199,7 @@ pub fn run() {
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             handle.state::<stats::Stats>().shutdown();
-            if let Ok(engine) = &handle.state::<mail::MailState>().0 {
-                engine.shutdown();
-            }
+            handle.state::<mail::MailState>().shutdown();
         }
     });
 }

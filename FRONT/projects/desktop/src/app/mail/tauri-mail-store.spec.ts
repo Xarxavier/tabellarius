@@ -90,6 +90,37 @@ describe('TauriMailStore', () => {
 
   afterEach(() => TestBed.inject(ToastService).clear());
 
+  it('waits quietly while the desktop side is still opening the mail store', async () => {
+    let opening = true;
+    bridge.handlers['mail_accounts'] = () => {
+      if (opening) throw { code: 'tabMailStarting', message: 'Still opening' };
+      return accounts;
+    };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: TauriBridge, useValue: bridge },
+        { provide: MailStore, useClass: TauriMailStore },
+        { provide: CLOCK, useValue: () => TEST_NOW },
+      ],
+    });
+    const store = TestBed.inject(MailStore);
+    let ready = false;
+    void store.ready().then(() => (ready = true));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(store.starting()).toBe(true);
+    expect(store.loaded()).toBe(false);
+    expect(ready).toBe(false);
+    expect(toastTexts()).toEqual([]);
+
+    // The store is open: the desktop side says so with `mail://changed`.
+    opening = false;
+    bridge.emit('mail://changed');
+    await store.ready();
+    expect(store.starting()).toBe(false);
+    expect(store.loaded()).toBe(true);
+    expect(store.accounts().map((a) => a.email)).toEqual(['you@example.com']);
+  });
+
   it('loads accounts and messages; bodies start as the preview', async () => {
     const store = await setUp();
     expect(store.loaded()).toBe(true);

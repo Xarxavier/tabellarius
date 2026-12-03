@@ -2,7 +2,7 @@
 //! "Update now". Platform pieces (Windows notification, file swap, restart) come in through
 //! the [`Notifier`] and [`Installer`] ports so the flow is tested without them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -20,27 +20,36 @@ use super::version::is_update;
 pub const FIRST_CHECK_AFTER: Duration = Duration::from_secs(30);
 /// Then every six hours while the app runs.
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
-/// Work folder under the app's local data folder (download and unpacked files).
+/// Work folder under the app's local data folder (the download).
 pub const WORK_DIR: &str = "updates";
+/// Consecutive failed checks after which the banner says updates cannot be checked (4 checks
+/// 6 hours apart: about a day).
+pub const FAILED_CHECKS_SHOWN_AFTER: u32 = 4;
+/// Free space kept on top of the download.
+const DOWNLOAD_SPACE_MARGIN: u64 = 64 * 1024 * 1024;
+/// Longest version accepted from the UI ("Later").
+const MAX_VERSION_LEN: usize = 64;
 
 /// Shows the Windows notification for a new version.
 pub trait Notifier: Send + Sync + 'static {
-    fn notify(&self, version: &str);
+    /// Whether the notification was shown.
+    fn notify(&self, version: &str) -> bool;
 }
 
-/// Puts a verified build in place and restarts into it.
+/// Puts a verified build in place and hands over to it.
 pub trait Installer: Send + Sync + 'static {
     /// Whether this copy can replace itself (it is the copy `/install.ps1` installed).
     fn can_install(&self) -> bool;
-    /// Unpacks `zip` (already verified) into `work` and swaps it into the install folder.
-    fn install(
-        &self,
-        zip: &std::path::Path,
-        work: &std::path::Path,
-        version: &str,
-    ) -> Result<(), UpdateError>;
-    /// Starts the new version and closes this one.
-    fn restart(&self) -> Result<(), UpdateError>;
+    /// Free bytes on the volume of `dir` (`None` when unknown).
+    fn free_bytes(&self, _dir: &Path) -> Option<u64> {
+        None
+    }
+    /// Stages `zip` (already verified) next to the installed files and swaps it in (journaled;
+    /// see `install.rs`).
+    fn install(&self, zip: &Path, version: &str) -> Result<(), UpdateError>;
+    /// Starts the new version and waits for it to confirm; then this process exits. On failure
+    /// the previous version is back in place and this process keeps running.
+    fn hand_over(&self) -> Result<(), UpdateError>;
 }
 
 /// Receives every status change (the Tauri side forwards it to the UI).
@@ -65,6 +74,16 @@ pub enum Phase {
     },
 }
 
+impl Phase {
+    /// An update is under way (download, install or handoff).
+    pub fn is_running(&self) -> bool {
+        matches!(
+            self,
+            Phase::Downloading { .. } | Phase::Installing | Phase::Restarting
+        )
+    }
+}
+
 /// What the banner shows (`update_status` and the `update://status` event).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +97,8 @@ pub struct UpdateStatus {
     pub dismissed: bool,
     /// "Update now" can replace this copy (else the banner says to run the installer again).
     pub can_install: bool,
+    /// The last [`FAILED_CHECKS_SHOWN_AFTER`] or more checks failed in a row.
+    pub check_failing: bool,
     pub phase: Phase,
 }
 
@@ -153,6 +174,7 @@ impl Updater {
                 .is_some_and(|v| inner.state.is_dismissed(v)),
             available,
             can_install: self.enabled() && self.installer.can_install(),
+            check_failing: self.enabled() && inner.state.failed_checks >= FAILED_CHECKS_SHOWN_AFTER,
             phase: inner.phase.clone(),
         }
     }
@@ -171,9 +193,30 @@ impl Updater {
         self.config.data_dir.join(WORK_DIR)
     }
 
-    /// Removes what an earlier update left behind (work folder, replaced files).
+    /// Removes what an earlier update left behind (the work folder).
     pub fn clean_up(&self) {
         let _ = std::fs::remove_dir_all(self.work_dir());
+    }
+
+    /// Shows a start-up recovery that could not undo an interrupted update.
+    pub fn report_failure(&self, error: &UpdateError) {
+        self.fail(error);
+    }
+
+    fn record_check(&self, inner: &mut Inner, ok: bool) {
+        let failed = if ok {
+            0
+        } else {
+            inner.state.failed_checks.saturating_add(1)
+        };
+        if failed != inner.state.failed_checks {
+            let was_shown = inner.state.failed_checks >= FAILED_CHECKS_SHOWN_AFTER;
+            inner.state.failed_checks = failed;
+            self.save(inner);
+            if was_shown != (failed >= FAILED_CHECKS_SHOWN_AFTER) {
+                self.publish(inner);
+            }
+        }
     }
 
     /// One check: fetches the manifest and, when it announces a newer version, shows it (and
@@ -182,7 +225,10 @@ impl Updater {
         let Some(url) = self.config.manifest_url.as_ref().filter(|_| self.enabled()) else {
             return Ok(None);
         };
-        let manifest = match fetch_manifest(self.fetcher.as_ref(), url).await {
+        let fetched = fetch_manifest(self.fetcher.as_ref(), url).await;
+        let mut inner = self.inner();
+        self.record_check(&mut inner, fetched.is_ok());
+        let manifest = match fetched {
             Ok(manifest) => manifest,
             Err(error) => {
                 tracing::info!(code = error.code, "update check failed");
@@ -190,11 +236,7 @@ impl Updater {
             }
         };
         let newer = is_update(&self.config.current_version, &manifest.version);
-        let mut inner = self.inner();
-        if matches!(
-            inner.phase,
-            Phase::Downloading { .. } | Phase::Installing | Phase::Restarting
-        ) {
+        if inner.phase.is_running() {
             // An update is under way: keep its manifest.
             return Ok(inner.available.as_ref().map(|m| m.version.clone()));
         }
@@ -206,10 +248,10 @@ impl Updater {
         let version = manifest.version.clone();
         let changed = inner.available.as_ref() != Some(&manifest);
         inner.available = Some(manifest);
-        if inner.state.should_notify(&version) {
+        // Remembered only once shown, so a failed notification is tried again next check.
+        if inner.state.should_notify(&version) && self.notifier.notify(&version) {
             inner.state.notified = Some(version.clone());
             self.save(&inner);
-            self.notifier.notify(&version);
         }
         if changed {
             tracing::info!("update available");
@@ -221,10 +263,12 @@ impl Updater {
     /// "Later": hides the banner for this version (a newer one shows it again).
     pub fn dismiss(&self, version: &str) -> UpdateStatus {
         let mut inner = self.inner();
-        if inner
-            .available
-            .as_ref()
-            .is_some_and(|m| m.version == version)
+        let valid = version.len() <= MAX_VERSION_LEN && semver::Version::parse(version).is_ok();
+        if valid
+            && inner
+                .available
+                .as_ref()
+                .is_some_and(|m| m.version == version)
         {
             inner.state.dismissed = Some(version.to_owned());
             if matches!(inner.phase, Phase::Failed { .. }) {
@@ -242,52 +286,58 @@ impl Updater {
         self.publish(&inner);
     }
 
-    /// "Update now": download, verify, install, restart. On failure the installed version is
-    /// kept, the work folder removed and the banner shows the error.
+    /// "Update now": download, verify, install, hand over to the new version. On failure the
+    /// installed version is kept, the download removed and the banner shows the error.
     pub async fn install(self: &Arc<Self>) -> Result<(), UpdateError> {
-        let manifest = {
-            let mut inner = self.inner();
-            if matches!(
-                inner.phase,
-                Phase::Downloading { .. } | Phase::Installing | Phase::Restarting
-            ) {
-                return Err(UpdateError::new(
-                    codes::BUSY,
-                    "An update is already running",
-                ));
-            }
-            let Some(manifest) = inner.available.clone().filter(|_| self.enabled()) else {
-                return Err(UpdateError::new(
-                    codes::NOT_AVAILABLE,
-                    "No update is available",
-                ));
-            };
-            if !self.installer.can_install() {
-                return Err(UpdateError::new(
-                    codes::NOT_INSTALLED,
-                    "This copy was not installed with the installer; run it again to update",
-                ));
-            }
-            inner.phase = Phase::Downloading {
-                received: 0,
-                total: manifest.size,
-            };
-            self.publish(&inner);
-            manifest
-        };
+        let manifest = self.begin_install()?;
         let result = self.download_and_install(&manifest).await;
-        match result {
-            Ok(()) => {
-                self.set_phase(Phase::Restarting);
-                tracing::info!("update installed, restarting");
-                self.installer.restart().inspect_err(|e| self.fail(e))
-            }
-            Err(error) => {
-                self.clean_up();
-                self.fail(&error);
-                Err(error)
-            }
+        self.clean_up();
+        if let Err(error) = result {
+            self.fail(&error);
+            return Err(error);
         }
+        self.set_phase(Phase::Restarting);
+        tracing::info!("update installed, handing over");
+        let installer = self.installer.clone();
+        // Waits for the new version's confirmation: never on the async runtime's threads.
+        tokio::task::spawn_blocking(move || installer.hand_over())
+            .await
+            .unwrap_or_else(|_| {
+                Err(UpdateError::new(
+                    codes::RESTART_FAILED,
+                    "The new version did not start, so the installed version was kept",
+                ))
+            })
+            .inspect_err(|error| self.fail(error))
+    }
+
+    /// Checks that an update can start and moves to `Downloading`.
+    fn begin_install(&self) -> Result<Manifest, UpdateError> {
+        let mut inner = self.inner();
+        if inner.phase.is_running() {
+            return Err(UpdateError::new(
+                codes::BUSY,
+                "An update is already running",
+            ));
+        }
+        let Some(manifest) = inner.available.clone().filter(|_| self.enabled()) else {
+            return Err(UpdateError::new(
+                codes::NOT_AVAILABLE,
+                "No update is available",
+            ));
+        };
+        if !self.installer.can_install() {
+            return Err(UpdateError::new(
+                codes::NOT_INSTALLED,
+                "This copy was not installed with the installer; run it again to update",
+            ));
+        }
+        inner.phase = Phase::Downloading {
+            received: 0,
+            total: manifest.size,
+        };
+        self.publish(&inner);
+        Ok(manifest)
     }
 
     fn fail(&self, error: &UpdateError) {
@@ -310,6 +360,16 @@ impl Updater {
         let zip_url = manifest.download_url(url)?;
         let work = self.work_dir();
         let _ = std::fs::remove_dir_all(&work);
+        if self
+            .installer
+            .free_bytes(&self.config.data_dir)
+            .is_some_and(|free| free < manifest.size + DOWNLOAD_SPACE_MARGIN)
+        {
+            return Err(UpdateError::new(
+                codes::NO_SPACE,
+                "There is not enough free disk space for the update",
+            ));
+        }
         let zip = work.join(&manifest.file);
         let total = manifest.size;
         // Progress at most every 1 % (and at the end), not per network chunk.
@@ -332,8 +392,7 @@ impl Updater {
         self.set_phase(Phase::Installing);
         let installer = self.installer.clone();
         let version = manifest.version.clone();
-        let staged = work.join("staged");
-        tokio::task::spawn_blocking(move || installer.install(&zip, &staged, &version))
+        tokio::task::spawn_blocking(move || installer.install(&zip, &version))
             .await
             .map_err(|_| UpdateError::new(codes::INSTALL_FAILED, "The installation stopped"))?
     }
@@ -381,11 +440,21 @@ mod tests {
         restarts: Mutex<u32>,
         cannot_install: bool,
         install_error: Option<UpdateError>,
+        handoff_error: Option<UpdateError>,
+        notification_fails: std::sync::atomic::AtomicBool,
+        free: Option<u64>,
     }
 
     impl Notifier for Recorder {
-        fn notify(&self, version: &str) {
+        fn notify(&self, version: &str) -> bool {
+            if self
+                .notification_fails
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return false;
+            }
             self.notified.lock().unwrap().push(version.to_owned());
+            true
         }
     }
 
@@ -399,7 +468,10 @@ mod tests {
         fn can_install(&self) -> bool {
             !self.cannot_install
         }
-        fn install(&self, zip: &Path, _work: &Path, version: &str) -> Result<(), UpdateError> {
+        fn free_bytes(&self, _dir: &Path) -> Option<u64> {
+            self.free
+        }
+        fn install(&self, zip: &Path, version: &str) -> Result<(), UpdateError> {
             if let Some(error) = &self.install_error {
                 return Err(error.clone());
             }
@@ -409,9 +481,12 @@ mod tests {
                 .push((std::fs::read(zip).unwrap(), version.to_owned()));
             Ok(())
         }
-        fn restart(&self) -> Result<(), UpdateError> {
+        fn hand_over(&self) -> Result<(), UpdateError> {
             *self.restarts.lock().unwrap() += 1;
-            Ok(())
+            match &self.handoff_error {
+                Some(error) => Err(error.clone()),
+                None => Ok(()),
+            }
         }
     }
 
@@ -642,6 +717,108 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_notification_that_was_not_shown_is_tried_again() {
+        let s = setup(Recorder::default());
+        s.recorder
+            .notification_fails
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        s.fetcher
+            .serve(MANIFEST_URL, Ok(manifest_json("0.4.0", b"zip")));
+        let updater = updater(&s, "0.3.0", Some(MANIFEST_URL), false);
+        updater.check().await.unwrap();
+        assert_eq!(UpdateState::load(&s.dir).notified, None, "not remembered");
+        s.recorder
+            .notification_fails
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        updater.check().await.unwrap();
+        assert_eq!(*s.recorder.notified.lock().unwrap(), ["0.4.0"]);
+        assert_eq!(UpdateState::load(&s.dir).notified.as_deref(), Some("0.4.0"));
+    }
+
+    #[tokio::test]
+    async fn later_ignores_anything_but_the_offered_version() {
+        let s = setup(Recorder::default());
+        s.fetcher
+            .serve(MANIFEST_URL, Ok(manifest_json("0.4.0", b"zip")));
+        let updater = updater(&s, "0.3.0", Some(MANIFEST_URL), false);
+        updater.check().await.unwrap();
+        for bad in ["", "0.4", "x".repeat(65).as_str(), "0.5.0", "../0.4.0"] {
+            assert!(!updater.dismiss(bad).dismissed, "{bad}");
+        }
+        assert_eq!(UpdateState::load(&s.dir).dismissed, None);
+    }
+
+    #[tokio::test]
+    async fn repeated_check_failures_are_shown_after_about_a_day() {
+        let s = setup(Recorder::default());
+        s.fetcher
+            .serve(MANIFEST_URL, Ok(b"<html>oops</html>".to_vec()));
+        let updater = updater(&s, "0.3.0", Some(MANIFEST_URL), false);
+        for _ in 1..FAILED_CHECKS_SHOWN_AFTER {
+            assert!(updater.check().await.is_err());
+            assert!(!updater.status().check_failing);
+        }
+        // Counted across restarts.
+        let updater = super::tests::updater(&s, "0.3.0", Some(MANIFEST_URL), false);
+        assert!(updater.check().await.is_err());
+        assert!(updater.status().check_failing);
+        assert!(
+            s.recorder
+                .statuses
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .check_failing
+        );
+        s.fetcher
+            .serve(MANIFEST_URL, Ok(manifest_json("0.3.0", b"zip")));
+        updater.check().await.unwrap();
+        assert!(!updater.status().check_failing, "one success clears it");
+        assert_eq!(UpdateState::load(&s.dir).failed_checks, 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_handoff_is_shown_and_nothing_is_left_downloaded() {
+        let s = setup(Recorder {
+            handoff_error: Some(UpdateError::new(codes::RESTART_FAILED, "no confirmation")),
+            ..Default::default()
+        });
+        let zip = b"build".to_vec();
+        s.fetcher
+            .serve(MANIFEST_URL, Ok(manifest_json("0.4.0", &zip)));
+        s.fetcher.serve(ZIP_URL, Ok(zip));
+        let updater = updater(&s, "0.3.0", Some(MANIFEST_URL), false);
+        updater.check().await.unwrap();
+        assert_eq!(
+            updater.install().await.unwrap_err().code,
+            codes::RESTART_FAILED
+        );
+        assert!(matches!(
+            updater.status().phase,
+            Phase::Failed {
+                code: codes::RESTART_FAILED,
+                ..
+            }
+        ));
+        assert!(!s.dir.join(WORK_DIR).exists());
+    }
+
+    #[tokio::test]
+    async fn no_download_without_free_space() {
+        let s = setup(Recorder {
+            free: Some(1024),
+            ..Default::default()
+        });
+        s.fetcher
+            .serve(MANIFEST_URL, Ok(manifest_json("0.4.0", b"zip")));
+        let updater = updater(&s, "0.3.0", Some(MANIFEST_URL), false);
+        updater.check().await.unwrap();
+        assert_eq!(updater.install().await.unwrap_err().code, codes::NO_SPACE);
+        assert_eq!(s.fetcher.requests(), [MANIFEST_URL], "nothing downloaded");
+    }
+
     #[test]
     fn status_serializes_for_the_ui() {
         let status = UpdateStatus {
@@ -650,6 +827,7 @@ mod tests {
             available: Some("0.4.0".into()),
             dismissed: false,
             can_install: true,
+            check_failing: false,
             phase: Phase::Downloading {
                 received: 5,
                 total: 10,
@@ -659,7 +837,8 @@ mod tests {
             serde_json::to_value(&status).unwrap(),
             serde_json::json!({
                 "enabled": true, "current": "0.3.0", "available": "0.4.0", "dismissed": false,
-                "canInstall": true, "phase": { "state": "downloading", "received": 5, "total": 10 }
+                "canInstall": true, "checkFailing": false,
+                "phase": { "state": "downloading", "received": 5, "total": 10 }
             })
         );
     }

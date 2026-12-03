@@ -8,6 +8,7 @@ export const shellEn = {
   'shell.syncNow': 'Sync now',
   'shell.notSynced': 'Not synced yet',
   'shell.syncing': 'Syncing…',
+  'shell.openingMail': 'Opening your mail…',
   'shell.syncedAt': 'Synced {t}',
   'shell.minimize': 'Minimize',
   'shell.maximize': 'Maximize',
@@ -172,7 +173,15 @@ export const shellEn = {
   'update.failedHash':
     'The download did not match the published checksum, so it was discarded. Your current version was kept.',
   'update.failedNetwork': 'The update server could not be reached. Try again later.',
-  'update.failedRestart': 'The new version is installed. Close and open Tabellarius to use it.',
+  'update.failedRestart': 'The new version did not start, so your current version was kept.',
+  'update.failedRollback':
+    'The update was interrupted and could not be undone. Run the installer command again to repair Tabellarius; your accounts, mail and settings are kept.',
+  'update.failedSpace':
+    'There is not enough free disk space for the update. Free some space and try again.',
+  'update.attention': 'Tabellarius needs to be repaired',
+  'update.cantCheck': 'Can’t check for updates',
+  'update.cantCheckDetail':
+    'The update server has not been reachable for about a day. Tabellarius keeps trying.',
 
   // Sync overlay
   'sync.title': 'Bringing in your mail',
@@ -241,6 +250,7 @@ export const shellEs: Translation<typeof shellEn> = {
   'shell.syncNow': 'Sincronizar ahora',
   'shell.notSynced': 'Aún sin sincronizar',
   'shell.syncing': 'Sincronizando…',
+  'shell.openingMail': 'Abriendo su correo…',
   'shell.syncedAt': 'Sincronizado {t}',
   'shell.minimize': 'Minimizar',
   'shell.maximize': 'Maximizar',
@@ -405,7 +415,15 @@ export const shellEs: Translation<typeof shellEn> = {
   'update.failedNetwork':
     'No se pudo contactar con el servidor de actualizaciones. Inténtelo más tarde.',
   'update.failedRestart':
-    'La nueva versión está instalada. Cierre y vuelva a abrir Tabellarius para usarla.',
+    'La nueva versión no se inició, así que se ha conservado la versión actual.',
+  'update.failedRollback':
+    'La actualización se interrumpió y no se pudo deshacer. Vuelva a ejecutar el comando del instalador para reparar Tabellarius; sus cuentas, su correo y su configuración se conservan.',
+  'update.failedSpace':
+    'No hay espacio libre suficiente en el disco para la actualización. Libere espacio e inténtelo de nuevo.',
+  'update.attention': 'Tabellarius necesita una reparación',
+  'update.cantCheck': 'No se pueden buscar actualizaciones',
+  'update.cantCheckDetail':
+    'El servidor de actualizaciones lleva un día sin responder. Tabellarius sigue intentándolo.',
 
   'sync.title': 'Recibiendo el correo',
   'sync.subtitle': 'Cada mensaje se analiza al llegar.',

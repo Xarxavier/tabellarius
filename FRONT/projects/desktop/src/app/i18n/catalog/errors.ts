@@ -24,6 +24,9 @@ export const errorsEn = {
   'error.tabMailSendFailed': 'The message could not be sent. It is still in Drafts; try again later.',
   'error.tabMailAttachmentBlocked': 'This attachment is blocked because it could run code on this PC.',
   'error.tabMailDuplicateAccount': 'This account is already added.',
+  'error.tabMailStarting': 'Tabellarius is still opening your mail.',
+  'error.tabMailStoreInUse': 'Another Tabellarius window is using your mail. Close it, then start Tabellarius again.',
+  'error.tabMailUpdating': 'Tabellarius is restarting to finish the update.',
   'error.tabSignInUnavailable': 'Sign-in is not available yet.',
 } as const satisfies Catalog;
 
@@ -49,5 +52,8 @@ export const errorsEs: Translation<typeof errorsEn> = {
     'No se ha podido enviar el mensaje. Sigue en Borradores; inténtelo de nuevo más tarde.',
   'error.tabMailAttachmentBlocked': 'Este adjunto está bloqueado porque podría ejecutar código en este equipo.',
   'error.tabMailDuplicateAccount': 'Esta cuenta ya está añadida.',
+  'error.tabMailStarting': 'Tabellarius todavía está abriendo su correo.',
+  'error.tabMailStoreInUse': 'Otra ventana de Tabellarius está usando su correo. Ciérrela y vuelva a iniciar Tabellarius.',
+  'error.tabMailUpdating': 'Tabellarius se está reiniciando para terminar la actualización.',
   'error.tabSignInUnavailable': 'El inicio de sesión aún no está disponible.',
 };

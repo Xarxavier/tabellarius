@@ -1,8 +1,9 @@
 //! `desktop.json`, the build manifest the website publishes next to the portable zip
 //! (`scripts/package-desktop.ps1`): `{ "version", "file", "sha256", "size", "date" }`.
 //!
-//! Parsed with the same rules as `/install.ps1`: the file name must be
-//! `tabellarius-<version>-win-x64.zip` (so it cannot point anywhere but next to the manifest),
+//! Parsed with the same rules as `/install.ps1`, and stricter: the file name must be exactly
+//! `tabellarius-<version>-win-x64.zip` for the manifest's `version` (so it cannot point anywhere
+//! but next to the manifest, nor at another build),
 //! the SHA-256 64 hex digits and the size a positive integer. Anything else is refused.
 
 use serde_json::Value;
@@ -36,16 +37,9 @@ fn text<'a>(json: &'a Value, name: &str) -> Result<&'a str, UpdateError> {
         .ok_or_else(|| malformed(&format!("missing or invalid \"{name}\"")))
 }
 
-/// `tabellarius-<version>-win-x64.zip` with the version characters `/install.ps1` accepts.
-fn valid_file_name(file: &str) -> bool {
-    file.strip_prefix("tabellarius-")
-        .and_then(|rest| rest.strip_suffix("-win-x64.zip"))
-        .is_some_and(|version| {
-            !version.is_empty()
-                && version
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || ".+-".contains(c))
-        })
+/// Exactly `tabellarius-<version>-win-x64.zip` for the manifest's own version.
+fn valid_file_name(file: &str, version: &str) -> bool {
+    file == format!("tabellarius-{version}-win-x64.zip")
 }
 
 impl Manifest {
@@ -66,7 +60,9 @@ impl Manifest {
             return Err(malformed("\"version\" is not a SemVer version"));
         }
         let file = text(&json, "file")?;
-        if !valid_file_name(file) {
+        // The version is SemVer (letters, digits, `.`, `+`, `-`), so the name stays a plain
+        // file name next to the manifest.
+        if !valid_file_name(file, version) {
             return Err(malformed("unexpected \"file\""));
         }
         let sha256 = text(&json, "sha256")?;
@@ -199,6 +195,8 @@ mod tests {
             ("absolute file", json("\"0.3.0\"", "\"https://example.com/tabellarius-0.3.0-win-x64.zip\"", &hash, "1")),
             ("other file", json("\"0.3.0\"", "\"tabellarius-0.3.0-win-x64.exe\"", &hash, "1")),
             ("slash in version", json("\"0.3.0\"", "\"tabellarius-0/3-win-x64.zip\"", &hash, "1")),
+            ("another version", json("\"0.3.0\"", "\"tabellarius-0.2.9-win-x64.zip\"", &hash, "1")),
+            ("older build of the same version", json("\"0.3.0\"", "\"tabellarius-0.3.0-rc.1-win-x64.zip\"", &hash, "1")),
             ("short hash", json("\"0.3.0\"", file, "\"abc\"", "1")),
             ("non-hex hash", json("\"0.3.0\"", file, &format!("\"{}\"", "z".repeat(64)), "1")),
             ("missing size", br#"{"version":"0.3.0","file":"tabellarius-0.3.0-win-x64.zip","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}"#.to_vec()),

@@ -2,7 +2,7 @@ import { DestroyRef, inject, Injectable, InjectionToken, signal } from '@angular
 import { TOAST_LIFETIME_MS, ToastService } from '@tab/ui';
 
 import { I18n, MessageKey } from '../i18n';
-import { TauriBridge } from '../tauri-bridge';
+import { CommandError, TauriBridge } from '../tauri-bridge';
 import {
   AccountDto,
   accountFromDto,
@@ -28,6 +28,9 @@ import {
   Message,
   TrustedSender,
 } from './models';
+
+/** The desktop side is still opening the mail store (`mail::codes::STARTING`). */
+const MAIL_STARTING = 'tabMailStarting';
 
 /**
  * How long commands that can't be taken back wait before running (deleting from Trash,
@@ -86,6 +89,7 @@ export class TauriMailStore extends MailStore {
   private readonly accountList = signal<readonly Account[]>([]);
   private readonly all = signal<readonly Message[]>([]);
   private readonly isLoaded = signal(false);
+  private readonly isStarting = signal(false);
   private readonly trustedList = signal<readonly TrustedSender[]>([]);
   private readonly folderList = signal<readonly Folder[]>([]);
 
@@ -94,6 +98,7 @@ export class TauriMailStore extends MailStore {
   readonly trustedSenders = this.trustedList.asReadonly();
   readonly messages = this.all.asReadonly();
   override readonly loaded = this.isLoaded.asReadonly();
+  override readonly starting = this.isStarting.asReadonly();
 
   /** Removed in the UI while a deferred command waits or runs. */
   private readonly hidden = new Set<string>();
@@ -103,11 +108,13 @@ export class TauriMailStore extends MailStore {
   private readonly inFlight = new Map<string, (m: Message) => Message>();
   private readonly bodyRequests = new Set<string>();
   private readonly firstLoad: Promise<void>;
+  private firstLoadDone: () => void = () => undefined;
   private localSequence = 0;
 
   constructor() {
     super();
-    this.firstLoad = this.reload().finally(() => this.isLoaded.set(true));
+    this.firstLoad = new Promise((resolve) => (this.firstLoadDone = resolve));
+    void this.reload();
     const unlisten = this.bridge.listen('mail://changed', () => void this.reload());
     inject(DestroyRef).onDestroy(() => void unlisten.then((stop) => stop()));
   }
@@ -128,9 +135,18 @@ export class TauriMailStore extends MailStore {
       this.replaceAll(messages.map(messageFromDto));
       this.trustedList.set((trusted ?? []).map(trustedSenderFromDto));
       this.folderList.set((folders ?? []).map(folderFromDto));
+      this.isStarting.set(false);
     } catch (error) {
+      // Still opening the store: not loaded yet; `mail://changed` follows once it is open.
+      if ((error as Partial<CommandError> | null)?.code === MAIL_STARTING) {
+        this.isStarting.set(true);
+        return;
+      }
+      this.isStarting.set(false);
       this.toasts.show(this.i18n.t('mail.toast.readFailed', { error: this.i18n.error(error) }));
     }
+    this.isLoaded.set(true);
+    this.firstLoadDone();
   }
 
   /** New list from the desktop side, keeping what the UI knows better for now. */
