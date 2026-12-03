@@ -249,6 +249,7 @@ async fn a_graph_custom_folder_syncs_the_last_90_days_when_opened() {
         .key;
     assert!(engine.messages().unwrap().iter().all(|m| m.folder != alpha));
 
+    let before = chrono::Utc::now();
     assert_eq!(engine.sync_folder(alpha).await.unwrap().added, 0);
     let listed: Vec<_> = engine
         .messages()
@@ -259,14 +260,23 @@ async fn a_graph_custom_folder_syncs_the_last_90_days_when_opened() {
     assert_eq!(listed.len(), 1);
     assert!(listed[0].body_loaded, "scanned like the inbox");
 
+    let after = chrono::Utc::now();
     let requests = graph.state.lock().unwrap().requests.clone();
     let first = requests
         .iter()
         .find(|r| r.starts_with("delta c-alpha"))
         .unwrap();
-    let since = chrono::Utc::now() - chrono::Duration::days(90);
+    // The window starts 90 days before the sync ran (compared as instants, not dates, so a
+    // run across UTC midnight cannot fail).
+    let since = first
+        .split("receivedDateTime ge ")
+        .nth(1)
+        .and_then(|rest| rest.get(..20))
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .unwrap_or_else(|| panic!("no window in {first}"));
+    let days = chrono::Duration::days(90);
     assert!(
-        first.contains(&since.format("%Y-%m-%d").to_string()),
+        since >= before - days - chrono::Duration::seconds(1) && since <= after - days,
         "{first}"
     );
 
