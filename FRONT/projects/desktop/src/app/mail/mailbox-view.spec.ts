@@ -3,7 +3,8 @@ import { ToastService } from '@tab/ui';
 
 import { setUp, TEST_NOW } from '../testing';
 import { MailActions } from './mail-actions';
-import { dateGroup, initials, listRows, visibleMessages } from './mail-queries';
+import { dateGroup, folderName, initials, listRows, visibleMessages } from './mail-queries';
+import { InMemoryMailStore } from '../testing/in-memory-mail-store';
 import { MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
 
@@ -94,5 +95,36 @@ describe('MailboxView and MailActions', () => {
     expect(view.folder()).toBe('spam');
     expect(view.query()).toBe('');
     expect(view.selected()?.id).toBe(spam.id);
+  });
+});
+
+describe('custom folders', () => {
+  it('opens a custom folder in its own account and syncs it on the way', () => {
+    const store = setUp() as InMemoryMailStore;
+    const view = TestBed.inject(MailboxView);
+    view.navigate('all', 'f2');
+    expect(view.scope()).toBe('work');
+    expect(view.folder()).toBe('f2');
+    expect(store.opened).toEqual(['f2']);
+    expect(store.folders().find((f) => f.key === 'f2')!.synced).toBe(true);
+
+    view.navigate('all', 'inbox');
+    expect(view.scope()).toBe('all');
+    expect(store.opened).toEqual(['f2']);
+  });
+
+  it('names role folders in the UI language and custom ones as the server does', () => {
+    const store = setUp();
+    const t = (key: string) => `[${key}]`;
+    expect(folderName('spam', store.folders(), t)).toBe('[mail.folder.spam]');
+    expect(folderName('f2', store.folders(), t)).toBe('Alpha');
+    expect(folderName('f999', store.folders(), t)).toBe('f999');
+  });
+
+  it('moves into a custom folder and shows it there', () => {
+    const store = setUp();
+    const id = store.messages().find((m) => m.accountId === 'work' && m.folder === 'inbox')!.id;
+    store.move([id], 'f2');
+    expect(visibleMessages(store.messages(), 'work', 'f2', '').map((m) => m.id)).toEqual([id]);
   });
 });

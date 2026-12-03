@@ -1,7 +1,7 @@
 // Pure queries over messages: filtering, counts, grouping and display helpers.
 
 import type { MessageKey } from '../i18n';
-import { FolderId, Message, previewText, Scope } from './models';
+import { Folder, FOLDER_KEYS, FolderKey, isRoleFolder, Message, previewText, Scope } from './models';
 
 export type DateGroup = 'Today' | 'Yesterday' | 'Earlier';
 
@@ -62,7 +62,7 @@ export function countsTowardBadge(message: Message): boolean {
   return message.folder === 'drafts' || message.unread;
 }
 
-export function badgeCount(messages: readonly Message[], scope: Scope, folder: FolderId): number {
+export function badgeCount(messages: readonly Message[], scope: Scope, folder: FolderKey): number {
   let n = 0;
   for (const m of messages) {
     if (m.folder === folder && inScope(m, scope) && countsTowardBadge(m)) n++;
@@ -89,12 +89,18 @@ export function matchesFilter(message: Message, query: string): boolean {
 export function visibleMessages(
   messages: readonly Message[],
   scope: Scope,
-  folder: FolderId,
+  folder: FolderKey,
   query: string,
 ): Message[] {
   return messages
     .filter((m) => m.folder === folder && inScope(m, scope) && matchesFilter(m, query))
     .sort((a, b) => b.date.getTime() - a.date.getTime());
+}
+
+/** Display name of a folder: the translated role name, else the name the server gave it. */
+export function folderName(key: FolderKey, folders: readonly Folder[], t: (key: MessageKey) => string): string {
+  if (isRoleFolder(key)) return t(FOLDER_KEYS[key]);
+  return folders.find((f) => f.key === key)?.name || key;
 }
 
 export type ListRow =

@@ -11,8 +11,8 @@ import {
   SyncStage,
   Undo,
 } from '../mail/mail-store';
-import { createMessage, MOCK_ACCOUNTS, mockMailbox } from './mock-data';
-import { Account, bodyFromText, FolderId, Message, TrustedSender } from '../mail/models';
+import { createMessage, MOCK_ACCOUNTS, mockFolders, mockMailbox } from './mock-data';
+import { Account, bodyFromText, Folder, FolderKey, isRoleFolder, Message, TrustedSender } from '../mail/models';
 import { SecurityAssessment } from '../mail/security';
 
 /** Test stand-in for the engine's address normalization (the real one also punycodes). */
@@ -66,6 +66,10 @@ export class InMemoryMailStore extends MailStore {
   private readonly trusted = signal<readonly TrustedSender[]>([]);
 
   readonly accounts = signal<readonly Account[]>(MOCK_ACCOUNTS).asReadonly();
+  private readonly folderList = signal<readonly Folder[]>(mockFolders());
+  override readonly folders = this.folderList.asReadonly();
+  /** Custom folders opened (synced), in order. */
+  readonly opened: FolderKey[] = [];
   readonly trustedSenders = this.trusted.asReadonly();
   /** Trust is applied when read, like the engine does: changing it never loses the findings. */
   readonly messages = computed(() => {
@@ -113,7 +117,14 @@ export class InMemoryMailStore extends MailStore {
     return this.byId(id)?.flagged ?? false;
   }
 
-  move(ids: readonly string[], target: FolderId): MoveResult {
+  override openFolder(key: FolderKey): Promise<void> {
+    if (isRoleFolder(key)) return Promise.resolve();
+    this.opened.push(key);
+    this.folderList.update((list) => list.map((f) => (f.key === key ? { ...f, synced: true } : f)));
+    return Promise.resolve();
+  }
+
+  move(ids: readonly string[], target: FolderKey): MoveResult {
     const undo = this.snapshot(ids);
     const set = new Set(ids);
     const purge = new Set(

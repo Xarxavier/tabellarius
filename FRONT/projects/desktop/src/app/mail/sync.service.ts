@@ -5,7 +5,7 @@ import { I18n } from '../i18n';
 import { Vault } from '../vault/vault';
 import { AccountSyncProgress, CLOCK, MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
-import { isFlaggedBySecurity } from './models';
+import { isFlaggedBySecurity, isRoleFolder } from './models';
 
 /** Runs syncs and exposes their progress (overlay, title-bar pill). */
 @Injectable({ providedIn: 'root' })
@@ -40,6 +40,9 @@ export class SyncService {
     this.progress.set([]);
     try {
       const { added } = await this.store.sync((p) => this.progress.set(p));
+      // Custom folders are not part of the regular sync: the open one syncs with it.
+      const open = this.view.folder();
+      if (!isRoleFolder(open)) await this.store.openFolder(open);
       this.lastSyncedAt.set(this.now());
       if (!this.firstSyncDone) {
         this.firstSyncDone = true;

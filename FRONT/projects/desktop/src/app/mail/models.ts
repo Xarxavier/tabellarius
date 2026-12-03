@@ -1,7 +1,38 @@
 import type { MessageKey } from '../i18n';
 import type { SecurityAssessment } from './security';
 
+/** A role folder: every account has (at most) one of each; the UI shows them unified. */
 export type FolderId = 'inbox' | 'sent' | 'drafts' | 'archive' | 'spam' | 'trash';
+
+/**
+ * How messages and the UI name a folder: the role (`'inbox'`, …) for role folders, `f<id>` for
+ * any other folder (one account's folder, from the engine's local store).
+ */
+export type FolderKey = FolderId | `f${number}`;
+
+/** A folder of one account (see "Mail engine" in docs/ARCHITECTURE.md). */
+export interface Folder {
+  readonly key: FolderKey;
+  readonly accountId: string;
+  readonly role: FolderId | null;
+  /** Display name as the server has it (role folders show their translated name instead). */
+  readonly name: string;
+  /** Parent folder of the same account (role keys are resolved within the account). */
+  readonly parentKey: FolderKey | null;
+  /** False for a node that only groups other folders (IMAP `\Noselect`). */
+  readonly selectable: boolean;
+  /** Unsubscribed folders are shown dimmed. */
+  readonly subscribed: boolean;
+  /** Counts the server reported (`null` until known). */
+  readonly unread: number | null;
+  readonly total: number | null;
+  /** Its messages were synced at least once (custom folders sync when opened). */
+  readonly synced: boolean;
+}
+
+export function isRoleFolder(key: FolderKey): key is FolderId {
+  return FOLDERS.some((f) => f.id === key);
+}
 
 export const FOLDERS: readonly { readonly id: FolderId; readonly label: string }[] = [
   { id: 'inbox', label: 'Inbox' },
@@ -100,7 +131,7 @@ export type MessageBody = readonly BodyParagraph[];
 export interface Message {
   readonly id: string;
   readonly accountId: string;
-  readonly folder: FolderId;
+  readonly folder: FolderKey;
   readonly date: Date;
   readonly from: Address;
   readonly to: string;

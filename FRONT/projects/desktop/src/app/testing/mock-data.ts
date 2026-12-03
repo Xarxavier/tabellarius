@@ -1,7 +1,7 @@
 // Demo mailbox used by the in-memory store until the real sync engine exists.
 // Example domains only (RFC 2606). Same content as the approved prototype.
 
-import { Account, BodyInline, BodyParagraph, Message } from '../mail/models';
+import { Account, BodyInline, BodyParagraph, Folder, FOLDERS, Message } from '../mail/models';
 import { SecurityAssessment } from '../mail/security';
 
 export const MOCK_ACCOUNTS: readonly Account[] = [
@@ -9,6 +9,41 @@ export const MOCK_ACCOUNTS: readonly Account[] = [
   { id: 'personal', label: 'Personal', email: 'you@example.org', kind: 'Gmail', color: '#c39bff' },
   { id: 'other', label: 'Club', email: 'you@example.net', kind: 'IMAP', color: '#6fe0a8' },
 ];
+
+/**
+ * Every account's role folders plus a few custom ones: Work has Projects › Alpha and a
+ * non-selectable Clients group with Acme; Personal has an unsubscribed folder.
+ */
+export function mockFolders(accounts: readonly Account[] = MOCK_ACCOUNTS): Folder[] {
+  const folders: Folder[] = [];
+  const base = { parentKey: null, selectable: true, subscribed: true, unread: null, total: null, synced: true };
+  for (const account of accounts) {
+    for (const f of FOLDERS) {
+      folders.push({ ...base, key: f.id, accountId: account.id, role: f.id, name: f.label });
+    }
+  }
+  const custom = (key: `f${number}`, accountId: string, name: string, extra: Partial<Folder> = {}): Folder => ({
+    ...base,
+    key,
+    accountId,
+    role: null,
+    name,
+    synced: false,
+    ...extra,
+  });
+  if (accounts.some((a) => a.id === 'work')) {
+    folders.push(
+      custom('f1', 'work', 'Projects', { unread: 1, total: 4 }),
+      custom('f2', 'work', 'Alpha', { parentKey: 'f1', unread: 2, total: 9 }),
+      custom('f3', 'work', 'Clients', { selectable: false }),
+      custom('f4', 'work', 'Acme', { parentKey: 'f3' }),
+    );
+  }
+  if (accounts.some((a) => a.id === 'personal')) {
+    folders.push(custom('f5', 'personal', 'Old newsletters', { subscribed: false }));
+  }
+  return folders;
+}
 
 const text = (t: string): BodyInline => ({ kind: 'text', text: t });
 const blocked = (t: string): BodyInline => ({ kind: 'blockedLink', text: t });

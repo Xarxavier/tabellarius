@@ -1,6 +1,19 @@
 // Shapes exchanged with the Rust side (Tauri mail commands) and their mapping to the UI model.
 
-import { Account, AccountStatus, Address, Attachment, bodyFromText, ExternalImage, FolderId, Message, MessageBody, TrustedSender } from './models';
+import {
+  Account,
+  AccountStatus,
+  Address,
+  Attachment,
+  bodyFromText,
+  ExternalImage,
+  Folder,
+  FolderId,
+  FolderKey,
+  Message,
+  MessageBody,
+  TrustedSender,
+} from './models';
 import type { SecurityAssessment } from './security';
 
 export type ServerSecurity = 'tls' | 'starttls' | 'none';
@@ -80,7 +93,7 @@ export interface AttachmentDto {
 export interface MessageDto {
   readonly id: string;
   readonly accountId: string;
-  readonly folder: FolderId;
+  readonly folder: FolderKey;
   /** ISO 8601. */
   readonly date: string;
   readonly from: Address;
@@ -108,6 +121,24 @@ export interface MessageBodyDto {
   readonly invite: string | null;
   readonly verified: boolean;
   readonly trustedSender: boolean;
+}
+
+/** `mail_folders` item (camelCase JSON of the engine's `FolderDto`). */
+export interface FolderDto {
+  readonly key: FolderKey;
+  readonly accountId: string;
+  readonly role: FolderId | null;
+  readonly name: string;
+  readonly parentKey: FolderKey | null;
+  readonly selectable: boolean;
+  readonly subscribed: boolean;
+  readonly unread: number | null;
+  readonly total: number | null;
+  readonly synced: boolean;
+}
+
+export function folderFromDto(dto: FolderDto): Folder {
+  return { ...dto };
 }
 
 export interface TrustedSenderDto {

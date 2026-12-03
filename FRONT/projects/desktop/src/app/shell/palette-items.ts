@@ -4,9 +4,9 @@ import { CALENDAR_VIEW_LABELS, CALENDAR_VIEWS, CalendarViewKind } from '../calen
 import { formatRange } from '../calendar/format';
 import { Occurrence } from '../calendar/models';
 import { I18n, Language, LANGUAGE_NAMES, MessageKey } from '../i18n';
-import { badgeCount, formatListTime } from '../mail/mail-queries';
+import { badgeCount, folderName, formatListTime } from '../mail/mail-queries';
 import { confusableLabel, markConfusables } from '../mail/security';
-import { Account, FOLDERS, FolderId, isFlaggedBySecurity, Message, Scope } from '../mail/models';
+import { Account, Folder, FOLDERS, FolderKey, isFlaggedBySecurity, Message, Scope } from '../mail/models';
 import { AppModule } from './shell-state';
 
 export type PaletteCommand =
@@ -17,7 +17,7 @@ export type PaletteCommand =
   | { readonly type: 'density' }
   | { readonly type: 'language'; readonly language: Language }
   | { readonly type: 'lock' }
-  | { readonly type: 'folder'; readonly scope: Scope; readonly folder: FolderId }
+  | { readonly type: 'folder'; readonly scope: Scope; readonly folder: FolderKey }
   | { readonly type: 'message'; readonly id: string }
   | { readonly type: 'module'; readonly module: AppModule }
   | { readonly type: 'newEvent' }
@@ -28,6 +28,8 @@ export type PaletteCommand =
 export interface PaletteContext {
   readonly accounts: readonly Account[];
   readonly messages: readonly Message[];
+  /** Every account's folders (custom folders are offered by name). Empty when unknown. */
+  readonly folders?: readonly Folder[];
   readonly now: Date;
   readonly assistantOpen: boolean;
   readonly settingsOpen: boolean;
@@ -139,7 +141,7 @@ export function buildPaletteEntries(query: string, ctx: PaletteContext): Palette
         group: t(q ? 'palette.messages' : 'palette.recentMessages'),
         label: m.subject,
         segments: markConfusables(m.subject, mark),
-        sub: `${m.from.name} · ${account?.label ?? ''} › ${t(`mail.folder.${m.folder}`)}`,
+        sub: `${m.from.name} · ${account?.label ?? ''} › ${folderName(m.folder, ctx.folders ?? [], t)}`,
         icon: isFlaggedBySecurity(m) ? 'spam' : 'mail',
         hint: formatListTime(m.date, ctx.now, i18n.locale()),
       },

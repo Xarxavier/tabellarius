@@ -15,10 +15,10 @@ import { Appearance } from '../shell/appearance';
 import { Avatar } from '../ui/avatar';
 import { VariableSizeScrollStrategy } from '../ui/variable-size-strategy';
 import { MailActions } from './mail-actions';
-import { DATE_GROUP_KEYS, DateGroup, formatListTime, ListRow } from './mail-queries';
+import { DATE_GROUP_KEYS, DateGroup, folderName, formatListTime, ListRow } from './mail-queries';
 import { CLOCK, MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
-import { FOLDER_KEYS, FOLDERS, FolderId, isFlaggedBySecurity, Message, previewText } from './models';
+import { FOLDER_KEYS, FOLDERS, FolderId, isFlaggedBySecurity, isRoleFolder, Message, previewText } from './models';
 
 /**
  * Rendered heights (px) used by the virtual scroll strategy, from the approved dense list (B2).
@@ -45,6 +45,8 @@ const EMPTY_TEXT: Record<FolderId, readonly [MessageKey, MessageKey]> = {
   archive: ['mail.empty.archive.title', 'mail.empty.archive.text'],
 };
 
+const EMPTY_CUSTOM: readonly [MessageKey, MessageKey] = ['mail.empty.folder.title', 'mail.empty.folder.text'];
+
 /** The list card: title, folder pills, filter, bulk bar and the virtualized stacked cards. */
 @Component({
   selector: 'tab-message-list',
@@ -70,9 +72,9 @@ export class MessageList {
   protected readonly folderKeys = FOLDER_KEYS;
 
   protected readonly title = computed(() =>
-    this.i18n.t(
-      this.view.scope() === 'all' && this.view.folder() === 'inbox' ? 'mail.list.unifiedInbox' : FOLDER_KEYS[this.view.folder()],
-    ),
+    this.view.scope() === 'all' && this.view.folder() === 'inbox'
+      ? this.i18n.t('mail.list.unifiedInbox')
+      : folderName(this.view.folder(), this.store.folders(), (key) => this.i18n.t(key)),
   );
   protected readonly scopeLabel = computed(() => {
     const scope = this.view.scope();
@@ -83,7 +85,8 @@ export class MessageList {
   protected readonly empty = computed<[string, string]>(() => {
     const q = this.view.query().trim();
     if (q) return [this.i18n.t('mail.empty.noMatches.title'), this.i18n.t('mail.empty.noMatches.text', { query: q })];
-    const [title, text] = EMPTY_TEXT[this.view.folder()];
+    const folder = this.view.folder();
+    const [title, text] = isRoleFolder(folder) ? EMPTY_TEXT[folder] : EMPTY_CUSTOM;
     return [this.i18n.t(title), this.i18n.t(text)];
   });
   protected readonly allChecked = computed(

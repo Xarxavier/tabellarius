@@ -4,7 +4,7 @@ import { ToastService } from '@tab/ui';
 import { TauriBridge } from '../tauri-bridge';
 import { TEST_NOW } from '../testing';
 import { FakeTauriBridge } from '../testing/fake-tauri-bridge';
-import { AccountDto, formatSize, MessageBodyDto, MessageDto } from './mail-dto';
+import { AccountDto, FolderDto, formatSize, MessageBodyDto, MessageDto } from './mail-dto';
 import { MailActions } from './mail-actions';
 import { CLOCK, Draft, MailStore, SYNC_DURATION_MS } from './mail-store';
 import { Message } from './models';
@@ -99,6 +99,47 @@ describe('TauriMailStore', () => {
     expect(m1.bodyLoaded).toBe(false);
     expect(m1.body).toEqual([{ inlines: [{ kind: 'text', text: 'Short preview' }] }]);
     expect(m1.attachments).toEqual([{ index: 0, name: 'policy.pdf', size: '1.2 MB' }]);
+  });
+
+  it('reads every folder and syncs a custom folder only when it is opened', async () => {
+    const folder = (partial: Partial<FolderDto>): FolderDto => ({
+      key: 'inbox',
+      accountId: 'a1',
+      role: 'inbox',
+      name: 'INBOX',
+      parentKey: null,
+      selectable: true,
+      subscribed: true,
+      unread: null,
+      total: null,
+      synced: true,
+      ...partial,
+    });
+    bridge.handlers['mail_folders'] = () => [
+      folder({}),
+      folder({ key: 'f7', role: null, name: 'Projects', unread: 3, total: 10, synced: false }),
+    ];
+    messages = [...messages, message({ id: 'm3', folder: 'f7', subject: 'In a folder' })];
+    const store = await setUp();
+    expect(store.folders().map((f) => [f.key, f.name, f.unread])).toEqual([
+      ['inbox', 'INBOX', null],
+      ['f7', 'Projects', 3],
+    ]);
+    expect(byId(store, 'm3')!.folder).toBe('f7');
+    await store.openFolder('inbox');
+    await store.openFolder('f7');
+    expect(bridge.callsOf('mail_sync_folder')).toEqual([{ key: 'f7' }]);
+
+    bridge.fail('mail_sync_folder', 'The server is unreachable');
+    await store.openFolder('f7');
+    expect(toastTexts().some((t) => t.includes('The server is unreachable'))).toBe(true);
+  });
+
+  it('moves to a custom folder by its key', async () => {
+    const store = await setUp();
+    store.move(['m1'], 'f7');
+    expect(byId(store, 'm1')!.folder).toBe('f7');
+    expect(bridge.callsOf('mail_move')).toEqual([{ ids: ['m1'], target: 'f7' }]);
   });
 
   it('formats sizes like the UI always did', () => {
@@ -205,7 +246,7 @@ describe('TauriMailStore', () => {
     store.move(['m1'], 'archive');
     store.toggleFlag('m1');
     expect(byId(store, 'm1')).toMatchObject({ unread: true, folder: 'inbox', flagged: false });
-    expect(bridge.calls.map((c) => c.command).filter((c) => !['mail_accounts', 'mail_messages', 'mail_trusted_senders'].includes(c))).toEqual([]);
+    expect(bridge.calls.map((c) => c.command).filter((c) => !['mail_accounts', 'mail_messages', 'mail_trusted_senders', 'mail_folders'].includes(c))).toEqual([]);
 
     TestBed.inject(MailActions).archive(['m1']);
     expect(toastTexts()).toEqual(['you@example.com is connected read-only: messages can’t be changed from Tabellarius']);

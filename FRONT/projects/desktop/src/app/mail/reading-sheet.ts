@@ -8,10 +8,10 @@ import { Avatar } from '../ui/avatar';
 import { ConfusableText } from './confusable-text';
 import { MailActions } from './mail-actions';
 import { MailBody } from './mail-body';
-import { DATE_GROUP_KEYS, dateGroup, formatListTime } from './mail-queries';
+import { DATE_GROUP_KEYS, dateGroup, folderName, formatListTime } from './mail-queries';
 import { CLOCK, MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
-import { Attachment, bodyToText, FOLDER_KEYS, isFlaggedBySecurity, Message, previewText } from './models';
+import { Attachment, bodyToText, isFlaggedBySecurity, Message, previewText } from './models';
 import { SecurityHud } from './security-hud';
 
 /** The reading pane ("sheet"): header tools, sender, security HUD, images, body, attachments. */
@@ -46,7 +46,7 @@ export class ReadingSheet {
     if (!m) return '';
     const now = this.now();
     const i18n = this.i18n;
-    const folder = i18n.t(FOLDER_KEYS[m.folder]);
+    const folder = folderName(m.folder, this.store.folders(), (key) => i18n.t(key));
     const group = i18n.t(DATE_GROUP_KEYS[dateGroup(m.date, now)]);
     return `${this.account()?.label ?? ''} · ${folder} · ${group} ${formatListTime(m.date, now, i18n.locale())}`;
   });

@@ -1,6 +1,6 @@
 import { InjectionToken, Signal, signal } from '@angular/core';
 
-import { Account, Attachment, FolderId, Message, readOnlyReason, TrustedSender } from './models';
+import { Account, Attachment, Folder, FolderKey, Message, readOnlyReason, TrustedSender } from './models';
 
 /** Reverts the change it was returned for. Calling it twice has no further effect. */
 export type Undo = () => void;
@@ -50,8 +50,12 @@ export abstract class MailStore {
   abstract markRead(ids: readonly string[], read: boolean): Undo;
   /** Returns the new flag state. */
   abstract toggleFlag(id: string): boolean;
-  /** Moving to Trash what is already in Trash deletes it permanently. */
-  abstract move(ids: readonly string[], target: FolderId): MoveResult;
+  /**
+   * Moves to a role folder (each message to its own account's) or to a custom folder (only
+   * messages of that folder's account). Moving to Trash what is already in Trash deletes it
+   * permanently.
+   */
+  abstract move(ids: readonly string[], target: FolderKey): MoveResult;
   /** The From addresses the user trusts, per account. */
   abstract readonly trustedSenders: Signal<readonly TrustedSender[]>;
   /**
@@ -68,6 +72,17 @@ export abstract class MailStore {
   abstract sync(
     onProgress: (progress: readonly AccountSyncProgress[]) => void,
   ): Promise<SyncResult>;
+
+  /** Every folder of every account (role and custom), in account order. */
+  readonly folders: Signal<readonly Folder[]> = signal<readonly Folder[]>([]).asReadonly();
+
+  /**
+   * Opening a custom folder syncs it (custom folders are not part of the regular sync). Role
+   * keys resolve at once.
+   */
+  openFolder(_key: FolderKey): Promise<void> {
+    return Promise.resolve();
+  }
 
   /** False until accounts and messages have been read the first time. */
   readonly loaded: Signal<boolean> = signal(true).asReadonly();

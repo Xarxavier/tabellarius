@@ -6,6 +6,8 @@ import { TauriBridge } from '../tauri-bridge';
 import {
   AccountDto,
   accountFromDto,
+  FolderDto,
+  folderFromDto,
   MessageBodyDto,
   MessageDto,
   messageFromDto,
@@ -14,7 +16,18 @@ import {
   withBody,
 } from './mail-dto';
 import { AccountSyncProgress, CLOCK, Draft, MailStore, MoveResult, SyncResult, Undo } from './mail-store';
-import { Account, Attachment, bodyFromText, cannotSendReason, FolderId, Message, TrustedSender } from './models';
+import {
+  Account,
+  Attachment,
+  bodyFromText,
+  cannotSendReason,
+  Folder,
+  FolderId,
+  FolderKey,
+  isRoleFolder,
+  Message,
+  TrustedSender,
+} from './models';
 
 /**
  * How long commands that can't be taken back wait before running (deleting from Trash,
@@ -74,8 +87,10 @@ export class TauriMailStore extends MailStore {
   private readonly all = signal<readonly Message[]>([]);
   private readonly isLoaded = signal(false);
   private readonly trustedList = signal<readonly TrustedSender[]>([]);
+  private readonly folderList = signal<readonly Folder[]>([]);
 
   readonly accounts = this.accountList.asReadonly();
+  override readonly folders = this.folderList.asReadonly();
   readonly trustedSenders = this.trustedList.asReadonly();
   readonly messages = this.all.asReadonly();
   override readonly loaded = this.isLoaded.asReadonly();
@@ -103,14 +118,16 @@ export class TauriMailStore extends MailStore {
 
   override async reload(): Promise<void> {
     try {
-      const [accounts, messages, trusted] = await Promise.all([
+      const [accounts, messages, trusted, folders] = await Promise.all([
         this.bridge.invoke<AccountDto[]>('mail_accounts'),
         this.bridge.invoke<MessageDto[]>('mail_messages'),
         this.bridge.invoke<TrustedSenderDto[] | undefined>('mail_trusted_senders'),
+        this.bridge.invoke<FolderDto[] | undefined>('mail_folders'),
       ]);
       this.accountList.set(accounts.map(accountFromDto));
       this.replaceAll(messages.map(messageFromDto));
       this.trustedList.set((trusted ?? []).map(trustedSenderFromDto));
+      this.folderList.set((folders ?? []).map(folderFromDto));
     } catch (error) {
       this.toasts.show(this.i18n.t('mail.toast.readFailed', { error: this.i18n.error(error) }));
     }
@@ -256,7 +273,17 @@ export class TauriMailStore extends MailStore {
     return flagged;
   }
 
-  move(ids: readonly string[], target: FolderId): MoveResult {
+  /** Syncs a custom folder (only done when it is opened); the engine's change event reloads. */
+  override async openFolder(key: FolderKey): Promise<void> {
+    if (isRoleFolder(key)) return;
+    try {
+      await this.bridge.invoke('mail_sync_folder', { key });
+    } catch (error) {
+      this.toasts.show(this.i18n.t('mail.toast.folderSyncFailed', { error: this.i18n.error(error) }));
+    }
+  }
+
+  move(ids: readonly string[], target: FolderKey): MoveResult {
     if (this.readOnlyReason(ids)) return { undo: NOTHING, deletedPermanently: 0 };
     const set = new Set(ids);
     const selected = this.all().filter((m) => set.has(m.id));
@@ -265,7 +292,7 @@ export class TauriMailStore extends MailStore {
     let undoMove = NOTHING;
     if (moving.length) {
       const movingIds = moving.map((m) => m.id);
-      const from = new Map<FolderId, string[]>();
+      const from = new Map<FolderKey, string[]>();
       for (const m of moving) from.set(m.folder, [...(from.get(m.folder) ?? []), m.id]);
       const restore = this.mutate(
         movingIds,

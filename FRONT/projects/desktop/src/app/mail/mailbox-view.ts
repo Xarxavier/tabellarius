@@ -2,7 +2,7 @@ import { computed, inject, Injectable, signal } from '@angular/core';
 
 import { CLOCK, MailStore } from './mail-store';
 import { badgeCount, inScope, listRows, visibleMessages } from './mail-queries';
-import { FolderId, Message, Scope } from './models';
+import { FolderKey, isRoleFolder, Message, Scope } from './models';
 
 /**
  * What the user is looking at: account scope, folder, filter, selection and checked messages.
@@ -14,7 +14,7 @@ export class MailboxView {
   private readonly now = inject(CLOCK);
 
   readonly scope = signal<Scope>('all');
-  readonly folder = signal<FolderId>('inbox');
+  readonly folder = signal<FolderKey>('inbox');
   readonly query = signal('');
   readonly selectedId = signal<string | null>(null);
   private readonly checked = signal<ReadonlySet<string>>(new Set());
@@ -41,7 +41,7 @@ export class MailboxView {
       : null;
   });
 
-  badge(scope: Scope, folder: FolderId): number {
+  badge(scope: Scope, folder: FolderKey): number {
     return badgeCount(this.store.messages(), scope, folder);
   }
 
@@ -56,11 +56,17 @@ export class MailboxView {
     if (message?.unread) this.store.markRead([id], true);
   }
 
-  navigate(scope: Scope, folder: FolderId): void {
-    this.scope.set(scope);
+  /**
+   * Shows a folder. A custom folder belongs to one account, so it is shown in that account's
+   * scope, and is synced on the way (its mail is only fetched when it is opened).
+   */
+  navigate(scope: Scope, folder: FolderKey): void {
+    const owner = isRoleFolder(folder) ? null : this.store.folders().find((f) => f.key === folder)?.accountId;
+    this.scope.set(owner ?? scope);
     this.folder.set(folder);
     this.selectedId.set(null);
     this.checked.set(new Set());
+    if (!isRoleFolder(folder)) void this.store.openFolder(folder);
   }
 
   /** Shows a message wherever it is (unified scope, its folder, no filter). */

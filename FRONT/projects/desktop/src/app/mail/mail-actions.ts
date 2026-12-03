@@ -4,7 +4,8 @@ import { ToastService } from '@tab/ui';
 import { I18n } from '../i18n';
 import { MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
-import { FOLDER_KEYS, FolderId, Message } from './models';
+import { folderName } from './mail-queries';
+import { FolderKey, Message } from './models';
 
 /** User actions on messages: store change + selection upkeep + toast with undo. */
 @Injectable({ providedIn: 'root' })
@@ -21,7 +22,7 @@ export class MailActions {
     return !!account;
   }
 
-  move(ids: readonly string[], target: FolderId): void {
+  move(ids: readonly string[], target: FolderKey): void {
     if (!ids.length || this.refused(ids)) return;
     let result = { undo: () => undefined as void, deletedPermanently: 0 };
     this.view.selectNeighbourAfterRemoving(ids, () => {
@@ -31,7 +32,10 @@ export class MailActions {
     this.toasts.show(
       result.deletedPermanently
         ? this.i18n.t('mail.toast.deletedPermanently', { n })
-        : this.i18n.t('mail.toast.movedTo', { n, folder: this.i18n.t(FOLDER_KEYS[target]) }),
+        : this.i18n.t('mail.toast.movedTo', {
+            n,
+            folder: folderName(target, this.store.folders(), (key) => this.i18n.t(key)),
+          }),
       result.undo,
     );
   }
