@@ -339,6 +339,31 @@ describe('TauriMailStore', () => {
     expect(store.messages().map((m) => m.id)).toEqual(['m3']);
   });
 
+  it('shows mail a background sync brought in, without any user action', async () => {
+    const store = await setUp();
+    expect(bridge.callsOf('mail_sync')).toEqual([]);
+    messages = [...messages, message({ id: 'm9', subject: 'Arrived by itself' })];
+    bridge.emit('mail://changed');
+    await settle();
+    expect(byId(store, 'm9')?.subject).toBe('Arrived by itself');
+    expect(bridge.callsOf('mail_sync')).toEqual([]);
+  });
+
+  it('keeps the newest list when background reloads answer out of order', async () => {
+    const store = await setUp();
+    const answers: ((list: MessageDto[]) => void)[] = [];
+    bridge.handlers['mail_messages'] = () => new Promise<MessageDto[]>((resolve) => answers.push(resolve));
+    bridge.emit('mail://changed');
+    bridge.emit('mail://changed');
+    await settle();
+    expect(answers.length).toBe(2);
+    answers[1]!([message({ id: 'm4', subject: 'Newest' })]);
+    await settle();
+    answers[0]!([message({ id: 'm3', subject: 'Older' })]);
+    await settle();
+    expect(store.messages().map((m) => m.id)).toEqual(['m4']);
+  });
+
   it('saves attachments through the desktop side', async () => {
     bridge.handlers['mail_save_attachment'] = () => ({ fileName: 'policy (1).pdf' });
     const store = await setUp();

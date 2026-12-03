@@ -17,6 +17,10 @@ use crate::model::{Security, ServerSettings};
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(90);
+/// TCP keepalive on mail connections: probes after this much silence, then every
+/// `KEEPALIVE_INTERVAL`, so a connection the network dropped fails instead of hanging.
+pub const KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
+pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// A plain or TLS stream, so sessions have one type.
 #[derive(Debug)]
@@ -110,6 +114,7 @@ pub async fn connect(server: &ServerSettings) -> MailResult<Client<MailStream>> 
         .map_err(|_| MailError::connect("connect timed out"))?
         .map_err(MailError::connect)?;
     let _ = tcp.set_nodelay(true);
+    keep_alive(&tcp);
     match server.security {
         Security::Tls => {
             let mut client = Client::new(tls_wrap(tcp, host).await?);
@@ -135,6 +140,19 @@ pub async fn connect(server: &ServerSettings) -> MailResult<Client<MailStream>> 
             };
             Ok(Client::new(tls_wrap(tcp, host).await?))
         }
+    }
+}
+
+/// Turns TCP keepalive on (best effort: a platform that refuses it keeps the command timeouts).
+fn keep_alive(tcp: &TcpStream) {
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(KEEPALIVE_IDLE)
+        .with_interval(KEEPALIVE_INTERVAL);
+    if socket2::SockRef::from(tcp)
+        .set_tcp_keepalive(&keepalive)
+        .is_err()
+    {
+        tracing::info!("TCP keepalive unavailable");
     }
 }
 

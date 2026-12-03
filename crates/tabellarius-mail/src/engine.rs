@@ -27,13 +27,12 @@ use crate::imap::{ImapClient, MAX_HEADERS_INBOX, MAX_HEADERS_OTHER};
 use crate::model::*;
 use crate::oauth::{self, Loopback, OAuthConfig};
 use crate::trust::normalize_address;
+use crate::watch::{self, ChangeFeed, ChangeSource, SyncTick, WatchTiming};
 use crate::{presets, smtp};
 
 /// Inbox messages scanned per sync (bodies fetched with BODY.PEEK / $value and run through the
 /// detector before anything is opened). Older messages are scanned when opened.
 pub const SCAN_PER_SYNC: usize = 40;
-/// Background sync interval for accounts without IMAP IDLE (and for Microsoft accounts).
-pub const POLL_EVERY: Duration = Duration::from_secs(3 * 60);
 /// How often background syncs list an account's folders again and ask the server for the
 /// custom folders' message counts (a full sync always lists them; counts stay throttled).
 pub const FOLDER_REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
@@ -116,9 +115,17 @@ pub struct Engine {
     imap: Mutex<HashMap<String, Arc<ImapClient>>>,
     tokens: Mutex<HashMap<String, (Zeroizing<String>, Instant)>>,
     status: StdMutex<HashMap<String, (AccountStatus, Option<String>)>>,
-    sync_lock: Mutex<()>,
+    /// Held for writing by a full sync of every account; background syncs only read it, so they
+    /// run side by side for different accounts and skip while a full sync runs.
+    sync_lock: tokio::sync::RwLock<()>,
     sign_in_cancel: StdMutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    watchers: StdMutex<HashMap<String, tokio::task::JoinHandle<()>>>,
+    /// Each account's background work (see [`Watcher`]).
+    watchers: StdMutex<HashMap<String, Watcher>>,
+    /// Engine-wide background work (the resume detector).
+    background: StdMutex<Vec<tokio::task::JoinHandle<()>>>,
+    watch_timing: StdMutex<WatchTiming>,
+    /// When each account's last sync started (background or full).
+    last_synced: StdMutex<HashMap<String, tokio::time::Instant>>,
     /// When each account's folder list was last refreshed (in memory: once per app run at most
     /// every `FOLDER_REFRESH_EVERY` without a full sync).
     folders_listed: StdMutex<HashMap<String, Instant>>,
@@ -134,6 +141,46 @@ pub struct Engine {
     /// One lock per account: its full or background sync and the sync of one of its custom
     /// folders never run at the same time (a folder list refresh may delete that folder).
     account_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+/// One account's background work: the sync loop and, for IMAP, the IDLE listener. Dropping it
+/// (the account was removed, or its watcher replaced) stops both.
+struct Watcher {
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// Asks the sync loop for a sync now.
+    wake: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+/// IDLE connections for one IMAP account, opened through the engine (its stored password).
+struct ImapChanges {
+    engine: std::sync::Weak<Engine>,
+    id: String,
+}
+
+#[async_trait::async_trait]
+impl ChangeSource for ImapChanges {
+    async fn open(&self) -> MailResult<Option<Box<dyn ChangeFeed>>> {
+        let Some(engine) = self.engine.upgrade() else {
+            return Ok(None);
+        };
+        let Ok(account) = engine.account(&self.id) else {
+            return Ok(None);
+        };
+        let client = engine.imap_client(&account).await?;
+        drop(engine);
+        Ok(client
+            .idle_inbox()
+            .await?
+            .map(|feed| Box::new(feed) as Box<dyn ChangeFeed>))
+    }
 }
 
 /// Where `Engine::move_messages` files messages: each account's own role folder, or one
@@ -280,9 +327,12 @@ impl Engine {
             imap: Mutex::new(HashMap::new()),
             tokens: Mutex::new(HashMap::new()),
             status: StdMutex::new(HashMap::new()),
-            sync_lock: Mutex::new(()),
+            sync_lock: tokio::sync::RwLock::new(()),
             sign_in_cancel: StdMutex::new(None),
             watchers: StdMutex::new(HashMap::new()),
+            background: StdMutex::new(Vec::new()),
+            watch_timing: StdMutex::new(WatchTiming::default()),
+            last_synced: StdMutex::new(HashMap::new()),
             folders_listed: StdMutex::new(HashMap::new()),
             counts_fetched: StdMutex::new(HashMap::new()),
             subscriptions_unknown: StdMutex::new(HashSet::new()),
@@ -691,8 +741,11 @@ impl Engine {
             .await
             .insert(account.id.clone(), (sign_in.access_token, expires));
         self.set_status(&account.id, AccountStatus::Connected, None);
-        if existing.is_none() {
-            self.start_watcher(&account);
+        // A new account starts watching; one signed in again restarts (no backoff left over
+        // from the failures) and syncs now.
+        self.start_watcher(&account);
+        if existing.is_some() {
+            self.wake(&account.id);
         }
         Ok(self.dto(&account))
     }
@@ -706,9 +759,7 @@ impl Engine {
     /// Removes the account, its secrets and its cached mail from this PC (nothing on the server).
     pub async fn remove_account(&self, id: &str) -> MailResult<()> {
         let account = self.account(id)?;
-        if let Some(handle) = self.watchers.lock().expect("watchers lock").remove(id) {
-            handle.abort();
-        }
+        drop(self.watchers.lock().expect("watchers lock").remove(id));
         self.secrets.delete(&password_key(&account.id))?;
         self.secrets.delete(&refresh_token_key(&account.id))?;
         self.cache.delete_account(id)?;
@@ -721,6 +772,7 @@ impl Engine {
         self.imap.lock().await.remove(id);
         self.tokens.lock().await.remove(id);
         self.status.lock().expect("status lock").remove(id);
+        self.last_synced.lock().expect("sync times").remove(id);
         self.events.mail_changed();
         self.events.calendar_changed();
         Ok(())
@@ -868,8 +920,11 @@ impl Engine {
 
     /// Syncs every account (in parallel), reporting progress; returns new inbox messages.
     pub async fn sync_all(self: &Arc<Self>) -> MailResult<SyncOutcome> {
-        let _guard = self.sync_lock.lock().await;
+        let _guard = self.sync_lock.write().await;
         let accounts = self.all_accounts();
+        for account in &accounts {
+            self.mark_synced(&account.id);
+        }
         let progress = Arc::new(StdMutex::new(
             accounts
                 .iter()
@@ -901,16 +956,31 @@ impl Engine {
         Ok(SyncOutcome { added })
     }
 
-    /// Background sync of one account (watchers); skipped while a full sync runs.
-    async fn sync_quietly(self: &Arc<Self>, id: &str) {
-        let Ok(_guard) = self.sync_lock.try_lock() else {
-            return;
-        };
+    /// Background sync of one account (watchers): `Busy` while a full sync or another sync of
+    /// the account runs (the watcher tries again soon), `Gone` once the account was removed.
+    async fn sync_quietly(self: &Arc<Self>, id: &str) -> SyncTick {
         let Ok(account) = self.account(id) else {
-            return;
+            return SyncTick::Gone;
         };
-        self.sync_account(&account, false, &|_| {}).await;
+        let Ok(_all) = self.sync_lock.try_read() else {
+            return SyncTick::Busy;
+        };
+        let lock = self.account_lock(id);
+        let Ok(held) = lock.try_lock() else {
+            return SyncTick::Busy;
+        };
+        self.mark_synced(id);
+        self.sync_account_locked(&account, false, &|_| {}, held)
+            .await;
         self.events.mail_changed();
+        SyncTick::Ran
+    }
+
+    fn mark_synced(&self, id: &str) {
+        self.last_synced
+            .lock()
+            .expect("sync times")
+            .insert(id.to_string(), tokio::time::Instant::now());
     }
 
     /// The account's sync lock (see `account_locks`).
@@ -932,7 +1002,18 @@ impl Engine {
         report: &(dyn Fn(AccountSyncProgress) + Sync),
     ) -> usize {
         let lock = self.account_lock(&account.id);
-        let _account = lock.lock().await;
+        let held = lock.lock().await;
+        self.sync_account_locked(account, full, report, held).await
+    }
+
+    /// `sync_account` once the account's lock is held (`_held`, released at the end).
+    async fn sync_account_locked(
+        &self,
+        account: &AccountConfig,
+        full: bool,
+        report: &(dyn Fn(AccountSyncProgress) + Sync),
+        _held: tokio::sync::MutexGuard<'_, ()>,
+    ) -> usize {
         let id = account.id.clone();
         let p = |fraction: f64, stage: SyncStage, fetched: u64, total: u64| AccountSyncProgress {
             account_id: id.clone(),
@@ -2350,66 +2431,124 @@ impl Engine {
 
     // ---- background ------------------------------------------------------------------------
 
-    /// Starts change watchers for every account (IMAP IDLE on the inbox, else polling).
+    /// Starts the background work: a watcher per account (see `start_watcher`) and the resume
+    /// detector, which syncs every account after the computer wakes from sleep.
     pub fn start_watchers(self: &Arc<Self>) {
         for account in self.all_accounts() {
             self.start_watcher(&account);
         }
-    }
-
-    fn start_watcher(self: &Arc<Self>, account: &AccountConfig) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
         let engine = Arc::downgrade(self);
-        let id = account.id.clone();
-        let imap = matches!(account.kind, AccountKind::Imap(_));
-        let handle = runtime.spawn(async move {
-            let mut backoff = Duration::from_secs(30);
-            loop {
-                let Some(e) = engine.upgrade() else { return };
-                let waited = if imap {
-                    let Ok(account) = e.account(&id) else { return };
-                    match e.imap_client(&account).await {
-                        Ok(client) => {
-                            drop(e);
-                            client.wait_for_inbox_change(POLL_EVERY).await
-                        }
-                        Err(err) => Err(err),
-                    }
-                } else {
-                    drop(e);
-                    tokio::time::sleep(POLL_EVERY).await;
-                    Ok(())
-                };
-                let Some(e) = engine.upgrade() else { return };
-                match waited {
-                    Ok(()) => {
-                        backoff = Duration::from_secs(30);
-                        e.sync_quietly(&id).await;
-                    }
-                    Err(_) => {
-                        drop(e);
-                        tokio::time::sleep(backoff).await;
-                        backoff = (backoff * 2).min(Duration::from_secs(15 * 60));
-                    }
+        let resume = runtime.spawn(watch::resume_loop(
+            self.watch_timing(),
+            std::time::SystemTime::now,
+            move || {
+                if let Some(engine) = engine.upgrade() {
+                    engine.wake_all();
                 }
-            }
-        });
-        if let Some(old) = self
+            },
+        ));
+        let mut background = self.background.lock().expect("background lock");
+        for old in background.drain(..) {
+            old.abort();
+        }
+        background.push(resume);
+    }
+
+    /// Changes when background work runs (tests use short intervals). Applies to watchers
+    /// started afterwards.
+    pub fn set_watch_timing(&self, timing: WatchTiming) {
+        *self.watch_timing.lock().expect("timing lock") = timing;
+    }
+
+    fn watch_timing(&self) -> WatchTiming {
+        *self.watch_timing.lock().expect("timing lock")
+    }
+
+    /// The accounts with background work running.
+    pub fn watching(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
             .watchers
             .lock()
             .expect("watchers lock")
-            .insert(account.id.clone(), handle)
-        {
-            old.abort();
+            .keys()
+            .cloned()
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Starts (or restarts) the account's watcher: a background sync every
+    /// `WatchTiming::sync_every` and whenever woken, plus for IMAP an IDLE listener on the
+    /// inbox that wakes it when the server reports a change.
+    fn start_watcher(self: &Arc<Self>, account: &AccountConfig) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let timing = self.watch_timing();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let engine = Arc::downgrade(self);
+        let id = account.id.clone();
+        let mut tasks = vec![
+            runtime.spawn(watch::sync_loop(timing, wake.clone(), move || {
+                let (engine, id) = (engine.clone(), id.clone());
+                async move {
+                    match engine.upgrade() {
+                        Some(engine) => engine.sync_quietly(&id).await,
+                        None => SyncTick::Gone,
+                    }
+                }
+            })),
+        ];
+        if matches!(account.kind, AccountKind::Imap(_)) {
+            let changes = Arc::new(ImapChanges {
+                engine: Arc::downgrade(self),
+                id: account.id.clone(),
+            });
+            tasks.push(runtime.spawn(watch::change_loop(changes, wake.clone(), timing)));
+        }
+        // Replacing the old watcher drops it, which stops its tasks.
+        let old = self
+            .watchers
+            .lock()
+            .expect("watchers lock")
+            .insert(account.id.clone(), Watcher { tasks, wake });
+        drop(old);
+    }
+
+    /// Asks the account's watcher for a background sync now.
+    fn wake(&self, id: &str) {
+        if let Some(watcher) = self.watchers.lock().expect("watchers lock").get(id) {
+            watcher.wake.notify_one();
+        }
+    }
+
+    fn wake_all(&self) {
+        for watcher in self.watchers.lock().expect("watchers lock").values() {
+            watcher.wake.notify_one();
+        }
+    }
+
+    /// The app window regained focus: syncs the accounts not synced in the last
+    /// `WatchTiming::focus_stale` (repeated focus events therefore sync once).
+    pub fn window_focused(&self) {
+        let limit = self.watch_timing().focus_stale;
+        let now = tokio::time::Instant::now();
+        let last = self.last_synced.lock().expect("sync times").clone();
+        for (id, watcher) in self.watchers.lock().expect("watchers lock").iter() {
+            if watch::stale(last.get(id).copied(), now, limit) {
+                watcher.wake.notify_one();
+            }
         }
     }
 
     /// Stops background work (app exit).
     pub fn shutdown(&self) {
-        for (_, handle) in self.watchers.lock().expect("watchers lock").drain() {
-            handle.abort();
+        self.watchers.lock().expect("watchers lock").clear();
+        for task in self.background.lock().expect("background lock").drain(..) {
+            task.abort();
         }
     }
 }

@@ -23,6 +23,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+socket2 = "0.6"
 tabellarius-mail-security.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
@@ -41,6 +42,7 @@ windows-native-keyring-store = "1"
 [dev-dependencies]
 axum.workspace = true
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

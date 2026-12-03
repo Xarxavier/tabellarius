@@ -19,6 +19,7 @@ pub mod oauth;
 pub mod presets;
 pub mod smtp;
 pub mod trust;
+pub mod watch;
 
 pub use at_rest::{KeyProtector, UnprotectedDevKeyProtector};
 pub use broker::{AccountBroker, BrokerAccount, BrokerAccountKind, BrokerToken};

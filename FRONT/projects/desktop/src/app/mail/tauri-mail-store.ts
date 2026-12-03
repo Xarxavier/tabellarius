@@ -110,6 +110,9 @@ export class TauriMailStore extends MailStore {
   private readonly firstLoad: Promise<void>;
   private firstLoadDone: () => void = () => undefined;
   private localSequence = 0;
+  /** Reloads started so far, and the newest one (see `reload`). */
+  private reloads = 0;
+  private latestReload: Promise<void> = Promise.resolve();
 
   constructor() {
     super();
@@ -123,7 +126,17 @@ export class TauriMailStore extends MailStore {
     return this.firstLoad;
   }
 
-  override async reload(): Promise<void> {
+  /**
+   * Background syncs ask for reloads often and their answers may come back out of order: only
+   * the newest one is applied, and an older caller waits for it.
+   */
+  override reload(): Promise<void> {
+    const run = this.load(++this.reloads);
+    this.latestReload = run;
+    return run;
+  }
+
+  private async load(sequence: number): Promise<void> {
     try {
       const [accounts, messages, trusted, folders] = await Promise.all([
         this.bridge.invoke<AccountDto[]>('mail_accounts'),
@@ -131,12 +144,14 @@ export class TauriMailStore extends MailStore {
         this.bridge.invoke<TrustedSenderDto[] | undefined>('mail_trusted_senders'),
         this.bridge.invoke<FolderDto[] | undefined>('mail_folders'),
       ]);
+      if (sequence !== this.reloads) return this.latestReload;
       this.accountList.set(accounts.map(accountFromDto));
       this.replaceAll(messages.map(messageFromDto));
       this.trustedList.set((trusted ?? []).map(trustedSenderFromDto));
       this.folderList.set((folders ?? []).map(folderFromDto));
       this.isStarting.set(false);
     } catch (error) {
+      if (sequence !== this.reloads) return this.latestReload;
       // Still opening the store: not loaded yet; `mail://changed` follows once it is open.
       if ((error as Partial<CommandError> | null)?.code === MAIL_STARTING) {
         this.isStarting.set(true);

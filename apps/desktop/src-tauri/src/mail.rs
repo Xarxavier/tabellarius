@@ -127,6 +127,13 @@ impl MailState {
         };
     }
 
+    /// The window came back to the front: syncs accounts not synced recently (only while open).
+    pub fn window_focused(&self) {
+        if let Ok(engine) = self.engine() {
+            engine.window_focused();
+        }
+    }
+
     /// At exit: stops the engine's background work.
     pub fn shutdown(&self) {
         if let Slot::Open { engine, .. } | Slot::Paused { engine, .. } = &*self.slot() {

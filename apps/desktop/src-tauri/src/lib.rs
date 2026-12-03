@@ -17,7 +17,7 @@ pub mod window_snap;
 
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager, RunEvent, State};
+use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
 
 /// `stats_info`: whether this build sends statistics, the current setting and what is sent.
 #[tauri::command]
@@ -33,7 +33,7 @@ fn stats_set_enabled(enabled: bool, stats: State<'_, stats::Stats>) -> stats::St
 
 /// Opens the mail engine in the local data folder with the Windows Credential Manager, the
 /// Windows account broker (`wam.rs`) and DPAPI for the local store key (`dpapi.rs`); starts the
-/// inbox watchers. Failure is kept and reported by every mail command.
+/// background sync of every account. Failure is kept and reported by every mail command.
 fn open_mail_engine(
     app: &tauri::AppHandle,
     dir: std::path::PathBuf,
@@ -152,6 +152,14 @@ pub fn run() {
             app.manage(mail::MailState::starting());
             open_mail_when_free(app.handle(), dir, after_update);
             Ok(())
+        })
+        // The window coming back to the front syncs accounts not synced in the last minute.
+        .on_window_event(|window, event| {
+            if let WindowEvent::Focused(true) = event
+                && let Some(state) = window.try_state::<mail::MailState>()
+            {
+                state.window_focused();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             auth::sign_in,

@@ -530,9 +530,9 @@ impl ImapClient {
         .await
     }
 
-    /// Waits for inbox changes with IDLE (re-issued every 25 minutes); returns when something
-    /// changed. Without IDLE support, sleeps `poll` and returns. Uses its own connection.
-    pub async fn wait_for_inbox_change(&self, poll: Duration) -> MailResult<()> {
+    /// Opens a separate connection IDLEing on the inbox, or `None` when the server has no IDLE
+    /// (the periodic background sync then covers the account).
+    pub async fn idle_inbox(&self) -> MailResult<Option<IdleFeed>> {
         let mut session = login(
             &self.settings.imap,
             &self.settings.username,
@@ -542,21 +542,45 @@ impl ImapClient {
         let caps = timed(session.capabilities()).await?.map_err(imap_err)?;
         if !caps.has_str("IDLE") {
             let _ = timed(session.logout()).await;
-            tokio::time::sleep(poll).await;
-            return Ok(());
+            return Ok(None);
         }
         timed(session.select("INBOX")).await?.map_err(imap_err)?;
-        loop {
-            let mut idle = session.idle();
-            timed(idle.init()).await?.map_err(imap_err)?;
-            let (wait, _stop) = idle.wait_with_timeout(Duration::from_secs(25 * 60));
-            let outcome = wait.await.map_err(imap_err)?;
-            session = timed(idle.done()).await?.map_err(imap_err)?;
-            if let async_imap::extensions::idle::IdleResponse::NewData(_) = outcome {
-                let _ = timed(session.logout()).await;
-                return Ok(());
-            }
-        }
+        Ok(Some(IdleFeed {
+            session: Some(session),
+        }))
+    }
+}
+
+/// An IDLE connection on the inbox. Each round issues IDLE, waits, and ends it with DONE on the
+/// same connection: a connection that died silently (sleep, network change, a NAT dropping it)
+/// fails the DONE within the command timeout instead of waiting forever.
+pub struct IdleFeed {
+    /// `None` once a round failed half-way (the connection is then unusable).
+    session: Option<ImapSession>,
+}
+
+#[async_trait::async_trait]
+impl crate::watch::ChangeFeed for IdleFeed {
+    async fn next_change(&mut self, max: Duration) -> MailResult<bool> {
+        let session = self
+            .session
+            .take()
+            .ok_or_else(|| MailError::connect("the IDLE connection was lost"))?;
+        let mut idle = session.idle();
+        timed(idle.init()).await?.map_err(imap_err)?;
+        let (wait, stop) = idle.wait_with_timeout(max);
+        // The library's own timeout restarts on every server keepalive: bound the round here.
+        let outcome = tokio::time::timeout(max, wait).await;
+        drop(stop);
+        let changed = match outcome {
+            Ok(response) => matches!(
+                response.map_err(imap_err)?,
+                async_imap::extensions::idle::IdleResponse::NewData(_)
+            ),
+            Err(_) => false,
+        };
+        self.session = Some(timed(idle.done()).await?.map_err(imap_err)?);
+        Ok(changed)
     }
 }
 
