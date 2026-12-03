@@ -1,6 +1,8 @@
+use std::future::poll_fn;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -98,9 +100,50 @@ pub struct StatsInfo {
     pub fields: Vec<&'static str>,
 }
 
+/// Whether one run may still hand events to the transport. Each run has its own, so turning
+/// statistics back on never revives an earlier run.
+type Gate = Arc<Mutex<bool>>;
+
+/// Hands `body` to the transport only while `gate` is open. The check and the request's first
+/// poll (where the request is created and starts) happen under the gate's lock, so once
+/// [`Running::close`] returns no new request can start; one already started may finish.
+/// Returns `None` when the gate was closed and nothing was sent.
+async fn hand_off(
+    gate: &Mutex<bool>,
+    transport: &dyn Transport,
+    body: String,
+) -> Option<Result<(), String>> {
+    let mut body = Some(body);
+    let mut request = None;
+    let first = poll_fn(|cx| {
+        let open = gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*open {
+            return Poll::Ready(None);
+        }
+        let request =
+            request.get_or_insert_with(|| transport.post(body.take().unwrap_or_default()));
+        Poll::Ready(Some(request.as_mut().poll(cx)))
+    })
+    .await?;
+    match first {
+        Poll::Ready(result) => Some(result),
+        Poll::Pending => Some(request?.await),
+    }
+}
+
 struct Running {
     install_id: Uuid,
     stop: watch::Sender<bool>,
+    gate: Gate,
+}
+
+impl Running {
+    /// Closes the gate (waiting for a hand-off in progress, which is a single poll) and wakes
+    /// the worker so it exits. After this returns the run hands nothing else to the transport.
+    fn close(&self) {
+        *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        let _ = self.stop.send(true);
+    }
 }
 
 struct Inner {
@@ -180,7 +223,7 @@ impl Stats {
                 self.start(&mut inner);
             } else if let Some(running) = inner.running.take() {
                 // Turned off: stop at once, and don't send anything else (no close).
-                let _ = running.stop.send(true);
+                running.close();
             }
         }
         self.info()
@@ -198,19 +241,35 @@ impl Stats {
             return;
         };
         let (stop, mut stopped) = watch::channel(false);
+        let gate: Gate = Arc::new(Mutex::new(true));
+        let worker_gate = gate.clone();
         let session_id = self.session_id;
         let every = self.heartbeat_every;
         self.runtime.spawn(async move {
-            let send = |kind| transport.post(Payload::new(install_id, session_id, kind).to_json());
-            let _ = send(EventKind::Open).await;
+            // `None`: the run was closed, so stop. A failed request is ignored (no retries).
+            let send = |kind| {
+                let body = Payload::new(install_id, session_id, kind).to_json();
+                hand_off(&worker_gate, transport.as_ref(), body)
+            };
+            if send(EventKind::Open).await.is_none() {
+                return;
+            }
             loop {
                 tokio::select! {
-                    () = tokio::time::sleep(every) => { let _ = send(EventKind::Heartbeat).await; }
+                    () = tokio::time::sleep(every) => {
+                        if send(EventKind::Heartbeat).await.is_none() {
+                            break;
+                        }
+                    }
                     _ = stopped.changed() => break,
                 }
             }
         });
-        inner.running = Some(Running { install_id, stop });
+        inner.running = Some(Running {
+            install_id,
+            stop,
+            gate,
+        });
     }
 
     /// At application exit: stop heartbeats and send `close`, waiting at most [`CLOSE_CAP`].
@@ -222,7 +281,7 @@ impl Stats {
         let Some(running) = self.inner().running.take() else {
             return false;
         };
-        let _ = running.stop.send(true);
+        running.close();
         let Some(transport) = self.transport.clone() else {
             return false;
         };
@@ -267,6 +326,32 @@ mod tests {
                 .iter()
                 .map(|v| v["event"].as_str().unwrap().to_owned())
                 .collect()
+        }
+    }
+
+    /// Blocks inside the hand-off of the first heartbeat (a synchronous first poll, like a
+    /// request starting) until released, then records it.
+    struct BlockingTransport {
+        sent: FakeTransport,
+        entered: Mutex<Option<mpsc::Sender<()>>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    #[async_trait]
+    impl Transport for BlockingTransport {
+        async fn post(&self, body: String) -> Result<(), String> {
+            let first_heartbeat =
+                body.contains("\"heartbeat\"") && self.entered.lock().unwrap().is_some();
+            if first_heartbeat {
+                let entered = self.entered.lock().unwrap().take().unwrap();
+                let _ = entered.send(());
+                let _ = self
+                    .release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+            }
+            self.sent.post(body).await
         }
     }
 
@@ -339,6 +424,78 @@ mod tests {
         assert!(!fake.events().contains(&"close".to_owned()));
         let saved = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
         assert!(saved.contains("\"usage_stats\": false"));
+    }
+
+    /// A hand-off already under way when the switch is turned off completes before
+    /// `set_enabled(false)` returns; nothing reaches the transport afterwards.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn turning_off_waits_for_a_hand_off_in_progress_and_nothing_follows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let transport = Arc::new(BlockingTransport {
+            sent: FakeTransport::default(),
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(release_rx),
+        });
+        let stats = Arc::new(Stats::with_heartbeat(
+            dir.path().into(),
+            Some(transport.clone()),
+            Handle::current(),
+            Duration::from_millis(20),
+        ));
+        stats.set_enabled(true);
+        tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .expect("a heartbeat hand-off started");
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = release_tx.send(());
+        });
+        let off = stats.clone();
+        tokio::task::spawn_blocking(move || off.set_enabled(false))
+            .await
+            .unwrap();
+        let after_off = transport.sent.events();
+        assert_eq!(
+            after_off,
+            ["open", "heartbeat"],
+            "the hand-off finished first"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            transport.sent.events(),
+            after_off,
+            "nothing after turning off"
+        );
+        releaser.join().unwrap();
+    }
+
+    /// A heartbeat whose timer has already fired when the switch is turned off is not sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_heartbeat_already_due_is_not_sent_after_turning_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(FakeTransport::default());
+        let stats = Stats::with_heartbeat(
+            dir.path().into(),
+            Some(fake.clone()),
+            Handle::current(),
+            Duration::from_millis(1),
+        );
+        for round in 0..300 {
+            stats.set_enabled(true);
+            // Land the switch at varying points of the 1 ms heartbeat cycle.
+            std::thread::sleep(Duration::from_micros(round % 7 * 250));
+            stats.set_enabled(false);
+            let count = fake.events().len();
+            tokio::time::sleep(Duration::from_millis(3)).await;
+            assert_eq!(
+                fake.events().len(),
+                count,
+                "round {round}: sent after turning off"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
