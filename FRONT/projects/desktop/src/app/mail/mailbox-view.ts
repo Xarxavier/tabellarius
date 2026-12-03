@@ -61,7 +61,9 @@ export class MailboxView {
    * scope, and is synced on the way (its mail is only fetched when it is opened).
    */
   navigate(scope: Scope, folder: FolderKey): void {
-    const owner = isRoleFolder(folder) ? null : this.store.folders().find((f) => f.key === folder)?.accountId;
+    const owner = isRoleFolder(folder)
+      ? null
+      : this.store.folders().find((f) => f.key === folder)?.accountId;
     this.scope.set(owner ?? scope);
     this.folder.set(folder);
     this.selectedId.set(null);
@@ -69,11 +71,14 @@ export class MailboxView {
     if (!isRoleFolder(folder)) void this.store.openFolder(folder);
   }
 
-  /** Shows a message wherever it is (unified scope, its folder, no filter). */
+  /**
+   * Shows a message wherever it is, with no filter: a role folder in the unified scope, a custom
+   * folder in its own account's scope (where the folder tree shows it as current).
+   */
   goTo(id: string): void {
     const message = this.store.messages().find((m) => m.id === id);
     if (!message) return;
-    this.scope.set('all');
+    this.scope.set(isRoleFolder(message.folder) ? 'all' : message.accountId);
     this.folder.set(message.folder);
     this.query.set('');
     this.checked.set(new Set());

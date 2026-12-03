@@ -159,6 +159,20 @@ describe('FolderTree', () => {
     expect(again.item('work:f2')).not.toBeNull();
   });
 
+  it('highlights a custom folder reached by jumping to one of its messages', async () => {
+    const { fixture, item } = await render();
+    const view = TestBed.inject(MailboxView);
+    const store = TestBed.inject(MailStore);
+    const id = store.messages().find((m) => m.accountId === 'work' && m.folder === 'inbox')!.id;
+    store.move([id], 'f1');
+    view.goTo(id);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect([view.scope(), view.folder()]).toEqual(['work', 'f1']);
+    expect(item('work:f1')!.getAttribute('aria-current')).toBe('page');
+    expect(item('fav:inbox')!.getAttribute('aria-current')).toBeNull();
+  });
+
   it('speaks Spanish and remembers when the pane is hidden', async () => {
     const { fixture, item } = await render();
     TestBed.inject(I18n).setPreference('es');

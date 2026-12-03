@@ -19,19 +19,21 @@ describe('mail queries', () => {
     const store = setUp();
     const work = visibleMessages(store.messages(), 'work', 'inbox', '');
     expect(work.every((m) => m.accountId === 'work' && m.folder === 'inbox')).toBe(true);
-    expect(work.map((m) => m.date.getTime())).toEqual([...work.map((m) => m.date.getTime())].sort((a, b) => b - a));
+    expect(work.map((m) => m.date.getTime())).toEqual(
+      [...work.map((m) => m.date.getTime())].sort((a, b) => b - a),
+    );
 
-    expect(visibleMessages(store.messages(), 'all', 'inbox', 'REGATTA').map((m) => m.subject)).toEqual(['Regatta schedule']);
-    expect(visibleMessages(store.messages(), 'all', 'inbox', 'hand-over').map((m) => m.subject)).toEqual([
-      'Laptop refresh: pick a time slot',
-    ]);
+    expect(
+      visibleMessages(store.messages(), 'all', 'inbox', 'REGATTA').map((m) => m.subject),
+    ).toEqual(['Regatta schedule']);
+    expect(
+      visibleMessages(store.messages(), 'all', 'inbox', 'hand-over').map((m) => m.subject),
+    ).toEqual(['Laptop refresh: pick a time slot']);
 
     const rows = listRows(visibleMessages(store.messages(), 'all', 'inbox', ''), TEST_NOW);
-    expect(rows.filter((r) => r.kind === 'group').map((r) => r.kind === 'group' && r.label)).toEqual([
-      'Today',
-      'Yesterday',
-      'Earlier',
-    ]);
+    expect(
+      rows.filter((r) => r.kind === 'group').map((r) => r.kind === 'group' && r.label),
+    ).toEqual(['Today', 'Yesterday', 'Earlier']);
   });
 
   it('builds initials', () => {
@@ -119,6 +121,17 @@ describe('custom folders', () => {
     expect(folderName('spam', store.folders(), t)).toBe('[mail.folder.spam]');
     expect(folderName('f2', store.folders(), t)).toBe('Alpha');
     expect(folderName('f999', store.folders(), t)).toBe('f999');
+  });
+
+  it('goTo a message in a custom folder shows it in that folder of its own account', () => {
+    const store = setUp();
+    const view = TestBed.inject(MailboxView);
+    const id = store.messages().find((m) => m.accountId === 'work' && m.folder === 'inbox')!.id;
+    store.move([id], 'f2');
+    view.navigate('all', 'inbox');
+    view.goTo(id);
+    expect([view.scope(), view.folder()]).toEqual(['work', 'f2']);
+    expect(view.selected()?.id).toBe(id);
   });
 
   it('moves into a custom folder and shows it there', () => {
