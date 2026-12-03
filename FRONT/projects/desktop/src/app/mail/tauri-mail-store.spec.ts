@@ -475,6 +475,69 @@ describe('TauriMailStore', () => {
       expect(byId(store, 'm1')!.security).toBeNull();
     });
 
+    it('takes the fresh verdict of an opened message when the stored inspection changes for another reason', async () => {
+      const caution: SecurityAssessment = {
+        verdict: 'caution',
+        headline: 'Link mismatch',
+        summary: 'A link goes somewhere else than it says.',
+        findings: [],
+        hiddenLayers: [],
+      };
+      const suspicious: SecurityAssessment = { ...caution, verdict: 'suspicious', headline: 'Lookalike domain' };
+      messages = [message({ bodyLoaded: true, security: caution })];
+      bridge.handlers['mail_message_body'] = (): MessageBodyDto => ({
+        body: [{ inlines: [{ kind: 'text', text: 'Full text' }] }],
+        security: caution,
+        attachments: [],
+        images: [],
+        invite: null,
+        verified: true,
+        trustedSender: false,
+      });
+      const store = await setUp();
+      await store.loadBody('m1');
+      expect(byId(store, 'm1')!.security).toEqual(caution);
+
+      // A detector update rescanned the stored message: same sender trust, new verdict.
+      messages = [message({ bodyLoaded: true, security: suspicious })];
+      bridge.emit('mail://changed', undefined);
+      await settle();
+      expect(byId(store, 'm1')!.security).toEqual(suspicious);
+      expect(byId(store, 'm1')!.body).toEqual([{ inlines: [{ kind: 'text', text: 'Full text' }] }]);
+      expect(byId(store, 'm1')!.bodyLoaded).toBe(true);
+
+      // A rescan that leaves nothing to report clears the banner too.
+      messages = [message({ bodyLoaded: true, security: null })];
+      bridge.emit('mail://changed', undefined);
+      await settle();
+      expect(byId(store, 'm1')!.security).toBeNull();
+    });
+
+    it('keeps the verdict of an opened message while the list has no inspection for it', async () => {
+      const caution: SecurityAssessment = {
+        verdict: 'caution',
+        headline: 'Link mismatch',
+        summary: 'A link goes somewhere else than it says.',
+        findings: [],
+        hiddenLayers: [],
+      };
+      messages = [message({ bodyLoaded: false, security: null })];
+      bridge.handlers['mail_message_body'] = (): MessageBodyDto => ({
+        body: [{ inlines: [{ kind: 'text', text: 'Full text' }] }],
+        security: caution,
+        attachments: [],
+        images: [],
+        invite: null,
+        verified: true,
+        trustedSender: false,
+      });
+      const store = await setUp();
+      await store.loadBody('m1');
+      bridge.emit('mail://changed', undefined);
+      await settle();
+      expect(byId(store, 'm1')!.security).toEqual(caution);
+    });
+
     it('says why trusting failed', async () => {
       const store = await setUp();
       bridge.fail('mail_trust_sender', 'That is not a single email address.');

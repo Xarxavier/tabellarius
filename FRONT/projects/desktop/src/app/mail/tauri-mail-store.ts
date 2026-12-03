@@ -55,16 +55,19 @@ function once(fn: () => void): Undo {
 
 /**
  * Keeps the full body already fetched when a reload brings the message back with its preview only.
- * A change of sender trust makes the engine recompute the verdict, so the fresh one wins then
- * (including none at all).
+ * The verdict is not kept: when the list item carries one derived from the stored inspection
+ * (`inspected`, the DTO's `bodyLoaded`) it comes from the same result as the body, so the fresh
+ * one wins (a rescan after a detector update, a change of sender trust; including none at all).
+ * Without an inspection the list says nothing about the verdict, so the known one stays unless
+ * sender trust changed.
  */
-function keepBody(fresh: Message, known: Message): Message {
+function keepBody(fresh: Message, known: Message, inspected: boolean): Message {
   const { invite: _invite, ...rest } = fresh;
   return {
     ...rest,
     body: known.body,
     bodyLoaded: true,
-    security: fresh.trustedSender !== known.trustedSender ? fresh.security : known.security,
+    security: inspected || fresh.trustedSender !== known.trustedSender ? fresh.security : known.security,
     attachments: known.attachments,
     images: known.images,
     verified: known.verified,
@@ -146,7 +149,7 @@ export class TauriMailStore extends MailStore {
       ]);
       if (sequence !== this.reloads) return this.latestReload;
       this.accountList.set(accounts.map(accountFromDto));
-      this.replaceAll(messages.map(messageFromDto));
+      this.replaceAll(messages);
       this.trustedList.set((trusted ?? []).map(trustedSenderFromDto));
       this.folderList.set((folders ?? []).map(folderFromDto));
       this.isStarting.set(false);
@@ -165,13 +168,15 @@ export class TauriMailStore extends MailStore {
   }
 
   /** New list from the desktop side, keeping what the UI knows better for now. */
-  private replaceAll(fresh: readonly Message[]): void {
+  private replaceAll(fresh: readonly MessageDto[]): void {
     const known = new Map(this.all().map((m) => [m.id, m]));
     const merged = fresh
-      .filter((m) => !this.hidden.has(m.id))
-      .map((m) => {
+      .filter((dto) => !this.hidden.has(dto.id))
+      .map((dto) => {
+        const m = messageFromDto(dto);
         const before = known.get(m.id);
-        const withKnownBody = before?.bodyLoaded !== false && m.bodyLoaded === false && before ? keepBody(m, before) : m;
+        const withKnownBody =
+          before?.bodyLoaded !== false && m.bodyLoaded === false && before ? keepBody(m, before, dto.bodyLoaded) : m;
         return this.inFlight.get(m.id)?.(withKnownBody) ?? withKnownBody;
       });
     const present = new Set(merged.map((m) => m.id));
