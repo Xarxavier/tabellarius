@@ -1,5 +1,16 @@
 <div class="lhead">
   <div class="lhead-top">
+    @if (!shell.folderPaneOpen()) {
+      <button
+        class="icon-btn dens-btn"
+        type="button"
+        [attr.aria-label]="'mail.tree.show' | t"
+        [title]="'mail.tree.show' | t"
+        (click)="shell.toggleFolderPane()"
+      >
+        <tab-icon name="folder" size="ico-sm" />
+      </button>
+    }
     <h1>{{ title() }}</h1>
     <span class="scope">{{ scopeLabel() }}</span>
     <button
@@ -13,27 +24,6 @@
       <tab-icon name="rows" size="ico-sm" />
     </button>
   </div>
-  <nav class="ftabs" [attr.aria-label]="'mail.list.folders' | t">
-    @for (folder of folders; track folder.id) {
-      @let n = view.badge(view.scope(), folder.id);
-      @let active = view.folder() === folder.id;
-      <button
-        class="ftab"
-        type="button"
-        [attr.aria-current]="active ? 'page' : null"
-        [attr.title]="active ? null : (folderKeys[folder.id] | t)"
-        [attr.aria-label]="folderAria(folder.id, n)"
-        (click)="openFolder(folder.id)"
-      >
-        <tab-icon [name]="folder.id" size="ico-sm" />
-        <span class="lbl">{{ folderKeys[folder.id] | t }}</span>
-        @if (n) {
-          <span class="cnt">{{ n }}</span>
-          <span class="pip" [class.warn]="folder.id === 'spam'"></span>
-        }
-      </button>
-    }
-  </nav>
   <label class="filter">
     <tab-icon name="filter" size="ico-sm" />
     <span class="sr-only">{{ 'mail.list.filter' | t }}</span>

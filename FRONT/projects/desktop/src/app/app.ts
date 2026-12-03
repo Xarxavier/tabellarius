@@ -22,6 +22,7 @@ import { AddAccounts } from './mail/add-accounts';
 import { Compose } from './mail/compose';
 import { CLOCK, MailStore } from './mail/mail-store';
 import { MailboxView } from './mail/mailbox-view';
+import { FolderTree } from './mail/folder-tree';
 import { MessageList } from './mail/message-list';
 import { ReadingSheet } from './mail/reading-sheet';
 import { SyncService } from './mail/sync.service';
@@ -54,6 +55,7 @@ const FIRST_SYNC_DELAY_MS = 350;
     Dock,
     Icon,
     LockScreen,
+    FolderTree,
     MessageList,
     ReadingSheet,
     Settings,

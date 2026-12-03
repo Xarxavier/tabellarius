@@ -17,6 +17,18 @@ export interface ComposeRequest {
   readonly flagged?: boolean;
 }
 
+const FOLDER_PANE_KEY = 'tabellarius.folderPane';
+
+/** Reads a stored flag; storage may be unavailable (private mode, tests). */
+function storedFlag(key: string, fallback: boolean): boolean {
+  try {
+    const value = localStorage.getItem(key);
+    return value === null ? fallback : value === '1';
+  } catch {
+    return fallback;
+  }
+}
+
 /** Which panels and dialogs are open. */
 @Injectable({ providedIn: 'root' })
 export class ShellState {
@@ -29,6 +41,18 @@ export class ShellState {
   readonly addingAccount = signal(false);
   readonly compose = signal<ComposeRequest | null>(null);
   readonly securityLevel = signal<SecurityLevel>('balanced');
+  /** The folder pane next to the message list (remembered on this PC). */
+  readonly folderPaneOpen = signal(storedFlag(FOLDER_PANE_KEY, true));
+
+  toggleFolderPane(): void {
+    const open = !this.folderPaneOpen();
+    this.folderPaneOpen.set(open);
+    try {
+      localStorage.setItem(FOLDER_PANE_KEY, open ? '1' : '0');
+    } catch {
+      // Not remembered; the pane still toggles.
+    }
+  }
 
   openCompose(request: ComposeRequest = { title: 'New message' }): void {
     this.compose.set(request);

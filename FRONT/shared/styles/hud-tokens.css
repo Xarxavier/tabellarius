@@ -72,6 +72,8 @@
   --hud-orb: 36px;
   --hud-orb-sm: 28px;
   --hud-dock-width: 64px;
+  --hud-folder-pane: 220px;
+  --hud-tree-indent: 14px;
   --hud-dock-icon: 36px;
   --hud-compose-orb: 42px;
   --hud-assistant-orb: 52px;

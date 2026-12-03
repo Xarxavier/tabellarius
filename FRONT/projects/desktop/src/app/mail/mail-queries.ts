@@ -1,7 +1,7 @@
 // Pure queries over messages: filtering, counts, grouping and display helpers.
 
 import type { MessageKey } from '../i18n';
-import { Folder, FOLDER_KEYS, FolderKey, isRoleFolder, Message, previewText, Scope } from './models';
+import { Account, Folder, FOLDER_KEYS, FolderKey, FOLDERS, isRoleFolder, Message, previewText, Scope } from './models';
 
 export type DateGroup = 'Today' | 'Yesterday' | 'Earlier';
 
@@ -135,4 +135,125 @@ export function hue(name: string): number {
   let h = 0;
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
   return h;
+}
+
+/** A node of the folder pane: the Favorites group, an account, or a folder. */
+export interface FolderNode {
+  /** Unique in the tree: `favorites`, `fav:<role>`, `acc:<account>`, `<account>:<key>`. */
+  readonly id: string;
+  readonly kind: 'group' | 'favorite' | 'account' | 'folder';
+  readonly label: string;
+  /** Where activating it goes: unified (`all`) for favorites, else the account. */
+  readonly scope: Scope;
+  /** The folder it opens; `null` for the group and account headers. */
+  readonly folder: FolderKey | null;
+  /** False for headers and for folders that only group others (nothing to open). */
+  readonly selectable: boolean;
+  readonly subscribed: boolean;
+  /** Server-reported unread count of a custom folder (`null`: unknown or a role folder). */
+  readonly unread: number | null;
+  readonly children: readonly FolderNode[];
+}
+
+const ROLE_ORDER = new Map(FOLDERS.map((f, i) => [f.id as FolderKey, i]));
+
+/**
+ * The folder pane's tree: Favorites (the role folders, unified across accounts) on top, then
+ * each account with its own folders as the server nests them (role folders first, in the usual
+ * order, then the others by name). Without any folder known yet, Favorites lists every role.
+ */
+export function folderTree(
+  folders: readonly Folder[],
+  accounts: readonly Account[],
+  t: (key: MessageKey) => string,
+): FolderNode[] {
+  const roles = FOLDERS.filter((f) => !folders.length || folders.some((x) => x.role === f.id));
+  const favorites: FolderNode = {
+    id: 'favorites',
+    kind: 'group',
+    label: t('mail.tree.favorites'),
+    scope: 'all',
+    folder: null,
+    selectable: false,
+    subscribed: true,
+    unread: null,
+    children: roles.map((f) => ({
+      id: `fav:${f.id}`,
+      kind: 'favorite',
+      label: t(FOLDER_KEYS[f.id]),
+      scope: 'all',
+      folder: f.id,
+      selectable: true,
+      subscribed: true,
+      unread: null,
+      children: [],
+    })),
+  };
+  const rank = (n: FolderNode) => (n.folder && isRoleFolder(n.folder) ? ROLE_ORDER.get(n.folder)! : FOLDERS.length);
+  const byName = (a: FolderNode, b: FolderNode) => rank(a) - rank(b) || a.label.localeCompare(b.label);
+  const accountNodes = accounts.map((account): FolderNode => {
+    const own = folders.filter((f) => f.accountId === account.id);
+    const keys = new Set(own.map((f) => f.key));
+    const placed = new Set<FolderKey>();
+    const build = (folder: Folder): FolderNode => {
+      placed.add(folder.key);
+      const children = own
+        .filter((f) => f.parentKey === folder.key && !placed.has(f.key))
+        .map(build)
+        .sort(byName);
+      return {
+        id: `${account.id}:${folder.key}`,
+        kind: 'folder',
+        label: folder.role ? t(FOLDER_KEYS[folder.role]) : folder.name || folder.key,
+        scope: account.id,
+        folder: folder.key,
+        selectable: folder.selectable,
+        subscribed: folder.subscribed,
+        unread: folder.role ? null : folder.unread,
+        children,
+      };
+    };
+    const roots = own.filter((f) => !f.parentKey || !keys.has(f.parentKey) || f.parentKey === f.key);
+    return {
+      id: `acc:${account.id}`,
+      kind: 'account',
+      label: account.label,
+      scope: account.id,
+      folder: null,
+      selectable: false,
+      subscribed: true,
+      unread: null,
+      children: roots.map(build).sort(byName),
+    };
+  });
+  return [favorites, ...accountNodes];
+}
+
+/** A tree node as rendered (flat, WAI-ARIA tree attributes). */
+export interface TreeRow {
+  readonly node: FolderNode;
+  /** 1-based. */
+  readonly level: number;
+  readonly parentId: string | null;
+  readonly posInSet: number;
+  readonly setSize: number;
+}
+
+/** Headers start open, folders closed; `toggled` holds the ids the user flipped. */
+export function isExpanded(node: FolderNode, toggled: ReadonlySet<string>): boolean {
+  const byDefault = node.kind === 'group' || node.kind === 'account';
+  return byDefault !== toggled.has(node.id);
+}
+
+/** The rows shown: every node whose ancestors are all expanded, depth first. */
+export function treeRows(nodes: readonly FolderNode[], toggled: ReadonlySet<string>): TreeRow[] {
+  const rows: TreeRow[] = [];
+  const walk = (list: readonly FolderNode[], level: number, parentId: string | null) => {
+    list.forEach((node, i) => {
+      rows.push({ node, level, parentId, posInSet: i + 1, setSize: list.length });
+      if (node.children.length && isExpanded(node, toggled)) walk(node.children, level + 1, node.id);
+    });
+  };
+  walk(nodes, 1, null);
+  return rows;
 }

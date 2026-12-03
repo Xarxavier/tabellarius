@@ -114,6 +114,9 @@
   } @else if (shell.module() === 'calendar') {
     <tab-calendar-page />
   } @else {
+    @if (shell.folderPaneOpen()) {
+      <tab-folder-tree />
+    }
     <tab-message-list />
     <tab-reading-sheet />
   }

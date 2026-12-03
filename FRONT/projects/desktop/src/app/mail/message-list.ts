@@ -12,13 +12,14 @@ import { Badge, EmptyState, Icon } from '@tab/ui';
 
 import { I18n, MessageKey, TPipe } from '../i18n';
 import { Appearance } from '../shell/appearance';
+import { ShellState } from '../shell/shell-state';
 import { Avatar } from '../ui/avatar';
 import { VariableSizeScrollStrategy } from '../ui/variable-size-strategy';
 import { MailActions } from './mail-actions';
 import { DATE_GROUP_KEYS, DateGroup, folderName, formatListTime, ListRow } from './mail-queries';
 import { CLOCK, MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
-import { FOLDER_KEYS, FOLDERS, FolderId, isFlaggedBySecurity, isRoleFolder, Message, previewText } from './models';
+import { FolderId, isFlaggedBySecurity, isRoleFolder, Message, previewText } from './models';
 
 /**
  * Rendered heights (px) used by the virtual scroll strategy, from the approved dense list (B2).
@@ -47,7 +48,7 @@ const EMPTY_TEXT: Record<FolderId, readonly [MessageKey, MessageKey]> = {
 
 const EMPTY_CUSTOM: readonly [MessageKey, MessageKey] = ['mail.empty.folder.title', 'mail.empty.folder.text'];
 
-/** The list card: title, folder pills, filter, bulk bar and the virtualized stacked cards. */
+/** The list card: title, filter, bulk bar and the virtualized stacked cards (folders: `FolderTree`). */
 @Component({
   selector: 'tab-message-list',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -62,14 +63,12 @@ export class MessageList {
   protected readonly store = inject(MailStore);
   private readonly actions = inject(MailActions);
   protected readonly appearance = inject(Appearance);
+  protected readonly shell = inject(ShellState);
   protected readonly i18n = inject(I18n);
   private readonly strategy = inject(VariableSizeScrollStrategy);
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly now = inject(CLOCK);
   private readonly viewport = viewChild(CdkVirtualScrollViewport);
-
-  protected readonly folders = FOLDERS;
-  protected readonly folderKeys = FOLDER_KEYS;
 
   protected readonly title = computed(() =>
     this.view.scope() === 'all' && this.view.folder() === 'inbox'
@@ -140,13 +139,6 @@ export class MessageList {
     return DATE_GROUP_KEYS[group];
   }
 
-  /** Folder pill label for screen readers: name plus its unread (or drafts) count. */
-  protected folderAria(folder: FolderId, n: number): string {
-    const name = this.i18n.t(FOLDER_KEYS[folder]);
-    if (!n) return name;
-    return this.i18n.t(folder === 'drafts' ? 'mail.list.folderDrafts' : 'mail.list.folderUnread', { folder: name, n });
-  }
-
   protected flagged(message: Message): boolean {
     return isFlaggedBySecurity(message);
   }
@@ -170,10 +162,6 @@ export class MessageList {
     ]
       .filter(Boolean)
       .join('. ');
-  }
-
-  protected openFolder(folder: FolderId): void {
-    this.view.navigate(this.view.scope(), folder);
   }
 
   protected onFilter(event: Event): void {
