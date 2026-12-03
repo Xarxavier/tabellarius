@@ -112,13 +112,19 @@ if ($publisher -notmatch '^CN=.+' -or $publisher.Length -gt 8192) {
 if ($publisherDisplayName.Length -gt 256) {
     Fail 'TABELLARIUS_MSIX_PUBLISHER_DISPLAY_NAME is longer than 256 characters.'
 }
+$appVersion = (Get-Content (Join-Path $desktop 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json).version
 if (-not $version) {
-    $tauriConf = Get-Content (Join-Path $desktop 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
-    $version = "$($tauriConf.version).0"
+    $version = "$appVersion.0"
 }
 if ($version -notmatch '^\d{1,5}\.\d{1,5}\.\d{1,5}\.0$' -or
     ($version.Split('.') | Where-Object { [int]$_ -gt 65535 })) {
     Fail "TABELLARIUS_MSIX_VERSION '$version' must be x.y.z.0 (each part 0-65535, last part 0 for the Store)."
+}
+# The package must carry the app's own version (the one the app shows and reports): an override
+# may only differ in the fourth part, which the Store requires to be 0 anyway.
+$packageCore = ($version.Split('.')[0..2] | ForEach-Object { [int]$_ }) -join '.'
+if ($packageCore -ne $appVersion) {
+    Fail "TABELLARIUS_MSIX_VERSION '$version' does not match the app version $appVersion in tauri.conf.json."
 }
 
 $makeappx = Find-SdkTool 'makeappx.exe'
