@@ -599,7 +599,7 @@ impl Cache {
     }
 
     /// Makes the account's folders match a server listing (one transaction). Folders are matched
-    /// by server id (a Graph id survives a rename); a role folder the server now keeps elsewhere
+    /// by server id (a Graph id survives a rename); a role folder a complete listing places elsewhere
     /// is adopted (its old copies dropped, synced again); roles and parents are reassigned.
     ///
     /// Deletion is conservative, since a bad listing must never wipe cached mail: a folder a
@@ -641,6 +641,24 @@ impl Cache {
                 .collect::<rusqlite::Result<_>>()?
             };
             let listed_remote: HashSet<&str> = listed.iter().map(|d| d.remote_id.as_str()).collect();
+            // An incomplete listing cannot tell a role folder that moved from one it left out:
+            // a role a server folder it did not name holds stays with that folder.
+            let held_elsewhere: HashSet<&str> = if listing.complete {
+                HashSet::new()
+            } else {
+                existing
+                    .iter()
+                    .filter(|f| {
+                        f.remote_id
+                            .as_deref()
+                            .is_some_and(|r| !listed_remote.contains(r))
+                    })
+                    .filter_map(|f| f.role.as_deref())
+                    .collect()
+            };
+            let role_of = |role: Option<FolderRole>| {
+                role.filter(|r| !held_elsewhere.contains(r.as_str()))
+            };
             let mut used: HashSet<i64> = HashSet::new();
             let mut ids: HashMap<&str, i64> = HashMap::new();
             for d in listed {
@@ -649,7 +667,7 @@ impl Cache {
                     .find(|f| f.remote_id.as_deref() == Some(d.remote_id.as_str()))
                     .map(|f| f.id);
                 let adopted = by_remote.is_none().then(|| {
-                    let role = d.role?;
+                    let role = role_of(d.role)?;
                     existing
                         .iter()
                         .find(|f| {
@@ -720,7 +738,7 @@ impl Cache {
             }
             for d in listed {
                 let id = ids[d.remote_id.as_str()];
-                if let Some(role) = d.role {
+                if let Some(role) = role_of(d.role) {
                     // A folder kept only on this PC for this role (local drafts) joins it.
                     let local: Option<i64> = tx
                         .query_row(
@@ -2037,6 +2055,69 @@ mod tests {
         assert!(
             cache.list().unwrap().is_empty(),
             "old copies dropped, synced again"
+        );
+    }
+
+    #[test]
+    fn an_incomplete_listing_never_moves_a_role_folder_or_drops_its_mail() {
+        let cache = Cache::in_memory().unwrap();
+        cache
+            .reconcile_listed(
+                "acc",
+                &[
+                    listed("INBOX", None, Some(FolderRole::Inbox)),
+                    listed("Sent", None, Some(FolderRole::Sent)),
+                ],
+            )
+            .unwrap();
+        let sent = by_remote(&cache, "acc", "Sent").unwrap();
+        cache
+            .upsert_header("acc", sent.id, &header(1, "<s@example.com>"))
+            .unwrap();
+        cache.set_folder_state(sent.id, &inbox()).unwrap();
+
+        // A partial listing leaves out "Sent" but names another folder mapped to Sent.
+        let report = cache
+            .reconcile_at(
+                "acc",
+                &[
+                    listed("INBOX", None, Some(FolderRole::Inbox)),
+                    listed("Sent Messages", None, Some(FolderRole::Sent)),
+                ],
+                false,
+                NOW,
+            )
+            .unwrap();
+        assert_eq!((report.newly_missing, report.deleted), (0, 0));
+        let kept = cache.role_folder("acc", FolderRole::Sent).unwrap().unwrap();
+        assert_eq!(kept.id, sent.id, "the stored Sent folder keeps its role");
+        assert_eq!(kept.remote_id.as_deref(), Some("Sent"));
+        assert!(cache.folder_state(sent.id).unwrap().is_some());
+        let other = by_remote(&cache, "acc", "Sent Messages").expect("a plain folder");
+        assert_ne!(other.id, sent.id);
+        assert_eq!(other.role, None);
+        let cached = cache.list().unwrap();
+        assert_eq!(cached.len(), 1, "the cached copy survives");
+        assert_eq!(cached[0].folder, sent.id);
+
+        // A complete listing then adopts the new folder for the role.
+        cache
+            .reconcile_listed(
+                "acc",
+                &[
+                    listed("INBOX", None, Some(FolderRole::Inbox)),
+                    listed("Sent Messages", None, Some(FolderRole::Sent)),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            cache
+                .role_folder("acc", FolderRole::Sent)
+                .unwrap()
+                .unwrap()
+                .remote_id
+                .as_deref(),
+            Some("Sent Messages")
         );
     }
 
