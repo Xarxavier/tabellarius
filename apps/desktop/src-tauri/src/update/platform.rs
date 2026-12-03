@@ -85,21 +85,51 @@ pub fn free_bytes(_dir: &Path) -> Option<u64> {
     None
 }
 
+/// One rename that replaces `to` and returns only once it is on disk (`MoveFileExW` with
+/// `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH` on Windows).
+#[cfg(windows)]
+pub fn rename_write_through(from: &Path, to: &Path) -> std::io::Result<()> {
+    native::rename_write_through(from, to)
+}
+
+#[cfg(not(windows))]
+pub fn rename_write_through(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod native {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
-    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
     use windows::core::PCWSTR;
 
-    pub fn free_bytes(dir: &Path) -> Option<u64> {
-        let wide: Vec<u16> = dir
-            .as_os_str()
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))
-            .collect();
+            .collect()
+    }
+
+    pub fn rename_write_through(from: &Path, to: &Path) -> std::io::Result<()> {
+        let (from, to) = (wide(from), wide(to));
+        // SAFETY: both are NUL-terminated UTF-16 strings that outlive the call.
+        unsafe {
+            MoveFileExW(
+                PCWSTR(from.as_ptr()),
+                PCWSTR(to.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
+    }
+
+    pub fn free_bytes(dir: &Path) -> Option<u64> {
+        let wide = wide(dir);
         let mut free = 0u64;
         // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call, and `free`
         // is a valid u64 the call writes to; the other outputs are not requested.
@@ -182,7 +212,7 @@ impl PortableInstaller {
         let Some(dir) = self.dir() else {
             return Recovery::Clean;
         };
-        let recovery = install::recover(dir, updated_tag, &RealFs);
+        let recovery = install::recover(dir, updated_tag, &self.current_version, &RealFs);
         if updated_tag.is_some() {
             let dir = dir.to_owned();
             std::thread::spawn(move || {

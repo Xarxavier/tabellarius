@@ -16,7 +16,9 @@
 //!    committed and removed; otherwise every file is put back from its `.old` copy.
 //!
 //! Any start that finds a journal (power loss, crash, killed process) finishes the job
-//! deterministically: a committed journal rolls forward, any other rolls back. Only files named
+//! deterministically: a committed journal, or one found by the new version itself (the swap
+//! finished), rolls forward; any other rolls back. A journal naming anything outside the
+//! install folder is dropped without touching a file. Only files named
 //! `<name>.<32 hex>.old` / `.new` are ever removed, never other `*.old` files.
 
 use std::collections::HashSet;
@@ -106,6 +108,11 @@ pub trait FsOps: Send + Sync {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         fs::rename(from, to)
     }
+    /// One attempt, no retry, back only once it is on disk: puts the new executable in place
+    /// right after the installed one was set aside.
+    fn rename_now(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.rename(from, to)
+    }
     fn pause(&self, duration: Duration) {
         std::thread::sleep(duration);
     }
@@ -113,7 +120,11 @@ pub trait FsOps: Send + Sync {
 
 /// The real file system.
 pub struct RealFs;
-impl FsOps for RealFs {}
+impl FsOps for RealFs {
+    fn rename_now(&self, from: &Path, to: &Path) -> io::Result<()> {
+        super::platform::rename_write_through(from, to)
+    }
+}
 
 /// Retries `op` with backoff ([`RETRY_DELAYS`]); a missing file is not retried.
 fn with_retry(fs: &dyn FsOps, mut op: impl FnMut() -> io::Result<()>) -> io::Result<()> {
@@ -238,6 +249,29 @@ pub fn read_journal(install_dir: &Path) -> io::Result<Option<Journal>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Whether every path the journal names stays inside the install folder: the journal is
+/// user-writable, so it is checked again before any rename (the tag is part of the names
+/// too). A path's existing parent folder must resolve under the install folder as well
+/// (no junction out of it).
+fn journal_is_safe(journal: &Journal, install_dir: &Path) -> bool {
+    if !is_tag(&journal.tag) {
+        return false;
+    }
+    let Ok(root) = install_dir.canonicalize() else {
+        return false;
+    };
+    journal.files.iter().all(|file| {
+        safe_entry_name(&file.path).as_deref() == Some(file.path.as_str())
+            && file
+                .target(install_dir)
+                .parent()
+                .is_some_and(|parent| match parent.canonicalize() {
+                    Ok(parent) => parent.starts_with(&root),
+                    Err(error) => error.kind() == io::ErrorKind::NotFound,
+                })
+    })
 }
 
 fn remove_journal(install_dir: &Path) -> io::Result<()> {
@@ -458,10 +492,20 @@ pub fn swap(
     }
     let renamed = journal.files.iter().try_for_each(|file| {
         let target = file.target(install_dir);
+        let new = tagged(&target, &journal.tag, NEW);
+        if file.path == EXE_NAME && file.replaced {
+            // No retries between the two renames: they would widen the moment without an
+            // executable. Every retry happens on setting the installed one aside; the new one
+            // follows at once in one write-through move (if that fails the old one is put
+            // back). What remains is the time between two metadata operations: a power loss
+            // exactly there leaves no `Tabellarius.exe` until the installer runs again.
+            rename_retrying(fs, &target, &tagged(&target, &journal.tag, OLD))?;
+            return fs.rename_now(&new, &target);
+        }
         if file.replaced {
             rename_retrying(fs, &target, &tagged(&target, &journal.tag, OLD))?;
         }
-        rename_retrying(fs, &tagged(&target, &journal.tag, NEW), &target)
+        rename_retrying(fs, &new, &target)
     });
     let completed = renamed.and_then(|()| {
         journal.state = JournalState::Swapped;
@@ -499,6 +543,11 @@ pub fn roll_back(install_dir: &Path, fs: &dyn FsOps) -> Result<(), UpdateError> 
         Ok(None) => return Ok(()),
         Err(_) => return Err(rollback_failed()),
     };
+    if !journal_is_safe(&journal, install_dir) {
+        // Not a journal this updater wrote (tampered or corrupt): rename nothing, drop it.
+        let _ = remove_journal(install_dir);
+        return Err(rollback_failed());
+    }
     for file in journal.files.iter().rev() {
         let target = file.target(install_dir);
         let old = tagged(&target, &journal.tag, OLD);
@@ -558,7 +607,16 @@ pub fn try_update_lock(install_dir: &Path) -> Option<UpdateLock> {
 /// On every start: finishes an interrupted update (a committed journal rolls forward, any other
 /// rolls back), then removes leftovers. `own_tag` is the update this process was started by
 /// (its previous version is waiting for its confirmation and owns the journal).
-pub fn recover(install_dir: &Path, own_tag: Option<&str>, fs: &dyn FsOps) -> Recovery {
+/// `running_version` is this process's version: when it is the journal's new version (and not
+/// also the old one), the new executable is already running (it is swapped in last), so the
+/// update rolls forward instead: undoing it would leave the old version with a store the new
+/// one may already have upgraded. Called before the mail store is opened.
+pub fn recover(
+    install_dir: &Path,
+    own_tag: Option<&str>,
+    running_version: &str,
+    fs: &dyn FsOps,
+) -> Recovery {
     let Some(_lock) = try_update_lock(install_dir) else {
         return Recovery::Skipped;
     };
@@ -573,7 +631,8 @@ pub fn recover(install_dir: &Path, own_tag: Option<&str>, fs: &dyn FsOps) -> Rec
     if own_tag == Some(journal.tag.as_str()) {
         return Recovery::Skipped;
     }
-    if journal.state == JournalState::Committed {
+    let new_is_running = running_version == journal.to && journal.to != journal.from;
+    if journal.state == JournalState::Committed || new_is_running {
         return match remove_journal(install_dir) {
             Ok(()) => {
                 sweep(install_dir);
@@ -903,7 +962,10 @@ pub(crate) mod tests {
         );
         assert!(i.install.join(JOURNAL).exists(), "kept for the next start");
         fs.unlock();
-        assert_eq!(recover(&i.install, None, &fs), Recovery::RolledBack);
+        assert_eq!(
+            recover(&i.install, None, "0.3.0", &fs),
+            Recovery::RolledBack
+        );
         assert_old_version(&i.install);
     }
 
@@ -923,7 +985,7 @@ pub(crate) mod tests {
                 commit(&i.install, &fs).unwrap();
             }))
             .is_err();
-            let outcome = recover(&i.install, None, &RealFs);
+            let outcome = recover(&i.install, None, "0.3.0", &RealFs);
             if crashed {
                 // Before the journal exists only staged files are left (cleaned up); after, the
                 // swap (committed or not) is undone.
@@ -950,8 +1012,59 @@ pub(crate) mod tests {
         let mut journal = swap(&i.install, &staged, "0.3.0", "0.4.0", &RealFs).unwrap();
         journal.state = JournalState::Committed;
         write_journal(&i.install, &journal, &RealFs).unwrap();
-        assert_eq!(recover(&i.install, None, &RealFs), Recovery::RolledForward);
+        assert_eq!(
+            recover(&i.install, None, "0.3.0", &RealFs),
+            Recovery::RolledForward
+        );
         assert_new_version(&i.install);
+    }
+
+    /// The previous version died after the swap (or the power failed after the last rename):
+    /// a start of the new executable without the update's tag keeps the new version, so the
+    /// mail store it is about to open (and may upgrade) stays with a version that can read it.
+    #[test]
+    fn a_swapped_update_found_by_the_new_version_rolls_forward() {
+        for state in [JournalState::Swapping, JournalState::Swapped] {
+            let i = installed();
+            let staged = stage(&i.zip, &i.install, UNKNOWN_SPACE).unwrap();
+            let mut journal = swap(&i.install, &staged, "0.3.0", "0.4.0", &RealFs).unwrap();
+            journal.state = state;
+            write_journal(&i.install, &journal, &RealFs).unwrap();
+            assert_eq!(
+                recover(&i.install, None, "0.4.0", &RealFs),
+                Recovery::RolledForward,
+                "{state:?}"
+            );
+            assert_new_version(&i.install);
+            assert!(!i.install.join(JOURNAL).exists());
+        }
+    }
+
+    #[test]
+    fn a_swapped_update_found_by_the_old_version_rolls_back() {
+        let i = installed();
+        let staged = stage(&i.zip, &i.install, UNKNOWN_SPACE).unwrap();
+        swap(&i.install, &staged, "0.3.0", "0.4.0", &RealFs).unwrap();
+        assert_eq!(
+            recover(&i.install, None, "0.3.0", &RealFs),
+            Recovery::RolledBack
+        );
+        assert_old_version(&i.install);
+    }
+
+    /// Setting the installed executable aside may be retried; putting the new one in place
+    /// right after is a single attempt (no pause without an executable), else everything
+    /// goes back.
+    #[test]
+    fn the_new_executable_follows_the_old_one_without_retries() {
+        let i = installed();
+        let staged = stage(&i.zip, &i.install, UNKNOWN_SPACE).unwrap();
+        let fs = FaultyFs::locking(&format!("{EXE_NAME}.{}.{NEW}", staged.tag));
+        let error = swap(&i.install, &staged, "0.3.0", "0.4.0", &fs).unwrap_err();
+        assert_eq!(error.code, codes::INSTALL_FAILED);
+        assert_eq!(fs.attempts_on_locked.load(Ordering::SeqCst), 1);
+        assert_eq!(fs.pauses.load(Ordering::SeqCst), 0);
+        assert_old_version(&i.install);
     }
 
     #[test]
@@ -961,15 +1074,78 @@ pub(crate) mod tests {
         let journal = swap(&i.install, &staged, "0.3.0", "0.4.0", &RealFs).unwrap();
         // The new version, started by the update, does not undo it.
         assert_eq!(
-            recover(&i.install, Some(&journal.tag), &RealFs),
+            recover(&i.install, Some(&journal.tag), "0.3.0", &RealFs),
             Recovery::Skipped
         );
         // Nor does any start while the updating process holds the lock.
         let lock = try_update_lock(&i.install).unwrap();
-        assert_eq!(recover(&i.install, None, &RealFs), Recovery::Skipped);
+        assert_eq!(
+            recover(&i.install, None, "0.3.0", &RealFs),
+            Recovery::Skipped
+        );
         drop(lock);
         assert!(i.install.join(JOURNAL).exists());
         assert_eq!(fs::read(i.install.join(EXE_NAME)).unwrap(), b"new exe");
+    }
+
+    /// A tampered journal (any user-writable process can write it) naming files outside the
+    /// install folder: recovery renames nothing, removes only the journal and reports failure.
+    #[test]
+    fn a_journal_pointing_outside_the_install_folder_touches_nothing() {
+        let tag = new_tag();
+        let cases: [(&str, &str); 5] = [
+            (&tag, "../outside.txt"),
+            (&tag, "../../outside.txt"),
+            (&tag, "/outside.txt"),
+            (&tag, "C:/outside.txt"),
+            ("x/../../../outside", EXE_NAME),
+        ];
+        for (tag, path) in cases {
+            let i = installed();
+            // Bait for every resolution of the cases above: an "old" copy to be renamed back
+            // over an "installed" file, both outside the install folder.
+            for dir in [&i.root, &i.root.join("Programs")] {
+                fs::write(dir.join("outside.txt"), b"not ours").unwrap();
+                fs::write(dir.join("outside.old"), b"not ours either").unwrap();
+                if is_tag(tag) {
+                    fs::write(tagged(&dir.join("outside.txt"), tag, OLD), b"planted").unwrap();
+                }
+            }
+            let before = (
+                names(&i.root),
+                names(&i.root.join("Programs")),
+                names(&i.install),
+            );
+            let journal = Journal {
+                tag: tag.to_owned(),
+                from: "0.3.0".into(),
+                to: "0.4.0".into(),
+                state: JournalState::Swapping,
+                files: vec![JournalFile {
+                    path: path.to_owned(),
+                    replaced: true,
+                }],
+            };
+            write_journal(&i.install, &journal, &RealFs).unwrap();
+
+            assert_eq!(
+                recover(&i.install, None, "0.3.0", &RealFs),
+                Recovery::Failed(rollback_failed()),
+                "{tag} {path}"
+            );
+            assert!(!i.install.join(JOURNAL).exists(), "{tag} {path}");
+            assert_eq!(
+                (
+                    names(&i.root),
+                    names(&i.root.join("Programs")),
+                    names(&i.install)
+                ),
+                before,
+                "{tag} {path}"
+            );
+            assert_eq!(fs::read(i.root.join("outside.txt")).unwrap(), b"not ours");
+            assert_old_version(&i.install);
+        }
     }
 
     #[test]
