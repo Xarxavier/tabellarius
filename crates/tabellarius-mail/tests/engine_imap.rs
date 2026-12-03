@@ -620,3 +620,38 @@ async fn the_first_sync_of_a_custom_folder_keeps_the_newest_500_then_only_new_ma
     assert_eq!(s.engine.sync_folder(big).await.unwrap().added, 1);
     assert_eq!(in_folder(&s, big).len(), 501);
 }
+
+#[tokio::test]
+async fn an_interrupted_first_sync_resumes_until_the_cap_is_filled() {
+    let s = setup().await;
+    {
+        let mut st = s.imap.state.lock().unwrap();
+        st.create("Big");
+        for n in 0..600 {
+            st.add(
+                "Big",
+                &format!("From: N <n@example.org>\nSubject: Bulk {n}\nMessage-ID: <bulk{n}@example.org>\n\nx\n"),
+                true,
+            );
+        }
+    }
+    s.engine
+        .add_imap_account(input(&s, "app-password"))
+        .await
+        .unwrap();
+    s.engine.sync_all().await.unwrap();
+    let big = folder_key(&s, "Big");
+
+    // The connection fails after the first chunk of 200 headers.
+    s.imap.state.lock().unwrap().header_fetches_left = Some(1);
+    assert!(s.engine.sync_folder(big).await.is_err());
+    assert_eq!(in_folder(&s, big).len(), 200);
+
+    // The next open finishes the first sync: the newest 500, not only what arrives later.
+    s.imap.state.lock().unwrap().header_fetches_left = None;
+    assert_eq!(s.engine.sync_folder(big).await.unwrap().added, 0);
+    let listed = in_folder(&s, big);
+    assert_eq!(listed.len(), 500);
+    assert!(listed.iter().any(|m| m.subject == "Bulk 100"));
+    assert!(listed.iter().all(|m| m.subject != "Bulk 99"));
+}

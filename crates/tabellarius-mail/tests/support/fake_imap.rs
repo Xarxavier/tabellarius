@@ -37,6 +37,8 @@ pub struct State {
     pub unsubscribed: BTreeSet<String>,
     /// Names LIST shows as `\Noselect` parents (they hold no messages).
     pub noselect: BTreeSet<String>,
+    /// Header fetches answered before the connection drops on the next one (`None`: never).
+    pub header_fetches_left: Option<usize>,
 }
 
 impl State {
@@ -122,6 +124,7 @@ impl FakeImap {
             capabilities: "IMAP4rev1 MOVE UIDPLUS IDLE".into(),
             unsubscribed: BTreeSet::new(),
             noselect: BTreeSet::new(),
+            header_fetches_left: None,
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -328,6 +331,21 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) -> std::
             let args = &rest["UID FETCH ".len()..];
             let (set, query) = args.split_once(' ').unwrap_or((args, ""));
             let query = query.to_ascii_uppercase();
+            let failed = query.contains("BODY.PEEK[HEADER]") && {
+                let mut s = state.lock().unwrap();
+                match s.header_fetches_left {
+                    Some(0) => true,
+                    Some(n) => {
+                        s.header_fetches_left = Some(n - 1);
+                        false
+                    }
+                    None => false,
+                }
+            };
+            if failed {
+                // The connection drops mid-sync.
+                return Ok(());
+            }
             let s = state.lock().unwrap();
             let folder = &s.folders[selected.as_ref().unwrap()];
             let all: Vec<u32> = folder.messages.iter().map(|m| m.uid).collect();
