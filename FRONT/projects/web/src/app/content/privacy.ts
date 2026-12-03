@@ -35,12 +35,12 @@ export interface PrivacyPolicyText {
 export const OPERATOR_PLACEHOLDER = '[operator details]';
 
 /** Date of the current text (ISO). */
-export const POLICY_UPDATED = '2026-12-02';
+export const POLICY_UPDATED = '2026-12-03';
 
 const en: PrivacyPolicyText = {
   lang: 'en',
   title: 'Privacy policy',
-  updated: 'Last updated: 2 December 2026',
+  updated: 'Last updated: 3 December 2026',
   otherLanguage: { label: 'Leer en español', path: '/es/privacy', lang: 'es' },
   intro: [
     {
@@ -135,10 +135,13 @@ const en: PrivacyPolicyText = {
           p: 'To show your mail offline and quickly, the app keeps a local cache on your device: message headers and flags, a short preview, the result of the security check and the text it shows, and copies of recently opened or scanned messages (each up to 4 MB, about 512 MB in total, oldest dropped first). Drafts are kept on your device until you send them, and so is your list of trusted senders (the exact addresses you chose to trust, per account, with the date you added them). The cache, the trusted senders and the account settings are encrypted (AES-256) with a key that only your Windows account on this device can unlock (Windows Data Protection): a copy of these files is unreadable on another device or Windows account. Full-disk encryption (BitLocker or Device Encryption) is still recommended. Removing an account in Settings deletes its password or token, its cached mail and its trusted senders from your device; nothing is deleted on your mail server. Remote images in messages are never downloaded, and attachments are saved only to your Downloads folder when you choose to.',
         },
         {
-          p: 'The app keeps, in your Windows user profile (local application data): your statistics choice, the random install id, your display preferences, a diagnostic log with status and error codes only (no addresses, tokens or mail content; at most about 2 MB), and the local storage of the embedded browser engine (Microsoft Edge WebView2). None of it is sent anywhere except the statistics described above. Uninstalling the Microsoft Store version removes it; the PowerShell installer’s uninstall asks before deleting it.',
+          p: 'The app keeps, in your Windows user profile (local application data): your statistics choice, the random install id, your display preferences, a diagnostic log with status and error codes only (no addresses, tokens or mail content; at most about 2 MB), and the local storage of the embedded browser engine (Microsoft Edge WebView2). None of it is sent anywhere except the statistics described above. It also keeps which new version it last notified you about and which one you put off with “Later”. Uninstalling the Microsoft Store version removes it; the PowerShell installer’s uninstall asks before deleting it.',
         },
         {
           p: 'If you install with the PowerShell installer (/install.ps1), it downloads the app from this website, places it in your user profile, and adds a Start menu shortcut and an entry in Settings › Apps. It sends nothing about you. With your consent (an administrator prompt), it asks Microsoft Defender to skip scanning exactly one file, the installed Tabellarius.exe, so a new unsigned build is not quarantined by mistake; the app’s folder, its data and everything it opens or saves, such as mail attachments, are still scanned. You can skip this with -NoDefenderExclusion, and uninstalling removes it.',
+        },
+        {
+          p: 'Update check: the desktop app (except the Microsoft Store version, which the Store updates) asks this website whether a newer version exists, 30 seconds after it starts and every 6 hours, by downloading the small file /downloads/desktop.json. When you choose “Update now”, it also downloads the new version from this website and installs it only if it matches the published checksum. These requests contain no identifier and nothing about you, your accounts or your mail (no install id, no cookies); like any download, they reveal your IP address to the web server, which may keep it in its access log. They are separate from the usage statistics and also happen when statistics are turned off. App builds made without an update address never check.',
         },
         { p: 'Planned, not available yet (this policy will be updated before they ship):' },
         {
@@ -216,7 +219,7 @@ const en: PrivacyPolicyText = {
 const es: PrivacyPolicyText = {
   lang: 'es',
   title: 'Política de privacidad',
-  updated: 'Última actualización: 2 de diciembre de 2026',
+  updated: 'Última actualización: 3 de diciembre de 2026',
   otherLanguage: { label: 'Read in English', path: '/privacy', lang: 'en' },
   intro: [
     {
@@ -311,10 +314,13 @@ const es: PrivacyPolicyText = {
           p: 'Para mostrar su correo sin conexión y con rapidez, la aplicación mantiene una caché local en su dispositivo: encabezados y marcas de los mensajes, una vista previa breve, el resultado de la comprobación de seguridad y el texto que muestra, y copias de los mensajes abiertos o analizados recientemente (hasta 4 MB cada uno, unos 512 MB en total; se descartan primero los más antiguos). Los borradores se guardan en su dispositivo hasta que los envía, al igual que su lista de remitentes de confianza (las direcciones exactas en las que eligió confiar, por cuenta, con la fecha en que las añadió). La caché, los remitentes de confianza y la configuración de las cuentas se cifran (AES-256) con una clave que solo su cuenta de Windows en este dispositivo puede desbloquear (protección de datos de Windows): una copia de estos archivos es ilegible en otro dispositivo o con otra cuenta de Windows. Se sigue recomendando el cifrado completo del disco (BitLocker o Cifrado de dispositivo). Quitar una cuenta en Configuración borra de su dispositivo su contraseña o token, su correo en caché y sus remitentes de confianza; no se borra nada en su servidor de correo. Las imágenes remotas de los mensajes nunca se descargan, y los adjuntos solo se guardan en su carpeta Descargas cuando usted lo decide.',
         },
         {
-          p: 'La aplicación guarda, en su perfil de usuario de Windows (datos locales de aplicaciones): su elección sobre las estadísticas, el identificador de instalación aleatorio, sus preferencias de visualización, un registro de diagnóstico solo con estados y códigos de error (sin direcciones, tokens ni contenido de correo; como máximo unos 2 MB) y el almacenamiento local del motor de navegador integrado (Microsoft Edge WebView2). Nada de ello se envía a ninguna parte salvo las estadísticas descritas arriba. Desinstalar la versión de Microsoft Store lo elimina; la desinstalación del instalador de PowerShell pregunta antes de borrarlo.',
+          p: 'La aplicación guarda, en su perfil de usuario de Windows (datos locales de aplicaciones): su elección sobre las estadísticas, el identificador de instalación aleatorio, sus preferencias de visualización, un registro de diagnóstico solo con estados y códigos de error (sin direcciones, tokens ni contenido de correo; como máximo unos 2 MB) y el almacenamiento local del motor de navegador integrado (Microsoft Edge WebView2). Nada de ello se envía a ninguna parte salvo las estadísticas descritas arriba. También guarda de qué versión nueva le avisó por última vez y cuál pospuso con «Más tarde». Desinstalar la versión de Microsoft Store lo elimina; la desinstalación del instalador de PowerShell pregunta antes de borrarlo.',
         },
         {
           p: 'Si instala con el instalador de PowerShell (/install.ps1), este descarga la aplicación desde este sitio web, la coloca en su perfil de usuario y añade un acceso directo en el menú Inicio y una entrada en Configuración › Aplicaciones. No envía nada sobre usted. Con su consentimiento (una solicitud de administrador), pide a Microsoft Defender que no analice exactamente un archivo, el Tabellarius.exe instalado, para que una compilación nueva sin firmar no se ponga en cuarentena por error; la carpeta de la aplicación, sus datos y todo lo que abre o guarda, como los adjuntos de correo, se siguen analizando. Puede omitirlo con -NoDefenderExclusion, y desinstalar la aplicación lo elimina.',
+        },
+        {
+          p: 'Comprobación de actualizaciones: la aplicación de escritorio (salvo la versión de Microsoft Store, que actualiza la Store) pregunta a este sitio web si existe una versión nueva, 30 segundos después de iniciarse y cada 6 horas, descargando el pequeño archivo /downloads/desktop.json. Cuando usted elige «Actualizar ahora», descarga también la nueva versión desde este sitio web y solo la instala si coincide con la suma de comprobación publicada. Estas solicitudes no contienen ningún identificador ni nada sobre usted, sus cuentas o su correo (ni identificador de instalación ni cookies); como cualquier descarga, revelan su dirección IP al servidor web, que puede guardarla en su registro de accesos. Son independientes de las estadísticas de uso y se producen también con las estadísticas desactivadas. Las compilaciones de la aplicación sin dirección de actualización nunca comprueban.',
         },
         { p: 'Previsto, todavía no disponible (esta política se actualizará antes de que llegue):' },
         {
