@@ -546,6 +546,48 @@ impl Cache {
         })
     }
 
+    /// A digest of what the UI shows of the account (its messages' place, flags, verdicts and
+    /// local copies; its folders and counts), not of sync bookkeeping: two equal digests mean a
+    /// reload would show nothing new.
+    pub fn account_fingerprint(&self, account: &str) -> MailResult<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        fn hash_value(value: rusqlite::types::ValueRef<'_>, hasher: &mut DefaultHasher) {
+            use rusqlite::types::ValueRef;
+            match value {
+                ValueRef::Null => 0u8.hash(hasher),
+                ValueRef::Integer(i) => (1u8, i).hash(hasher),
+                ValueRef::Real(f) => (2u8, f.to_bits()).hash(hasher),
+                ValueRef::Text(b) | ValueRef::Blob(b) => (3u8, b).hash(hasher),
+            }
+        }
+        self.with(|c| {
+            let mut hasher = DefaultHasher::new();
+            let mut stmt = c.prepare(
+                "select id, folder_id, uid, remote_id, unread, flagged, local_only, pending,
+                        inspection, preview, draft_text, subject, date
+                 from messages where account_id = ?1 order by id",
+            )?;
+            let mut rows = stmt.query(params![account])?;
+            while let Some(r) = rows.next()? {
+                for i in 0..13 {
+                    hash_value(r.get_ref(i)?, &mut hasher);
+                }
+            }
+            let mut stmt = c.prepare(
+                "select id, role, remote_id, parent_id, name, selectable, subscribed, unread,
+                        total, last_synced_at is null, missing_since is null
+                 from mail_folders where account_id = ?1 order by id",
+            )?;
+            let mut rows = stmt.query(params![account])?;
+            while let Some(r) = rows.next()? {
+                for i in 0..11 {
+                    hash_value(r.get_ref(i)?, &mut hasher);
+                }
+            }
+            Ok(hasher.finish())
+        })
+    }
+
     // ---- folders ---------------------------------------------------------------------------
 
     /// Every folder of every account, by account then id.

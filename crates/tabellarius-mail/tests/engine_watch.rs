@@ -192,3 +192,192 @@ async fn watchers_follow_accounts_being_added_and_removed() {
     assert_eq!(engine.watching(), vec![again.id]);
     engine.shutdown();
 }
+
+/// Commands the fake server received so far that start with `prefix`.
+fn commands(imap: &FakeImap, prefix: &str) -> usize {
+    imap.state
+        .lock()
+        .unwrap()
+        .log
+        .iter()
+        .filter(|c| c.to_ascii_uppercase().starts_with(prefix))
+        .count()
+}
+
+/// Waits until the server has seen no command for `quiet` (the running sync ended).
+async fn settled(imap: &FakeImap, quiet: Duration) {
+    let mut seen = usize::MAX;
+    for _ in 0..50 {
+        let now = imap.state.lock().unwrap().log.len();
+        if now == seen {
+            return;
+        }
+        seen = now;
+        tokio::time::sleep(quiet).await;
+    }
+    panic!("the server never went quiet");
+}
+
+/// The password was changed elsewhere and the server dropped every session.
+fn change_password(imap: &FakeImap, password: &str) {
+    let mut state = imap.state.lock().unwrap();
+    state.password = password.into();
+    state.generation += 1;
+}
+
+/// The update handoff pauses the engine: every background task stops (periodic syncs, busy
+/// retries, IDLE, the resume detector), nothing starts again (not even for an account a
+/// command still running adds), and restarting replaces the watchers without leaving the old
+/// tasks running.
+#[tokio::test]
+async fn shutdown_stops_every_background_sync_and_restarting_does_not_duplicate_them() {
+    let imap = FakeImap::start("you@example.com", "app-password").await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), None, Arc::default());
+    engine.set_watch_timing(fast(Duration::from_millis(100)));
+    let account = engine.add_imap_account(imap_input(&imap)).await.unwrap();
+    assert!(eventually(|| commands(&imap, "IDLE") > 0).await);
+
+    engine.shutdown();
+    settled(&imap, Duration::from_millis(400)).await;
+    let before = imap.state.lock().unwrap().log.len();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        imap.state.lock().unwrap().log.len(),
+        before,
+        "no sync after shutdown"
+    );
+
+    // An account added while paused gets no watcher until the engine starts again.
+    let mut other = imap_input(&imap);
+    other.email = "other@example.com".into();
+    let added = engine.add_imap_account(other).await.unwrap();
+    assert!(engine.watching().is_empty());
+
+    engine.start_watchers();
+    engine.start_watchers();
+    let mut both = vec![account.id.clone(), added.id.clone()];
+    both.sort();
+    assert_eq!(engine.watching(), both);
+    assert!(eventually(|| imap.state.lock().unwrap().log.len() > before).await);
+
+    // Only the latest watchers ran: after a shutdown nothing keeps syncing.
+    engine.shutdown();
+    settled(&imap, Duration::from_millis(400)).await;
+    let before = imap.state.lock().unwrap().log.len();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        imap.state.lock().unwrap().log.len(),
+        before,
+        "old watchers stopped"
+    );
+}
+
+/// A background sync that changes nothing does not make the UI reload; a changed flag or a
+/// changed account status does.
+#[tokio::test]
+async fn the_ui_reloads_only_when_a_background_sync_changed_something() {
+    let imap = FakeImap::start("you@example.com", "app-password").await;
+    let dir = tempfile::tempdir().unwrap();
+    let events = Arc::new(Recorder::default());
+    let engine = engine(dir.path(), None, events.clone());
+    // Only the focus syncs; IDLE rounds are long enough to keep the server quiet.
+    engine.set_watch_timing(WatchTiming {
+        focus_stale: Duration::ZERO,
+        idle_round: Duration::from_secs(3600),
+        ..fast(Duration::from_secs(3600))
+    });
+    engine.add_imap_account(imap_input(&imap)).await.unwrap();
+    let uid = imap.state.lock().unwrap().add("INBOX", NEW, false);
+    engine.window_focused();
+    assert!(arrives(&engine, "Arrived by itself").await);
+    settled(&imap, Duration::from_millis(300)).await;
+    let changed = *events.changed.lock().unwrap();
+    assert!(changed > 0);
+
+    // Nothing new on the server.
+    let selects = commands(&imap, "SELECT") + commands(&imap, "EXAMINE");
+    engine.window_focused();
+    assert!(eventually(|| commands(&imap, "SELECT") + commands(&imap, "EXAMINE") > selects).await);
+    settled(&imap, Duration::from_millis(300)).await;
+    assert_eq!(*events.changed.lock().unwrap(), changed, "nothing changed");
+
+    // The message was read elsewhere.
+    imap.state
+        .lock()
+        .unwrap()
+        .folders
+        .get_mut("INBOX")
+        .unwrap()
+        .messages
+        .iter_mut()
+        .find(|m| m.uid == uid)
+        .unwrap()
+        .flags
+        .insert(r"\Seen".into());
+    engine.window_focused();
+    assert!(
+        eventually(|| *events.changed.lock().unwrap() > changed).await,
+        "flag change"
+    );
+    settled(&imap, Duration::from_millis(300)).await;
+    let changed = *events.changed.lock().unwrap();
+
+    // The password was changed elsewhere: the account now needs signing in.
+    change_password(&imap, "changed");
+    engine.window_focused();
+    assert!(
+        eventually(|| *events.changed.lock().unwrap() > changed).await,
+        "status change"
+    );
+}
+
+/// A refused sign-in stops the background sign-in attempts (periodic syncs and IDLE
+/// reconnects), which could get the account locked; a manual sync that signs in again
+/// restarts them.
+#[tokio::test]
+async fn a_refused_sign_in_stops_background_attempts_until_the_user_acts() {
+    let imap = FakeImap::start("you@example.com", "app-password").await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), None, Arc::default());
+    engine.set_watch_timing(fast(Duration::from_millis(100)));
+    engine.add_imap_account(imap_input(&imap)).await.unwrap();
+    assert!(eventually(|| commands(&imap, "IDLE") > 0).await);
+
+    change_password(&imap, "changed");
+    let signed_in_required = || {
+        engine
+            .accounts()
+            .iter()
+            .any(|a| a.status == tabellarius_mail::model::AccountStatus::SignInRequired)
+    };
+    assert!(eventually(signed_in_required).await);
+    // Let the IDLE listener notice too (one more refused attempt at most, after its
+    // reconnect delay), then no more sign-ins however long it waits.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let logins = commands(&imap, "LOGIN");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        commands(&imap, "LOGIN"),
+        logins,
+        "no background sign-in attempts"
+    );
+    engine.window_focused();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(commands(&imap, "LOGIN"), logins, "not even on focus");
+
+    // The password is right again and the user syncs: background work resumes.
+    imap.state.lock().unwrap().password = "app-password".into();
+    engine.sync_all().await.unwrap();
+    assert!(!signed_in_required());
+    let (idles, selects) = (commands(&imap, "IDLE"), commands(&imap, "SELECT"));
+    assert!(
+        eventually(|| commands(&imap, "IDLE") > idles).await,
+        "IDLE again"
+    );
+    assert!(
+        eventually(|| commands(&imap, "SELECT") > selects + 1).await,
+        "periodic syncs again"
+    );
+    engine.shutdown();
+}

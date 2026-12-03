@@ -123,6 +123,10 @@ pub struct Engine {
     watchers: StdMutex<HashMap<String, Watcher>>,
     /// Engine-wide background work (the resume detector).
     background: StdMutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// False after `shutdown` until `start_watchers`: no watcher starts meanwhile (an account
+    /// added or signed in by a command that finishes after the update handoff paused the
+    /// engine waits for `start_watchers`). Read and written under the `watchers` lock.
+    background_on: std::sync::atomic::AtomicBool,
     watch_timing: StdMutex<WatchTiming>,
     /// When each account's last sync started (background or full).
     last_synced: StdMutex<HashMap<String, tokio::time::Instant>>,
@@ -174,6 +178,10 @@ impl ChangeSource for ImapChanges {
         let Ok(account) = engine.account(&self.id) else {
             return Ok(None);
         };
+        if engine.needs_sign_in(&self.id) {
+            // No sign-in attempts until the user acts (the watcher restarts then).
+            return Ok(None);
+        }
         let client = engine.imap_client(&account).await?;
         drop(engine);
         Ok(client
@@ -330,6 +338,7 @@ impl Engine {
             sync_lock: tokio::sync::RwLock::new(()),
             sign_in_cancel: StdMutex::new(None),
             watchers: StdMutex::new(HashMap::new()),
+            background_on: std::sync::atomic::AtomicBool::new(true),
             background: StdMutex::new(Vec::new()),
             watch_timing: StdMutex::new(WatchTiming::default()),
             last_synced: StdMutex::new(HashMap::new()),
@@ -951,17 +960,31 @@ impl Engine {
                 engine.sync_account(account, true, &report).await
             }
         });
+        let waiting: Vec<bool> = accounts.iter().map(|a| self.needs_sign_in(&a.id)).collect();
         let added = futures::future::join_all(runs).await.into_iter().sum();
+        // A manual sync that signs in again an account that was waiting for it restarts its
+        // background work (stopped meanwhile so as not to lock the account out).
+        for (account, waited) in accounts.iter().zip(waiting) {
+            if waited && !self.needs_sign_in(&account.id) {
+                self.start_watcher(account);
+            }
+        }
         self.events.mail_changed();
         Ok(SyncOutcome { added })
     }
 
     /// Background sync of one account (watchers): `Busy` while a full sync or another sync of
-    /// the account runs (the watcher tries again soon), `Gone` once the account was removed.
+    /// the account runs (the watcher tries again soon), `Gone` once the account was removed,
+    /// `SignInRequired` while its sign-in is refused (no attempt is made: repeated refused
+    /// sign-ins can lock the account; signing in again or a manual sync restarts it). The UI is
+    /// told to reload only when the sync changed something it shows.
     async fn sync_quietly(self: &Arc<Self>, id: &str) -> SyncTick {
         let Ok(account) = self.account(id) else {
             return SyncTick::Gone;
         };
+        if self.needs_sign_in(id) {
+            return SyncTick::SignInRequired;
+        }
         let Ok(_all) = self.sync_lock.try_read() else {
             return SyncTick::Busy;
         };
@@ -970,10 +993,28 @@ impl Engine {
             return SyncTick::Busy;
         };
         self.mark_synced(id);
+        let before = (self.cache.account_fingerprint(id).ok(), self.status_of(id));
         self.sync_account_locked(&account, false, &|_| {}, held)
             .await;
-        self.events.mail_changed();
-        SyncTick::Ran
+        let after = (self.cache.account_fingerprint(id).ok(), self.status_of(id));
+        if before.0.is_none() || before != after {
+            self.events.mail_changed();
+        }
+        if self.needs_sign_in(id) {
+            SyncTick::SignInRequired
+        } else {
+            SyncTick::Ran
+        }
+    }
+
+    /// The account's status and its message, as the account list shows them.
+    fn status_of(&self, id: &str) -> Option<(AccountStatus, Option<String>)> {
+        self.status.lock().expect("status lock").get(id).cloned()
+    }
+
+    /// The account's sign-in was refused: background work makes no attempt until the user acts.
+    fn needs_sign_in(&self, id: &str) -> bool {
+        matches!(self.status_of(id), Some((AccountStatus::SignInRequired, _)))
     }
 
     fn mark_synced(&self, id: &str) {
@@ -2434,6 +2475,11 @@ impl Engine {
     /// Starts the background work: a watcher per account (see `start_watcher`) and the resume
     /// detector, which syncs every account after the computer wakes from sleep.
     pub fn start_watchers(self: &Arc<Self>) {
+        {
+            let _watchers = self.watchers.lock().expect("watchers lock");
+            self.background_on
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         for account in self.all_accounts() {
             self.start_watcher(&account);
         }
@@ -2509,12 +2555,16 @@ impl Engine {
             });
             tasks.push(runtime.spawn(watch::change_loop(changes, wake.clone(), timing)));
         }
-        // Replacing the old watcher drops it, which stops its tasks.
-        let old = self
-            .watchers
-            .lock()
-            .expect("watchers lock")
-            .insert(account.id.clone(), Watcher { tasks, wake });
+        // Replacing the old watcher drops it, which stops its tasks; after `shutdown` the new
+        // one is dropped instead (`start_watchers` starts it again).
+        let watcher = Watcher { tasks, wake };
+        let mut watchers = self.watchers.lock().expect("watchers lock");
+        let old = if self.background_on.load(std::sync::atomic::Ordering::SeqCst) {
+            watchers.insert(account.id.clone(), watcher)
+        } else {
+            Some(watcher)
+        };
+        drop(watchers);
         drop(old);
     }
 
@@ -2544,9 +2594,18 @@ impl Engine {
         }
     }
 
-    /// Stops background work (app exit).
+    /// Stops every background task (each account's sync loop, with its pending busy retry, and
+    /// IDLE listener; the resume detector) and keeps new ones from starting until
+    /// `start_watchers` (app exit, or the update handoff pausing the engine). A sync already
+    /// running stops at its next await.
     pub fn shutdown(&self) {
-        self.watchers.lock().expect("watchers lock").clear();
+        let stopped = {
+            let mut watchers = self.watchers.lock().expect("watchers lock");
+            self.background_on
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            std::mem::take(&mut *watchers)
+        };
+        drop(stopped);
         for task in self.background.lock().expect("background lock").drain(..) {
             task.abort();
         }

@@ -573,14 +573,27 @@ impl crate::watch::ChangeFeed for IdleFeed {
         let outcome = tokio::time::timeout(max, wait).await;
         drop(stop);
         let changed = match outcome {
-            Ok(response) => matches!(
-                response.map_err(imap_err)?,
+            Ok(Ok(response)) => Ok(matches!(
+                response,
                 async_imap::extensions::idle::IdleResponse::NewData(_)
-            ),
-            Err(_) => false,
+            )),
+            Ok(Err(e)) => Err(imap_err(e)),
+            Err(_) => Ok(false),
         };
-        self.session = Some(timed(idle.done()).await?.map_err(imap_err)?);
-        Ok(changed)
+        let session = timed(idle.done()).await?.map_err(imap_err)?;
+        match changed {
+            Ok(changed) => {
+                self.session = Some(session);
+                Ok(changed)
+            }
+            Err(e) => {
+                // The round failed but the connection still answers: log out (bounded) rather
+                // than leave a session open on the server, which counts against its limit.
+                let mut session = session;
+                let _ = timed(session.logout()).await;
+                Err(e)
+            }
+        }
     }
 }
 

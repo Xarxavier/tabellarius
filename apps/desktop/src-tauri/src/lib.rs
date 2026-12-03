@@ -66,10 +66,7 @@ fn open_mail_engine(
         secrets,
         Arc::new(mail::TauriEvents(app.clone())),
     )?;
-    tauri::async_runtime::spawn({
-        let engine = engine.clone();
-        async move { engine.start_watchers() }
-    });
+    // Its background work starts once it is in place (`MailState::opened`).
     Ok(engine)
 }
 

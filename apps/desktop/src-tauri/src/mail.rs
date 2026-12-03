@@ -60,13 +60,18 @@ impl MailState {
         self.0.write().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The engine opened (or failed to open) under `lock`.
+    /// The engine opened (or failed to open) under `lock`; its background work starts now
+    /// that it is in place (never while starting).
     pub fn opened(&self, engine: MailResult<Arc<Engine>>, lock: StoreLock) {
-        *self.slot() = match engine {
-            Ok(engine) => Slot::Open {
-                engine,
-                _lock: lock,
-            },
+        let mut slot = self.slot();
+        *slot = match engine {
+            Ok(engine) => {
+                start_background(&engine);
+                Slot::Open {
+                    engine,
+                    _lock: lock,
+                }
+            }
             Err(error) => Slot::Failed(error),
         };
     }
@@ -114,10 +119,8 @@ impl MailState {
         let mut slot = self.slot();
         *slot = match std::mem::replace(&mut *slot, Slot::Starting) {
             Slot::Paused { engine, lock } => {
-                tauri::async_runtime::spawn({
-                    let engine = engine.clone();
-                    async move { engine.start_watchers() }
-                });
+                // Synchronously, under the slot lock: a later pause always finds it started.
+                start_background(&engine);
                 Slot::Open {
                     engine,
                     _lock: lock,
@@ -140,6 +143,14 @@ impl MailState {
             engine.shutdown();
         }
     }
+}
+
+/// Starts the engine's background work (watchers, resume detector) on the app's async runtime,
+/// from any thread.
+fn start_background(engine: &Arc<Engine>) {
+    let runtime = tauri::async_runtime::handle();
+    let _entered = runtime.inner().enter();
+    engine.start_watchers();
 }
 
 /// Forwards engine notifications as Tauri events.
@@ -410,4 +421,76 @@ pub async fn calendar_respond(
         .engine()?
         .calendar_respond(&account_id, &ical_uid, &response)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use tabellarius_mail::credentials::MemorySecretStore;
+    use tabellarius_mail::{EngineConfig, UnprotectedDevKeyProtector};
+
+    use super::*;
+    use crate::store_lock;
+
+    struct NoEvents;
+    impl EngineEvents for NoEvents {
+        fn sync_progress(&self, _: &[AccountSyncProgress]) {}
+        fn mail_changed(&self) {}
+    }
+
+    fn engine(dir: &std::path::Path) -> Arc<Engine> {
+        Engine::new(
+            EngineConfig {
+                data_dir: dir.to_path_buf(),
+                graph_base: "http://127.0.0.1:9".into(),
+                oauth: None,
+                open_browser: Arc::new(|_: &str| Ok(())),
+                broker: None,
+                key_protector: Arc::new(UnprotectedDevKeyProtector),
+            },
+            Arc::new(MemorySecretStore::default()),
+            Arc::new(NoEvents),
+        )
+        .unwrap()
+    }
+
+    fn code(state: &MailState) -> Option<&'static str> {
+        match state.engine() {
+            Ok(_) => None,
+            Err(e) if e.code == codes::STARTING => Some(codes::STARTING),
+            Err(e) if e.code == codes::UPDATING => Some(codes::UPDATING),
+            Err(_) => Some("other"),
+        }
+    }
+
+    /// Opening, pausing and resuming happen on plain threads (the store-lock waiter, the
+    /// update handoff): the engine's background work starts on the app runtime from there, and
+    /// focus events reach the engine only while it is open.
+    #[test]
+    fn pause_and_resume_from_plain_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = MailState::starting();
+        state.window_focused();
+        assert_eq!(code(&state), Some(codes::STARTING));
+        let engine = engine(dir.path());
+        let lock = store_lock::try_acquire(dir.path()).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| state.opened(Ok(engine.clone()), lock));
+        });
+        assert_eq!(code(&state), None);
+
+        for _ in 0..2 {
+            std::thread::scope(|s| {
+                s.spawn(|| state.pause());
+            });
+            assert_eq!(code(&state), Some(codes::UPDATING));
+            state.window_focused();
+            assert!(engine.watching().is_empty());
+            std::thread::scope(|s| {
+                s.spawn(|| state.resume());
+            });
+            assert_eq!(code(&state), None);
+            state.window_focused();
+        }
+        state.shutdown();
+    }
 }

@@ -64,6 +64,10 @@ pub enum SyncTick {
     Ran,
     /// Another sync of the account was running; try again soon.
     Busy,
+    /// The account's sign-in is refused: no periodic syncs (each would be one more refused
+    /// sign-in, which can lock the account); only a wake (the user signing in again or syncing
+    /// by hand, a resume, the window regaining focus) tries again.
+    SignInRequired,
     /// The account (or the engine) is gone: stop.
     Gone,
 }
@@ -105,22 +109,27 @@ impl Backoff {
 
 /// Runs one account's background syncs: one every `timing.sync_every`, and one as soon as
 /// `wake` is notified (a push from the server, a resume, the window regaining focus). Wakes that
-/// arrive while a sync runs collapse into one more sync. Returns when `sync` says the account
-/// is gone.
+/// arrive while a sync runs collapse into one more sync. While `sync` answers
+/// [`SyncTick::SignInRequired`] only wakes run it. Returns when `sync` says the account is
+/// gone.
 pub async fn sync_loop<F, Fut>(timing: WatchTiming, wake: Arc<Notify>, mut sync: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = SyncTick>,
 {
-    let mut wait = timing.sync_every;
+    let mut wait = Some(timing.sync_every);
     loop {
-        tokio::select! {
-            _ = sleep(wait) => {}
-            _ = wake.notified() => {}
+        match wait {
+            Some(wait) => tokio::select! {
+                _ = sleep(wait) => {}
+                _ = wake.notified() => {}
+            },
+            None => wake.notified().await,
         }
         wait = match sync().await {
-            SyncTick::Ran => timing.sync_every,
-            SyncTick::Busy => timing.busy_retry,
+            SyncTick::Ran => Some(timing.sync_every),
+            SyncTick::Busy => Some(timing.busy_retry),
+            SyncTick::SignInRequired => None,
             SyncTick::Gone => return,
         };
     }
@@ -336,6 +345,39 @@ mod tests {
         advance(Duration::from_secs(10)).await;
         assert_eq!(count.load(Ordering::SeqCst), 2);
         assert!(task.is_finished());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_account_whose_sign_in_is_refused_only_syncs_when_woken() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let ticks = Arc::new(Mutex::new(VecDeque::from([
+            SyncTick::SignInRequired,
+            SyncTick::SignInRequired,
+            SyncTick::Ran,
+        ])));
+        let wake = Arc::new(Notify::new());
+        tokio::spawn(sync_loop(
+            T,
+            wake.clone(),
+            counting_sync(ticks, count.clone()),
+        ));
+        settle().await;
+        advance(Duration::from_secs(120)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        // No periodic sign-in attempts however long it waits.
+        advance(Duration::from_secs(3600)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        wake.notify_one();
+        settle().await;
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        advance(Duration::from_secs(3600)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        // Signed in again (the wake's sync ran): periodic syncs resume.
+        wake.notify_one();
+        settle().await;
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+        advance(Duration::from_secs(120)).await;
+        assert_eq!(count.load(Ordering::SeqCst), 4);
     }
 
     /// A scripted push source: each `open` takes the next script entry; each feed answers its

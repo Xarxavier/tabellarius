@@ -43,6 +43,8 @@ pub struct State {
     pub refuse_lsub: bool,
     /// The connection drops on LIST.
     pub refuse_list: bool,
+    /// Raising it drops every open connection at its next command (a server restart).
+    pub generation: u64,
 }
 
 impl State {
@@ -131,6 +133,7 @@ impl FakeImap {
             header_fetches_left: None,
             refuse_lsub: false,
             refuse_list: false,
+            generation: 0,
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -204,9 +207,13 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) -> std::
         .write_all(format!("* OK [CAPABILITY {caps}] fake ready\r\n").as_bytes())
         .await?;
     let mut selected: Option<String> = None;
+    let generation = state.lock().unwrap().generation;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).await? == 0 {
+            return Ok(());
+        }
+        if state.lock().unwrap().generation != generation {
             return Ok(());
         }
         let line = line.trim_end().to_string();
