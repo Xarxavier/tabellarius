@@ -6,8 +6,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 use serde_json::Value;
 use tabellarius_mail::calendar::EventDraftInput;
 use tabellarius_mail::model::{
-    AccountDto, AccountSyncProgress, DraftInput, FolderDto, FolderKey, ImapAccountInput,
-    MessageBodyDto, MessageDto, TrustedSenderDto,
+    AccountDto, AccountSyncProgress, DraftContentDto, DraftInput, FolderDto, FolderKey,
+    ImapAccountInput, MessageBodyDto, MessageDto, StagedAttachmentDto, TrustedSenderDto,
 };
 use tabellarius_mail::{
     BrokerAccount, CalendarData, CapabilitiesDto, Engine, EngineEvents, MailError, MailResult,
@@ -332,6 +332,52 @@ pub fn mail_discard_draft(id: String, state: State<'_, MailState>) -> MailResult
 #[tauri::command]
 pub async fn mail_send(draft: DraftInput, state: State<'_, MailState>) -> MailResult<MessageDto> {
     state.engine()?.send(&draft).await
+}
+
+/// A local draft's bcc, HTML and attachments (reopening it in the composer).
+#[tauri::command]
+pub fn mail_draft(id: String, state: State<'_, MailState>) -> MailResult<DraftContentDto> {
+    state.engine()?.draft_content(&id)
+}
+
+/// A header the webview percent-encoded (`encodeURIComponent`), decoded.
+fn header_value(request: &tauri::ipc::Request<'_>, name: &str) -> Option<String> {
+    let value = request.headers().get(name)?.to_str().ok()?;
+    url::form_urlencoded::parse(format!("v={value}").as_bytes())
+        .next()
+        .map(|(_, v)| v.into_owned())
+}
+
+/// Keeps a file attached in the composer in the local store. The body is the file's bytes (raw
+/// IPC, no JSON); headers `x-account-id`, `x-file-name` and `x-content-type`, percent-encoded.
+/// The webview reads files the user picked, dropped or pasted; it never names a path.
+#[tauri::command]
+pub async fn mail_stage_attachment(
+    request: tauri::ipc::Request<'_>,
+    state: State<'_, MailState>,
+) -> MailResult<StagedAttachmentDto> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err(MailError::invalid("The file could not be read."));
+    };
+    let account = header_value(&request, "x-account-id").unwrap_or_default();
+    let name = header_value(&request, "x-file-name").unwrap_or_default();
+    let content_type = header_value(&request, "x-content-type").unwrap_or_default();
+    state
+        .engine()?
+        .stage_attachment(&account, &name, &content_type, data)
+}
+
+/// Stages the attachments of a message being forwarded (blocked ones are left out).
+#[tauri::command]
+pub async fn mail_stage_forward_attachments(
+    message_id: String,
+    account_id: String,
+    state: State<'_, MailState>,
+) -> MailResult<Vec<StagedAttachmentDto>> {
+    state
+        .engine()?
+        .stage_forward_attachments(&message_id, &account_id)
+        .await
 }
 
 #[derive(serde::Serialize)]

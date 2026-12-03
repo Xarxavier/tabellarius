@@ -220,6 +220,13 @@ pub fn attachment_bytes(raw_rfc822: &[u8], index: usize) -> Option<(String, Vec<
     mime::attachment_bytes(raw_rfc822, index)
 }
 
+/// Why a file the user attaches to an outgoing message is risky, worded like a received
+/// attachment's `blocked_reason` (same list and checks: extension, disguise, declared executable
+/// type, Windows program header); `None` when it is not.
+pub fn outgoing_attachment_risk(name: &str, content_type: &str, head: &[u8]) -> Option<String> {
+    attachment_risk(name, content_type, head).map(|risk| blocked_reason(&risk))
+}
+
 fn blocked_reason(risk: &deception::AttachmentRisk) -> String {
     let mut reason = risk.actual_type.clone();
     if !risk.actual_extension.is_empty() {

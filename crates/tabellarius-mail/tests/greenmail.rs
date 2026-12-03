@@ -102,6 +102,7 @@ async fn greenmail_end_to_end() {
         cc: String::new(),
         subject: subject.clone(),
         text: "Hello over SMTP.\n\nSecond paragraph.".into(),
+        ..DraftInput::default()
     })
     .await
     .unwrap();

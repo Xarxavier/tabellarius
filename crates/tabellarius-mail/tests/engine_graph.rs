@@ -119,6 +119,7 @@ async fn microsoft_sign_in_sync_and_read_only_actions() {
             cc: String::new(),
             subject: "x".into(),
             text: "y".into(),
+            ..DraftInput::default()
         })
         .await
         .unwrap_err();
@@ -325,4 +326,115 @@ async fn a_folder_tree_deeper_than_the_limit_is_reported_as_truncated() {
         cut.truncated,
         "children below the depth limit were not read"
     );
+}
+
+#[tokio::test]
+async fn microsoft_sends_html_and_files_inline_or_through_upload_sessions() {
+    let graph = FakeGraph::start(
+        "User.Read Mail.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite offline_access",
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(&graph, dir.path(), Arc::new(MemorySecretStore::default())).await;
+    let account = engine.add_microsoft_account(None).await.unwrap();
+    assert!(account.can_send && account.can_modify);
+
+    // Small files: one sendMail request with the HTML, the inline image and the file.
+    let small = engine
+        .stage_attachment(&account.id, "notes.txt", "text/plain", b"hello")
+        .unwrap();
+    let draft = DraftInput {
+        account_id: account.id.clone(),
+        to: "a@example.org".into(),
+        bcc: "b@example.net".into(),
+        subject: "Hi".into(),
+        text: "Hi there".into(),
+        html: Some(
+            "<p>Hi <em>there</em> <img src=\"data:image/png;base64,iVBORw0KGgo=\"></p>".into(),
+        ),
+        attachments: vec![small.id.clone()],
+        ..DraftInput::default()
+    };
+    engine.send(&draft).await.unwrap();
+    let sent = graph.state.lock().unwrap().sent_mail.clone();
+    assert_eq!(sent.len(), 1);
+    let message = &sent[0]["message"];
+    assert_eq!(message["body"]["contentType"], "HTML");
+    let html = message["body"]["content"].as_str().unwrap();
+    assert!(html.contains("<em>there</em>") && html.contains("src=\"cid:"));
+    assert_eq!(
+        message["bccRecipients"][0]["emailAddress"]["address"],
+        "b@example.net"
+    );
+    let files = message["attachments"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0]["isInline"], true);
+    assert!(html.contains(files[0]["contentId"].as_str().unwrap()));
+    assert_eq!(files[1]["name"], "notes.txt");
+    assert_eq!(files[1]["contentBytes"], "aGVsbG8=");
+
+    // Over 3 MB: a draft, the small file posted, the large one uploaded in chunks, then sent.
+    let large_bytes = vec![7u8; 4 * 1024 * 1024];
+    let large = engine
+        .stage_attachment(&account.id, "video.mp4", "video/mp4", &large_bytes)
+        .unwrap();
+    let small = engine
+        .stage_attachment(&account.id, "notes.txt", "text/plain", b"hello")
+        .unwrap();
+    engine
+        .send(&DraftInput {
+            attachments: vec![small.id, large.id],
+            html: None,
+            ..draft.clone()
+        })
+        .await
+        .unwrap();
+    let s = graph.state.lock().unwrap();
+    assert_eq!(s.sent_mail.len(), 1, "not through sendMail");
+    let created = &s.drafts[0];
+    assert!(created.sent && !created.deleted);
+    assert_eq!(created.message["body"]["contentType"], "Text");
+    assert!(created.message.get("attachments").is_none());
+    assert_eq!(created.attachments.len(), 1);
+    assert_eq!(created.sessions[0]["AttachmentItem"]["name"], "video.mp4");
+    assert_eq!(
+        created.sessions[0]["AttachmentItem"]["size"],
+        4 * 1024 * 1024
+    );
+    let total: usize = s.uploads.iter().map(|u| u.2).sum();
+    assert_eq!(total, large_bytes.len());
+    assert_eq!(s.uploads[0].1, "bytes 0-3276799/4194304");
+    assert!(
+        s.uploads.iter().all(|u| !u.3),
+        "no bearer token to the upload URL"
+    );
+}
+
+#[tokio::test]
+async fn large_files_need_mail_read_write() {
+    let graph = FakeGraph::start("User.Read Mail.Read Mail.Send offline_access").await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(&graph, dir.path(), Arc::new(MemorySecretStore::default())).await;
+    let account = engine.add_microsoft_account(None).await.unwrap();
+    assert!(account.can_send && !account.can_modify);
+    let large = engine
+        .stage_attachment(
+            &account.id,
+            "big.zip",
+            "application/zip",
+            &vec![1u8; 3 * 1024 * 1024 + 1],
+        )
+        .unwrap();
+    let err = engine
+        .send(&DraftInput {
+            account_id: account.id.clone(),
+            to: "a@example.org".into(),
+            text: "x".into(),
+            attachments: vec![large.id],
+            ..DraftInput::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::READ_ONLY);
+    assert!(graph.state.lock().unwrap().drafts.is_empty());
 }

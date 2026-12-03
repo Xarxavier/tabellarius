@@ -16,6 +16,7 @@ pub mod headers;
 pub mod imap;
 pub mod model;
 pub mod oauth;
+pub mod outgoing;
 pub mod presets;
 pub mod smtp;
 pub mod trust;

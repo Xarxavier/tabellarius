@@ -216,3 +216,17 @@ pub(super) fn layers_text(inspection: &Inspection) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+
+#[test]
+fn outgoing_attachments_use_the_same_risk_list() {
+    assert_eq!(
+        crate::outgoing_attachment_risk("setup.exe", "application/octet-stream", b"").as_deref(),
+        Some("Windows program (.exe)")
+    );
+    assert!(crate::outgoing_attachment_risk("Invoice.pdf.js", "", b"").is_some());
+    assert!(
+        crate::outgoing_attachment_risk("report.pdf", "application/pdf", b"MZ\x90\x00").is_some()
+    );
+    assert!(crate::outgoing_attachment_risk("report.pdf", "application/pdf", b"%PDF").is_none());
+    assert!(crate::outgoing_attachment_risk("photo.png", "image/png", b"\x89PNG").is_none());
+}

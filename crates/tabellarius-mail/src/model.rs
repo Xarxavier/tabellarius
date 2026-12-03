@@ -435,7 +435,7 @@ pub struct AccountSyncProgress {
 }
 
 /// What the compose window produces (mirrors the TS `Draft`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftInput {
     #[serde(default)]
@@ -446,9 +446,38 @@ pub struct DraftInput {
     #[serde(default)]
     pub cc: String,
     #[serde(default)]
+    pub bcc: String,
+    #[serde(default)]
     pub subject: String,
+    /// The plain-text body, or the plain-text alternative of `html`.
     #[serde(default)]
     pub text: String,
+    /// HTML fragment serialized by the composer from its editor model (never pasted HTML);
+    /// inline images are `data:` URLs, sent as `cid:` parts. `None`: plain text only.
+    #[serde(default)]
+    pub html: Option<String>,
+    /// Staged attachments (`Engine::stage_attachment`) kept with the draft and sent with it.
+    #[serde(default)]
+    pub attachments: Vec<String>,
+}
+
+/// A file attached in the composer and kept in the local store until it is sent or discarded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedAttachmentDto {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub content_type: String,
+}
+
+/// What a local draft keeps besides its headers and plain text (`mail_draft`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftContentDto {
+    pub bcc: String,
+    pub html: Option<String>,
+    pub attachments: Vec<StagedAttachmentDto>,
 }
 
 /// Input of `mail_add_imap_account`. The password is used once and goes to the credential store.

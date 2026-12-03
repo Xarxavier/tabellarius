@@ -263,6 +263,7 @@ async fn add_sync_read_act_send_and_remove() {
             cc: String::new(),
             subject: "Plan".into(),
             text: "Draft text".into(),
+            ..DraftInput::default()
         })
         .unwrap();
     assert_eq!(draft.folder, FolderRole::Drafts);
@@ -275,6 +276,7 @@ async fn add_sync_read_act_send_and_remove() {
             cc: String::new(),
             subject: "Plan".into(),
             text: "Final text".into(),
+            ..DraftInput::default()
         })
         .await
         .unwrap();
@@ -771,4 +773,133 @@ async fn a_failed_folder_list_does_not_stop_the_sync() {
         s.engine.accounts()[0].status,
         tabellarius_mail::model::AccountStatus::Connected
     );
+}
+
+const WITH_FILES: &str = "From: Ana <ana@example.org>\r\nTo: you@example.com\r\nSubject: Files\r\nMessage-ID: <files@example.org>\r\nDate: Tue, 1 Dec 2026 11:00:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/plain\r\n\r\nTwo files.\r\n--b1\r\nContent-Type: application/pdf; name=\"plan.pdf\"\r\nContent-Disposition: attachment; filename=\"plan.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjc=\r\n--b1\r\nContent-Type: application/octet-stream; name=\"run.exe\"\r\nContent-Disposition: attachment; filename=\"run.exe\"\r\nContent-Transfer-Encoding: base64\r\n\r\nTVqQAA==\r\n--b1--\r\n";
+
+#[tokio::test]
+async fn sends_html_with_inline_images_attachments_and_bcc() {
+    let s = setup().await;
+    s.imap.state.lock().unwrap().add("INBOX", WITH_FILES, false);
+    let account = s
+        .engine
+        .add_imap_account(input(&s, "app-password"))
+        .await
+        .unwrap();
+    s.engine.sync_all().await.unwrap();
+
+    // Risky files are refused (the detector's list), as are files over the account's limit.
+    let err = s
+        .engine
+        .stage_attachment(&account.id, "setup.exe", "application/octet-stream", b"MZ")
+        .unwrap_err();
+    assert_eq!(err.code, codes::ATTACHMENT_BLOCKED);
+    let err = s
+        .engine
+        .stage_attachment(&account.id, "photo.png", "image/png", b"MZ\x90\x00")
+        .unwrap_err();
+    assert_eq!(
+        err.code,
+        codes::ATTACHMENT_BLOCKED,
+        "a program named as an image"
+    );
+    let huge = vec![0u8; tabellarius_mail::outgoing::IMAP_MAX_MESSAGE_BYTES + 1];
+    let err = s
+        .engine
+        .stage_attachment(&account.id, "big.bin", "application/octet-stream", &huge)
+        .unwrap_err();
+    assert_eq!(err.code, codes::TOO_LARGE);
+
+    let report = s
+        .engine
+        .stage_attachment(
+            &account.id,
+            "Informe año.pdf",
+            "application/pdf",
+            b"%PDF-1.7 report",
+        )
+        .unwrap();
+    assert_eq!((report.name.as_str(), report.size), ("Informe año.pdf", 15));
+
+    // Forwarding stages the original's attachments, leaving the blocked ones out.
+    let files = s
+        .engine
+        .messages()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.subject == "Files")
+        .unwrap();
+    let forwarded = s
+        .engine
+        .stage_forward_attachments(&files.id, &account.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        forwarded
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["plan.pdf"]
+    );
+
+    // The draft keeps its bcc, HTML and files.
+    let png = "iVBORw0KGgo=";
+    let html = format!(
+        "<p>Hello <strong>Ana</strong></p><p><img src=\"data:image/png;base64,{png}\"></p>"
+    );
+    let draft_input = DraftInput {
+        account_id: account.id.clone(),
+        to: "Ana <ana@example.org>".into(),
+        bcc: "boss@example.net".into(),
+        subject: "Report".into(),
+        text: "Hello Ana".into(),
+        html: Some(html.clone()),
+        attachments: vec![report.id.clone(), forwarded[0].id.clone()],
+        ..DraftInput::default()
+    };
+    let draft = s.engine.save_draft(&draft_input).unwrap();
+    let content = s.engine.draft_content(&draft.id).unwrap();
+    assert_eq!(content.bcc, "boss@example.net");
+    assert_eq!(content.html.as_deref(), Some(html.as_str()));
+    assert_eq!(
+        content.attachments,
+        vec![report.clone(), forwarded[0].clone()]
+    );
+
+    s.engine
+        .send(&DraftInput {
+            draft_id: Some(draft.id.clone()),
+            ..draft_input.clone()
+        })
+        .await
+        .unwrap();
+    let received = s.smtp.received.lock().unwrap().clone();
+    assert_eq!(received.len(), 1);
+    let rcpt = received[0].to.join(" ");
+    assert!(rcpt.contains("ana@example.org") && rcpt.contains("boss@example.net"));
+    let data = &received[0].data;
+    assert!(!data.contains("boss@example.net"), "Bcc is not written");
+    let mail = mail_parser::MessageParser::default()
+        .parse(data.as_bytes())
+        .unwrap();
+    assert_eq!(mail.body_text(0).unwrap().trim(), "Hello Ana");
+    let sent_html = mail.body_html(0).unwrap();
+    assert!(sent_html.contains("<strong>Ana</strong>"));
+    assert!(sent_html.contains("src=\"cid:") && !sent_html.contains("data:"));
+    let names: Vec<String> = mail
+        .attachments()
+        .filter_map(|a| a.attachment_name().map(str::to_string))
+        .collect();
+    assert!(names.contains(&"Informe año.pdf".to_string()), "{names:?}");
+    assert!(names.contains(&"plan.pdf".to_string()));
+    assert!(data.contains("multipart/related") && data.contains("multipart/mixed"));
+    assert_eq!(s.imap.state.lock().unwrap().uids("Sent").len(), 1);
+
+    // Sent: the draft and its files are gone; the staged ids cannot be sent again.
+    assert_eq!(
+        s.engine.draft_content(&draft.id).unwrap_err().code,
+        codes::NOT_FOUND
+    );
+    let err = s.engine.send(&draft_input).await.unwrap_err();
+    assert_eq!(err.code, codes::NOT_FOUND);
 }

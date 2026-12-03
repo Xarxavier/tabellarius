@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::{MailError, MailResult, codes};
 use crate::model::{DiscoveredFolder, FolderListing, FolderRole};
+use crate::outgoing::{GRAPH_INLINE_REQUEST_BYTES, OutgoingBody, OutgoingPart};
 
 pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 /// First sync window for mail (delta only returns messages received since).
@@ -30,6 +31,73 @@ pub fn well_known_name(role: FolderRole) -> &'static str {
         FolderRole::Spam => "junkemail",
         FolderRole::Trash => "deleteditems",
     }
+}
+
+/// Upload-session chunk: a multiple of 320 KiB, under Graph's 4 MB per request.
+const UPLOAD_CHUNK_BYTES: usize = 10 * 320 * 1024;
+/// Hosts Graph's attachment upload sessions point at.
+const UPLOAD_HOSTS: [&str; 3] = [
+    "outlook.office.com",
+    "outlook.office365.com",
+    "graph.microsoft.com",
+];
+
+/// An outgoing message as Graph takes it: plain addresses and the body.
+pub struct OutgoingGraphMessage<'a> {
+    pub to: &'a [String],
+    pub cc: &'a [String],
+    pub bcc: &'a [String],
+    pub subject: &'a str,
+    pub body: &'a OutgoingBody,
+}
+
+impl OutgoingGraphMessage<'_> {
+    fn json(&self, with_files: bool) -> Value {
+        let recipients = |list: &[String]| -> Vec<Value> {
+            list.iter()
+                .map(|a| json!({ "emailAddress": { "address": a } }))
+                .collect()
+        };
+        let body = match &self.body.html {
+            Some(html) => json!({ "contentType": "HTML", "content": html }),
+            None => json!({ "contentType": "Text", "content": self.body.text }),
+        };
+        let mut message = json!({
+            "subject": self.subject,
+            "body": body,
+            "toRecipients": recipients(self.to),
+            "ccRecipients": recipients(self.cc),
+            "bccRecipients": recipients(self.bcc),
+        });
+        if with_files {
+            let files: Vec<Value> = self
+                .body
+                .inline
+                .iter()
+                .chain(&self.body.attachments)
+                .map(file_attachment)
+                .collect();
+            if !files.is_empty() {
+                message["attachments"] = json!(files);
+            }
+        }
+        message
+    }
+}
+
+fn file_attachment(part: &OutgoingPart) -> Value {
+    use base64::Engine as _;
+    let mut value = json!({
+        "@odata.type": "#microsoft.graph.fileAttachment",
+        "name": part.name,
+        "contentType": part.content_type,
+        "contentBytes": base64::engine::general_purpose::STANDARD.encode(&part.data),
+    });
+    if let Some(cid) = &part.content_id {
+        value["isInline"] = json!(true);
+        value["contentId"] = json!(cid);
+    }
+    value
 }
 
 #[derive(Clone)]
@@ -511,38 +579,153 @@ impl GraphClient {
         .map(drop)
     }
 
-    /// sendMail with a plain-text body; Graph files the copy in Sent Items.
+    /// Sends a message; Graph files the copy in Sent Items. Files up to
+    /// [`GRAPH_INLINE_REQUEST_BYTES`] in total go in one `sendMail` request; larger messages are
+    /// created as a draft, their files added one by one (upload sessions for the large ones) and
+    /// the draft sent, which needs `Mail.ReadWrite` (`can_modify`).
     pub async fn send_mail(
         &self,
         token: &str,
-        to: &[String],
-        cc: &[String],
-        subject: &str,
-        text: &str,
+        message: &OutgoingGraphMessage<'_>,
+        can_modify: bool,
     ) -> MailResult<()> {
-        let recipients = |list: &[String]| -> Vec<Value> {
-            list.iter()
-                .map(|a| json!({ "emailAddress": { "address": a } }))
-                .collect()
-        };
-        let body = json!({
-            "message": {
-                "subject": subject,
-                "body": { "contentType": "Text", "content": text },
-                "toRecipients": recipients(to),
-                "ccRecipients": recipients(cc),
-            },
-            "saveToSentItems": true,
+        if message.body.file_bytes() <= GRAPH_INLINE_REQUEST_BYTES {
+            let body = json!({ "message": message.json(true), "saveToSentItems": true });
+            return self
+                .write(
+                    reqwest::Method::POST,
+                    token,
+                    "/me/sendMail",
+                    Some(body),
+                    "sending mail",
+                )
+                .await
+                .map(drop);
+        }
+        if !can_modify {
+            return Err(MailError::new(
+                codes::READ_ONLY,
+                "Attachments over 3 MB need the Mail.ReadWrite permission, which the Microsoft app registration does not grant yet.",
+            ));
+        }
+        let created = self
+            .write(
+                reqwest::Method::POST,
+                token,
+                "/me/messages",
+                Some(message.json(false)),
+                "sending mail",
+            )
+            .await?
+            .and_then(|v| v["id"].as_str().map(str::to_string))
+            .ok_or_else(|| MailError::protocol("Graph created a draft without an id"))?;
+        let draft = format!("/me/messages/{}", enc(&created));
+        let sent = async {
+            for part in message.body.inline.iter().chain(&message.body.attachments) {
+                self.add_attachment(token, &draft, part).await?;
+            }
+            self.write(
+                reqwest::Method::POST,
+                token,
+                &format!("{draft}/send"),
+                None,
+                "sending mail",
+            )
+            .await
+            .map(drop)
+        }
+        .await;
+        if sent.is_err() {
+            // Best effort: do not leave a half-built message in the user's Drafts.
+            let _ = self
+                .write(
+                    reqwest::Method::DELETE,
+                    token,
+                    &draft,
+                    None,
+                    "removing the unsent draft",
+                )
+                .await;
+        }
+        sent
+    }
+
+    async fn add_attachment(
+        &self,
+        token: &str,
+        draft: &str,
+        part: &OutgoingPart,
+    ) -> MailResult<()> {
+        if part.data.len() < GRAPH_INLINE_REQUEST_BYTES {
+            return self
+                .write(
+                    reqwest::Method::POST,
+                    token,
+                    &format!("{draft}/attachments"),
+                    Some(file_attachment(part)),
+                    "attaching a file",
+                )
+                .await
+                .map(drop);
+        }
+        let mut item = json!({
+            "attachmentType": "file",
+            "name": part.name,
+            "size": part.data.len(),
+            "contentType": part.content_type,
         });
-        self.write(
-            reqwest::Method::POST,
-            token,
-            "/me/sendMail",
-            Some(body),
-            "sending mail",
-        )
-        .await
-        .map(drop)
+        if let Some(cid) = &part.content_id {
+            item["isInline"] = json!(true);
+            item["contentId"] = json!(cid);
+        }
+        let session = self
+            .write(
+                reqwest::Method::POST,
+                token,
+                &format!("{draft}/attachments/createUploadSession"),
+                Some(json!({ "AttachmentItem": item })),
+                "attaching a file",
+            )
+            .await?
+            .and_then(|v| v["uploadUrl"].as_str().map(str::to_string))
+            .ok_or_else(|| MailError::protocol("Graph gave no upload URL"))?;
+        let upload = self.checked_upload_url(&session)?;
+        let total = part.data.len();
+        let mut start = 0;
+        while start < total {
+            let end = (start + UPLOAD_CHUNK_BYTES).min(total);
+            // The upload URL carries its own authorization: no bearer token is sent to it.
+            let request = self
+                .http
+                .put(&upload)
+                .header(
+                    "Content-Range",
+                    format!("bytes {start}-{}/{total}", end - 1),
+                )
+                .header("Content-Type", "application/octet-stream")
+                .body(part.data[start..end].to_vec());
+            self.send(request, "uploading an attachment").await?;
+            start = end;
+        }
+        Ok(())
+    }
+
+    /// Upload sessions point at the Outlook service, not Graph: only HTTPS URLs on Microsoft's
+    /// Outlook hosts (or the configured Graph origin, for tests) are followed.
+    fn checked_upload_url(&self, link: &str) -> MailResult<String> {
+        let refuse = || MailError::protocol("Graph returned an upload URL on another host");
+        let url = url::Url::parse(link).map_err(|_| refuse())?;
+        let base = url::Url::parse(&self.base).map_err(|_| refuse())?;
+        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+        let outlook = url.scheme() == "https"
+            && UPLOAD_HOSTS
+                .iter()
+                .any(|h| host == *h || host.ends_with(&format!(".{h}")));
+        if outlook || url.origin() == base.origin() {
+            Ok(url.to_string())
+        } else {
+            Err(refuse())
+        }
     }
 
     // ---- calendar --------------------------------------------------------------------------

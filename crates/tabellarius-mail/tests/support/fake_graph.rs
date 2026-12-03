@@ -9,7 +9,7 @@ use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use sha2::Digest;
@@ -30,6 +30,22 @@ pub struct GraphState {
     pub children: HashMap<String, Vec<Value>>,
     /// Messages of other folders than the inbox (first delta round; later rounds are empty).
     pub folder_messages: HashMap<String, Vec<Value>>,
+    /// `sendMail` request bodies.
+    pub sent_mail: Vec<Value>,
+    /// Drafts created with `POST /me/messages` (id, body, attachments added, sent).
+    pub drafts: Vec<FakeDraft>,
+    /// Upload-session chunks: (draft id, Content-Range, bytes, bearer header present).
+    pub uploads: Vec<(String, String, usize, bool)>,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct FakeDraft {
+    pub id: String,
+    pub message: Value,
+    pub attachments: Vec<Value>,
+    pub sessions: Vec<Value>,
+    pub sent: bool,
+    pub deleted: bool,
 }
 
 fn mail_folder(id: &str, name: &str, parent: &str, children: u32, unread: u32) -> Value {
@@ -305,6 +321,123 @@ async fn patch_message(State(state): State<Shared>, headers: HeaderMap) -> Respo
     StatusCode::FORBIDDEN.into_response()
 }
 
+async fn send_mail(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    state.lock().unwrap().sent_mail.push(body);
+    StatusCode::ACCEPTED.into_response()
+}
+
+async fn create_message(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    let id = format!("draft{}", s.drafts.len() + 1);
+    s.drafts.push(FakeDraft {
+        id: id.clone(),
+        message: body,
+        ..FakeDraft::default()
+    });
+    (StatusCode::CREATED, axum::Json(json!({ "id": id }))).into_response()
+}
+
+async fn add_attachment(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    let Some(draft) = s.drafts.iter_mut().find(|d| d.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    draft.attachments.push(body);
+    StatusCode::CREATED.into_response()
+}
+
+async fn upload_session(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    let origin = s.base.trim_end_matches("/v1.0").to_string();
+    let Some(draft) = s.drafts.iter_mut().find(|d| d.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    draft.sessions.push(body);
+    axum::Json(json!({ "uploadUrl": format!("{origin}/upload/{id}?authtoken=opaque") }))
+        .into_response()
+}
+
+async fn upload_chunk(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let range = headers
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let bearer = headers.contains_key("authorization");
+    state
+        .lock()
+        .unwrap()
+        .uploads
+        .push((id, range, body.len(), bearer));
+    StatusCode::OK.into_response()
+}
+
+async fn send_draft(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    let Some(draft) = s.drafts.iter_mut().find(|d| d.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    draft.sent = true;
+    StatusCode::ACCEPTED.into_response()
+}
+
+async fn delete_message(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    if let Some(draft) = s.drafts.iter_mut().find(|d| d.id == id) {
+        draft.deleted = true;
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
 pub struct FakeGraph {
     pub origin: String,
     pub state: Shared,
@@ -332,7 +465,19 @@ impl FakeGraph {
             )
             .route("/v1.0/me/mailFolders/{folder}/messages/delta", get(delta))
             .route("/v1.0/me/messages/{id}/$value", get(mime))
-            .route("/v1.0/me/messages/{id}", patch(patch_message))
+            .route(
+                "/v1.0/me/messages/{id}",
+                patch(patch_message).delete(delete_message),
+            )
+            .route("/v1.0/me/sendMail", post(send_mail))
+            .route("/v1.0/me/messages", post(create_message))
+            .route("/v1.0/me/messages/{id}/attachments", post(add_attachment))
+            .route(
+                "/v1.0/me/messages/{id}/attachments/createUploadSession",
+                post(upload_session),
+            )
+            .route("/v1.0/me/messages/{id}/send", post(send_draft))
+            .route("/upload/{id}", put(upload_chunk))
             .route("/v1.0/me/calendars", get(calendars))
             .route("/v1.0/me/calendars/{cal}/calendarView", get(calendar_view))
             .route("/v1.0/me/calendars/{cal}/events", post(create_event))
@@ -340,6 +485,7 @@ impl FakeGraph {
                 "/v1.0/me/events/{id}",
                 patch(update_event).delete(delete_event),
             )
+            .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
             .with_state(state.clone());
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
