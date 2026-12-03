@@ -37,6 +37,16 @@ pub const POLL_EVERY: Duration = Duration::from_secs(3 * 60);
 /// How often background syncs list an account's folders again and ask the server for the
 /// custom folders' message counts (a full sync always lists them; counts stay throttled).
 pub const FOLDER_REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
+/// Delta pages per role folder and sync (100 messages each); bigger first syncs resume later.
+const ROLE_DELTA_PAGES: usize = 50;
+
+/// What one Graph delta round did.
+#[derive(Debug, Default)]
+struct DeltaRound {
+    first_sync: bool,
+    added: usize,
+    fetched: u64,
+}
 
 /// Notifications to the UI (Tauri events in the app, a recorder in tests).
 pub trait EngineEvents: Send + Sync {
@@ -841,7 +851,7 @@ impl Engine {
         report(p(0.02, SyncStage::Connecting, 0, 0));
         let result = match &account.kind {
             AccountKind::Imap(_) => self.sync_imap(account, full, report, &p).await,
-            AccountKind::Microsoft { .. } => self.sync_graph(account, report, &p).await,
+            AccountKind::Microsoft { .. } => self.sync_graph(account, full, report, &p).await,
         };
         match result {
             Ok((added, total)) => {
@@ -1002,86 +1012,91 @@ impl Engine {
         Ok((added_inbox, total))
     }
 
+    /// Lists the Microsoft account's folders (with their counts) into the store when asked
+    /// (`force`), when the list is old, or when the store has no inbox for it yet.
+    async fn refresh_graph_folders(
+        &self,
+        account: &AccountConfig,
+        token: &str,
+        force: bool,
+    ) -> MailResult<()> {
+        let known = self
+            .cache
+            .role_folder(&account.id, FolderRole::Inbox)?
+            .is_some_and(|f| f.remote_id.is_some());
+        if !force && known && !due(&self.folders_listed, &account.id) {
+            return Ok(());
+        }
+        let listed = self.graph.mail_folders(token).await?;
+        // Well-known folder ids never change: asked once, then read from the store.
+        let mut roles = HashMap::new();
+        for role in FolderRole::ALL {
+            let stored = self
+                .cache
+                .role_folder(&account.id, role)?
+                .and_then(|f| f.remote_id);
+            let id = match stored {
+                Some(id) => Some(id),
+                None => self.graph.folder_id(token, role).await?,
+            };
+            if let Some(id) = id {
+                roles.insert(role, id);
+            }
+        }
+        self.cache
+            .reconcile_folders(&account.id, &crate::graph::discover(&listed, &roles))?;
+        mark_done(&self.folders_listed, &account.id);
+        mark_done(&self.counts_fetched, &account.id);
+        Ok(())
+    }
+
     async fn sync_graph(
         &self,
         account: &AccountConfig,
+        full: bool,
         report: &(dyn Fn(AccountSyncProgress) + Sync),
         p: &(dyn Fn(f64, SyncStage, u64, u64) -> AccountSyncProgress + Sync),
     ) -> MailResult<(usize, u64)> {
         let token = self.access_token(account).await?;
-        let since = (chrono::Utc::now() - chrono::Duration::days(FIRST_SYNC_DAYS))
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string();
+        self.refresh_graph_folders(account, &token, full).await?;
+        let folders = self.account_folders(&account.id)?;
         let mut added_inbox = 0;
         let mut fetched = 0u64;
         let span = 0.7 / FolderRole::ALL.len() as f64;
         let mut inbox = None;
         for (i, role) in FolderRole::ALL.into_iter().enumerate() {
-            let known = self
-                .cache
-                .role_folder(&account.id, role)?
-                .and_then(|f| f.remote_id.map(|remote| (f.id, remote)));
-            let (folder, folder_id) = match known {
-                Some(known) => known,
-                None => match self.graph.folder_id(&token, role).await? {
-                    Some(id) => (self.cache.set_role_remote(&account.id, role, &id)?, id),
-                    None => continue,
-                },
+            let Some((folder, remote)) = folders
+                .iter()
+                .find(|f| f.role == Some(role))
+                .and_then(|f| f.remote_id.clone().map(|r| (f.id, r)))
+            else {
+                continue;
             };
             if role == FolderRole::Inbox {
                 inbox = Some(folder);
             }
-            let state = self.cache.folder_state(folder)?;
-            let first_sync = state.is_none();
-            let mut link = state.as_ref().and_then(|s| s.delta_link.clone());
-            let mut pages = 0;
-            loop {
-                let page = self
-                    .graph
-                    .delta(&token, &folder_id, link.as_deref(), &since)
-                    .await?;
-                let mut removed = Vec::new();
-                for m in &page.messages {
-                    if m.removed.is_some() {
-                        removed.push(m.id.clone());
-                        continue;
-                    }
-                    let header = graph_header(m);
-                    let (_, new) = self.cache.upsert_header(&account.id, folder, &header)?;
-                    if new && role == FolderRole::Inbox && !first_sync {
-                        added_inbox += 1;
-                    }
-                    fetched += 1;
-                }
-                self.cache.remove_remote_ids(&account.id, &removed)?;
-                pages += 1;
-                report(p(
-                    0.05 + span * (i as f64 + (pages as f64 / 50.0).min(0.95)),
-                    SyncStage::Headers,
-                    fetched,
-                    fetched,
-                ));
-                match (page.next_link, page.delta_link) {
-                    // Continue later from where we stopped (big first syncs).
-                    (Some(next), _) if pages >= 50 => {
-                        link = Some(next);
-                        break;
-                    }
-                    (Some(next), _) => link = Some(next),
-                    (None, delta) => {
-                        link = delta;
-                        break;
-                    }
-                }
+            let round = self
+                .graph_delta_round(
+                    &account.id,
+                    &token,
+                    folder,
+                    &remote,
+                    FIRST_SYNC_DAYS,
+                    ROLE_DELTA_PAGES,
+                    &|pages, so_far| {
+                        report(p(
+                            0.05 + span * (i as f64 + (pages as f64 / 50.0).min(0.95)),
+                            SyncStage::Headers,
+                            fetched + so_far,
+                            fetched + so_far,
+                        ))
+                    },
+                )
+                .await?;
+            fetched += round.fetched;
+            if role == FolderRole::Inbox && !round.first_sync {
+                added_inbox += round.added;
             }
-            self.cache.set_folder_state(
-                folder,
-                &FolderState {
-                    uid_validity: None,
-                    highest_modseq: None,
-                    delta_link: link,
-                },
-            )?;
         }
         let pending = match inbox {
             Some(inbox) => self.cache.unscanned(inbox, SCAN_PER_SYNC)?,
@@ -1101,6 +1116,75 @@ impl Engine {
             }
         }
         Ok((added_inbox, fetched))
+    }
+
+    /// One delta round of a Graph folder: from its stored link, or a new round over the last
+    /// `first_days` days. Stops after `max_pages` pages and resumes from there next time.
+    #[allow(clippy::too_many_arguments)]
+    async fn graph_delta_round(
+        &self,
+        account: &str,
+        token: &str,
+        folder: FolderId,
+        remote: &str,
+        first_days: i64,
+        max_pages: usize,
+        on_page: &(dyn Fn(usize, u64) + Sync),
+    ) -> MailResult<DeltaRound> {
+        let since = (chrono::Utc::now() - chrono::Duration::days(first_days))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        let state = self.cache.folder_state(folder)?;
+        let mut round = DeltaRound {
+            first_sync: state.is_none(),
+            ..DeltaRound::default()
+        };
+        let mut link = state.and_then(|s| s.delta_link);
+        let mut pages = 0;
+        loop {
+            let page = self
+                .graph
+                .delta(token, remote, link.as_deref(), &since)
+                .await?;
+            let mut removed = Vec::new();
+            for m in &page.messages {
+                if m.removed.is_some() {
+                    removed.push(m.id.clone());
+                    continue;
+                }
+                let (_, new) = self
+                    .cache
+                    .upsert_header(account, folder, &graph_header(m))?;
+                if new {
+                    round.added += 1;
+                }
+                round.fetched += 1;
+            }
+            self.cache.remove_remote_ids(account, &removed)?;
+            pages += 1;
+            on_page(pages, round.fetched);
+            match (page.next_link, page.delta_link) {
+                // Continue later from where we stopped (big first syncs).
+                (Some(next), _) if pages >= max_pages => {
+                    link = Some(next);
+                    break;
+                }
+                (Some(next), _) => link = Some(next),
+                (None, delta) => {
+                    link = delta;
+                    break;
+                }
+            }
+        }
+        self.cache.set_folder_state(
+            folder,
+            &FolderState {
+                uid_validity: None,
+                highest_modseq: None,
+                delta_link: link,
+            },
+        )?;
+        Ok(round)
     }
 
     /// Detector limits for one account, including whose `Authentication-Results` are trusted:
@@ -1643,13 +1727,13 @@ impl Engine {
         {
             return Ok((folder.id, remote));
         }
-        let remote = self.graph.folder_id(token, role).await?.ok_or_else(|| {
-            MailError::invalid(format!("This account has no {} folder.", role.as_str()))
-        })?;
-        Ok((
-            self.cache.set_role_remote(&account.id, role, &remote)?,
-            remote,
-        ))
+        self.refresh_graph_folders(account, token, true).await?;
+        self.cache
+            .role_folder(&account.id, role)?
+            .and_then(|f| f.remote_id.map(|remote| (f.id, remote)))
+            .ok_or_else(|| {
+                MailError::invalid(format!("This account has no {} folder.", role.as_str()))
+            })
     }
 
     /// Deletes for good (the UI calls this for messages already in Trash, after its undo window).

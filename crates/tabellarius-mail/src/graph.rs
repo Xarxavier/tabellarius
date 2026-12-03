@@ -7,13 +7,19 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use std::collections::{HashMap, HashSet};
+
 use crate::error::{MailError, MailResult, codes};
-use crate::model::FolderRole;
+use crate::model::{DiscoveredFolder, FolderRole};
 
 pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 /// First sync window for mail (delta only returns messages received since).
 pub const FIRST_SYNC_DAYS: i64 = 180;
 const PAGE_SIZE: &str = "odata.maxpagesize=100";
+/// Folder tree limits: nesting levels followed and folders kept per account.
+pub const MAX_FOLDER_DEPTH: usize = 10;
+pub const MAX_FOLDERS: usize = 2000;
+const FOLDER_SELECT: &str = "$select=id,displayName,parentFolderId,childFolderCount,unreadItemCount,totalItemCount&$top=100";
 
 pub fn well_known_name(role: FolderRole) -> &'static str {
     match role {
@@ -89,6 +95,72 @@ pub struct GraphMessage {
     pub internet_message_id: Option<String>,
     #[serde(default)]
     pub body_preview: Option<String>,
+}
+
+/// A mail folder as `/me/mailFolders` lists it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphFolder {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub parent_folder_id: Option<String>,
+    #[serde(default)]
+    pub child_folder_count: Option<u32>,
+    #[serde(default)]
+    pub unread_item_count: Option<u32>,
+    #[serde(default)]
+    pub total_item_count: Option<u32>,
+}
+
+/// The folders of a Graph listing. `roles`: the ids of the well-known folders (inbox, …); a
+/// role folder the listing left out is added. Top-level folders have no parent (their parent is
+/// the hidden mailbox root).
+pub fn discover(
+    folders: &[GraphFolder],
+    roles: &HashMap<FolderRole, String>,
+) -> Vec<DiscoveredFolder> {
+    let ids: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
+    let role_of = |id: &str| {
+        FolderRole::ALL
+            .into_iter()
+            .find(|r| roles.get(r).is_some_and(|known| known == id))
+    };
+    let mut seen = HashSet::new();
+    let mut out: Vec<DiscoveredFolder> = folders
+        .iter()
+        .filter(|f| !f.id.is_empty() && seen.insert(f.id.as_str()))
+        .map(|f| DiscoveredFolder {
+            remote_id: f.id.clone(),
+            parent_remote_id: f
+                .parent_folder_id
+                .clone()
+                .filter(|p| ids.contains(p.as_str()) && *p != f.id),
+            name: crate::headers::clean(f.display_name.as_deref().unwrap_or(""), 200),
+            delimiter: None,
+            role: role_of(&f.id),
+            selectable: true,
+            subscribed: true,
+            unread: f.unread_item_count,
+            total: f.total_item_count,
+        })
+        .collect();
+    for role in FolderRole::ALL {
+        if let Some(id) = roles.get(&role)
+            && !ids.contains(id.as_str())
+        {
+            out.push(DiscoveredFolder {
+                remote_id: id.clone(),
+                name: role.as_str().to_string(),
+                role: Some(role),
+                selectable: true,
+                subscribed: true,
+                ..DiscoveredFolder::default()
+            });
+        }
+    }
+    out
 }
 
 #[derive(Debug, Deserialize)]
@@ -240,6 +312,40 @@ impl GraphClient {
             Err(e) if e.code == codes::NOT_FOUND => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Every mail folder, child folders included (breadth first, at most `MAX_FOLDER_DEPTH`
+    /// levels and `MAX_FOLDERS` folders).
+    pub async fn mail_folders(&self, token: &str) -> MailResult<Vec<GraphFolder>> {
+        let mut out: Vec<GraphFolder> = Vec::new();
+        let mut queue: std::collections::VecDeque<(Option<String>, usize)> =
+            std::collections::VecDeque::from([(None, 0)]);
+        while let Some((parent, depth)) = queue.pop_front() {
+            let mut url = Some(match &parent {
+                None => format!("{}/me/mailFolders?{FOLDER_SELECT}", self.base),
+                Some(id) => format!(
+                    "{}/me/mailFolders/{}/childFolders?{FOLDER_SELECT}",
+                    self.base,
+                    enc(id)
+                ),
+            });
+            while let Some(next) = url.take() {
+                let page: Page<GraphFolder> = self
+                    .get_json(token, &self.checked_link(&next)?, "reading folders")
+                    .await?;
+                for folder in page.value {
+                    if out.len() >= MAX_FOLDERS {
+                        return Ok(out);
+                    }
+                    if folder.child_folder_count.unwrap_or(0) > 0 && depth + 1 < MAX_FOLDER_DEPTH {
+                        queue.push_back((Some(folder.id.clone()), depth + 1));
+                    }
+                    out.push(folder);
+                }
+                url = page.next_link;
+            }
+        }
+        Ok(out)
     }
 
     /// First page of a delta round: from the stored delta link, or a new round limited to
@@ -557,4 +663,49 @@ pub struct DateTimeZone {
     pub date_time: String,
     #[serde(rename = "timeZone")]
     pub time_zone: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(id: &str, name: &str, parent: &str) -> GraphFolder {
+        GraphFolder {
+            id: id.into(),
+            display_name: Some(name.into()),
+            parent_folder_id: Some(parent.into()),
+            unread_item_count: Some(2),
+            total_item_count: Some(9),
+            ..GraphFolder::default()
+        }
+    }
+
+    #[test]
+    fn graph_folders_keep_their_tree_roles_and_counts() {
+        let roles: HashMap<FolderRole, String> = [
+            (FolderRole::Inbox, "in".to_string()),
+            (FolderRole::Archive, "arch".to_string()),
+        ]
+        .into();
+        let found = discover(
+            &[
+                folder("in", "Inbox", "root"),
+                folder("p", "Projects", "root"),
+                folder("a", "Alpha", "p"),
+                folder("r", "Receipts", "in"),
+                folder("a", "Alpha again", "p"),
+            ],
+            &roles,
+        );
+        let by = |id: &str| found.iter().find(|f| f.remote_id == id).unwrap();
+        assert_eq!(found.iter().filter(|f| f.remote_id == "a").count(), 1);
+        assert_eq!(by("in").role, Some(FolderRole::Inbox));
+        assert_eq!(by("in").parent_remote_id, None, "the root is not listed");
+        assert_eq!(by("a").parent_remote_id.as_deref(), Some("p"));
+        assert_eq!(by("r").parent_remote_id.as_deref(), Some("in"));
+        assert_eq!((by("a").unread, by("a").total), (Some(2), Some(9)));
+        assert_eq!(by("p").role, None);
+        // A well-known folder missing from the listing is still known.
+        assert_eq!(by("arch").role, Some(FolderRole::Archive));
+    }
 }

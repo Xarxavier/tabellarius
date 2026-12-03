@@ -25,6 +25,64 @@ pub struct GraphState {
     pub delta_round: usize,
     pub events: Vec<Value>,
     pub requests: Vec<String>,
+    /// Top-level folders of `/me/mailFolders`, and child folders by parent id.
+    pub folders: Vec<Value>,
+    pub children: HashMap<String, Vec<Value>>,
+    /// Messages of other folders than the inbox (first delta round; later rounds are empty).
+    pub folder_messages: HashMap<String, Vec<Value>>,
+}
+
+fn mail_folder(id: &str, name: &str, parent: &str, children: u32, unread: u32) -> Value {
+    json!({
+        "id": id, "displayName": name, "parentFolderId": parent, "childFolderCount": children,
+        "unreadItemCount": unread, "totalItemCount": unread + 3
+    })
+}
+
+/// The mailbox: the well-known folders plus Inbox/Receipts and Projects/Alpha.
+fn default_folders() -> (Vec<Value>, HashMap<String, Vec<Value>>) {
+    let top = vec![
+        mail_folder("f-inbox", "Inbox", "root", 1, 1),
+        mail_folder("f-sentitems", "Sent Items", "root", 0, 0),
+        mail_folder("f-drafts", "Drafts", "root", 0, 0),
+        mail_folder("f-deleteditems", "Deleted Items", "root", 0, 0),
+        mail_folder("f-archive", "Archive", "root", 0, 0),
+        mail_folder("c-projects", "Projects", "root", 1, 0),
+    ];
+    let children = HashMap::from([
+        (
+            "f-inbox".to_string(),
+            vec![mail_folder("c-receipts", "Receipts", "f-inbox", 0, 0)],
+        ),
+        (
+            "c-projects".to_string(),
+            vec![mail_folder("c-alpha", "Alpha", "c-projects", 0, 2)],
+        ),
+    ]);
+    (top, children)
+}
+
+async fn list_folders(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    s.requests.push("folders".into());
+    axum::Json(json!({ "value": s.folders })).into_response()
+}
+
+async fn child_folders(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    s.requests.push(format!("children {id}"));
+    let value = s.children.get(&id).cloned().unwrap_or_default();
+    axum::Json(json!({ "value": value })).into_response()
 }
 
 pub type Shared = Arc<Mutex<GraphState>>;
@@ -98,7 +156,7 @@ async fn folder(
     }
 }
 
-fn message(id: &str, subject: &str, read: bool) -> Value {
+pub fn message(id: &str, subject: &str, read: bool) -> Value {
     json!({
         "id": id, "subject": subject,
         "from": { "emailAddress": { "name": "Ana", "address": "ana@example.org" } },
@@ -120,6 +178,15 @@ async fn delta(
     let mut s = state.lock().unwrap();
     let base = s.base.clone();
     s.requests.push(format!("delta {folder} {q:?}"));
+    if let Some(messages) = s.folder_messages.get(&folder).cloned() {
+        let link = format!("{base}/me/mailFolders/{folder}/messages/delta?$deltatoken=c");
+        let value = if q.contains_key("$deltatoken") {
+            json!([])
+        } else {
+            json!(messages)
+        };
+        return axum::Json(json!({ "value": value, "@odata.deltaLink": link })).into_response();
+    }
     if folder != "f-inbox" {
         return axum::Json(json!({ "value": [], "@odata.deltaLink": format!("{base}/me/mailFolders/{folder}/messages/delta?$deltatoken=0") })).into_response();
     }
@@ -250,12 +317,19 @@ impl FakeGraph {
         let state: Shared = Arc::new(Mutex::new(GraphState {
             base: format!("{origin}/v1.0"),
             scope: scope.into(),
+            folders: default_folders().0,
+            children: default_folders().1,
             ..GraphState::default()
         }));
         let app = Router::new()
             .route("/oauth2/v2.0/token", post(token))
             .route("/v1.0/me", get(me))
+            .route("/v1.0/me/mailFolders", get(list_folders))
             .route("/v1.0/me/mailFolders/{name}", get(folder))
+            .route(
+                "/v1.0/me/mailFolders/{name}/childFolders",
+                get(child_folders),
+            )
             .route("/v1.0/me/mailFolders/{folder}/messages/delta", get(delta))
             .route("/v1.0/me/messages/{id}/$value", get(mime))
             .route("/v1.0/me/messages/{id}", patch(patch_message))

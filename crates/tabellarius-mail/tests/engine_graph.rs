@@ -202,3 +202,29 @@ async fn without_a_client_id_microsoft_is_unavailable() {
         codes::SIGN_IN_UNAVAILABLE
     );
 }
+
+#[tokio::test]
+async fn graph_folders_are_listed_with_counts_but_only_role_folders_sync() {
+    let graph = FakeGraph::start("User.Read Mail.ReadWrite offline_access").await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(&graph, dir.path(), Arc::new(MemorySecretStore::default())).await;
+    engine.add_microsoft_account(None).await.unwrap();
+    engine.sync_all().await.unwrap();
+
+    let folders = engine.folders().unwrap();
+    let find = |name: &str| folders.iter().find(|f| f.name == name).unwrap();
+    let alpha = find("Alpha");
+    assert_eq!(alpha.parent_key, Some(find("Projects").key));
+    assert_eq!((alpha.unread, alpha.total), (Some(2), Some(5)));
+    assert!(!alpha.synced);
+    assert_eq!(find("Receipts").parent_key, Some(find("Inbox").key));
+    assert_eq!(find("Inbox").key, FolderRole::Inbox);
+    assert_eq!(find("Deleted Items").key, FolderRole::Trash);
+    assert!(find("Inbox").synced);
+
+    let requests = graph.state.lock().unwrap().requests.clone();
+    assert!(
+        !requests.iter().any(|r| r.starts_with("delta c-")),
+        "custom folders sync when opened: {requests:?}"
+    );
+}

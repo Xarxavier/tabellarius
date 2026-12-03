@@ -508,40 +508,6 @@ impl Cache {
         })
     }
 
-    /// Records which server folder holds a role (the row is created when missing). Another
-    /// server folder than before drops the old copies and sync state.
-    pub fn set_role_remote(
-        &self,
-        account: &str,
-        role: FolderRole,
-        remote_id: &str,
-    ) -> MailResult<FolderId> {
-        let folder = self.ensure_role_folder(account, role)?;
-        self.with(|c| {
-            let previous: Option<String> = c.query_row(
-                "select remote_id from mail_folders where id = ?1",
-                params![folder.0],
-                |r| r.get(0),
-            )?;
-            if previous.as_deref() == Some(remote_id) {
-                return Ok(folder);
-            }
-            let tx = c.unchecked_transaction()?;
-            if previous.is_some() {
-                tx.execute(
-                    "delete from messages where folder_id = ?1 and local_only = 0",
-                    params![folder.0],
-                )?;
-            }
-            tx.execute(
-                "update mail_folders set remote_id = ?2, uid_validity = null, highest_modseq = null, delta_link = null, last_synced_at = null where id = ?1",
-                params![folder.0, remote_id],
-            )?;
-            tx.commit()?;
-            Ok(folder)
-        })
-    }
-
     /// Makes the account's folders match a full server listing (one transaction). Folders are
     /// matched by server id (a Graph id survives a rename); a role folder the server now keeps
     /// elsewhere is adopted (its old copies dropped, synced again); folders the server no longer
