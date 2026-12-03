@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 use crate::error::{MailError, MailResult, codes};
-use crate::model::{DiscoveredFolder, FolderRole};
+use crate::model::{DiscoveredFolder, FolderListing, FolderRole};
 
 pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 /// First sync window for mail (delta only returns messages received since).
@@ -114,13 +114,20 @@ pub struct GraphFolder {
     pub total_item_count: Option<u32>,
 }
 
+/// Every mail folder as `GraphClient::mail_folders` read it.
+#[derive(Debug, Clone, Default)]
+pub struct GraphFolderTree {
+    pub folders: Vec<GraphFolder>,
+    /// The tree was cut at `MAX_FOLDERS` or `MAX_FOLDER_DEPTH`: folders may be missing from it.
+    pub truncated: bool,
+}
+
 /// The folders of a Graph listing. `roles`: the ids of the well-known folders (inbox, …); a
 /// role folder the listing left out is added. Top-level folders have no parent (their parent is
-/// the hidden mailbox root).
-pub fn discover(
-    folders: &[GraphFolder],
-    roles: &HashMap<FolderRole, String>,
-) -> Vec<DiscoveredFolder> {
+/// the hidden mailbox root). The listing is complete only when the tree was not cut and Graph
+/// itself listed the inbox.
+pub fn discover(tree: &GraphFolderTree, roles: &HashMap<FolderRole, String>) -> FolderListing {
+    let folders = &tree.folders;
     let ids: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
     let role_of = |id: &str| {
         FolderRole::ALL
@@ -160,7 +167,13 @@ pub fn discover(
             });
         }
     }
-    out
+    let inbox_listed = roles
+        .get(&FolderRole::Inbox)
+        .is_some_and(|inbox| ids.contains(inbox.as_str()));
+    FolderListing {
+        folders: out,
+        complete: inbox_listed && !tree.truncated,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -315,9 +328,10 @@ impl GraphClient {
     }
 
     /// Every mail folder, child folders included (breadth first, at most `MAX_FOLDER_DEPTH`
-    /// levels and `MAX_FOLDERS` folders).
-    pub async fn mail_folders(&self, token: &str) -> MailResult<Vec<GraphFolder>> {
+    /// levels and `MAX_FOLDERS` folders; a tree cut at either limit is marked `truncated`).
+    pub async fn mail_folders(&self, token: &str) -> MailResult<GraphFolderTree> {
         let mut out: Vec<GraphFolder> = Vec::new();
+        let mut truncated = false;
         let mut queue: std::collections::VecDeque<(Option<String>, usize)> =
             std::collections::VecDeque::from([(None, 0)]);
         while let Some((parent, depth)) = queue.pop_front() {
@@ -335,17 +349,27 @@ impl GraphClient {
                     .await?;
                 for folder in page.value {
                     if out.len() >= MAX_FOLDERS {
-                        return Ok(out);
+                        return Ok(GraphFolderTree {
+                            folders: out,
+                            truncated: true,
+                        });
                     }
-                    if folder.child_folder_count.unwrap_or(0) > 0 && depth + 1 < MAX_FOLDER_DEPTH {
-                        queue.push_back((Some(folder.id.clone()), depth + 1));
+                    if folder.child_folder_count.unwrap_or(0) > 0 {
+                        if depth + 1 < MAX_FOLDER_DEPTH {
+                            queue.push_back((Some(folder.id.clone()), depth + 1));
+                        } else {
+                            truncated = true;
+                        }
                     }
                     out.push(folder);
                 }
                 url = page.next_link;
             }
         }
-        Ok(out)
+        Ok(GraphFolderTree {
+            folders: out,
+            truncated,
+        })
     }
 
     /// First page of a delta round: from the stored delta link, or a new round limited to
@@ -687,16 +711,21 @@ mod tests {
             (FolderRole::Archive, "arch".to_string()),
         ]
         .into();
-        let found = discover(
-            &[
-                folder("in", "Inbox", "root"),
-                folder("p", "Projects", "root"),
-                folder("a", "Alpha", "p"),
-                folder("r", "Receipts", "in"),
-                folder("a", "Alpha again", "p"),
-            ],
+        let listing = discover(
+            &GraphFolderTree {
+                folders: vec![
+                    folder("in", "Inbox", "root"),
+                    folder("p", "Projects", "root"),
+                    folder("a", "Alpha", "p"),
+                    folder("r", "Receipts", "in"),
+                    folder("a", "Alpha again", "p"),
+                ],
+                truncated: false,
+            },
             &roles,
         );
+        assert!(listing.complete);
+        let found = listing.folders;
         let by = |id: &str| found.iter().find(|f| f.remote_id == id).unwrap();
         assert_eq!(found.iter().filter(|f| f.remote_id == "a").count(), 1);
         assert_eq!(by("in").role, Some(FolderRole::Inbox));
@@ -707,5 +736,18 @@ mod tests {
         assert_eq!(by("p").role, None);
         // A well-known folder missing from the listing is still known.
         assert_eq!(by("arch").role, Some(FolderRole::Archive));
+    }
+
+    #[test]
+    fn a_cut_tree_or_one_without_the_inbox_is_incomplete() {
+        let roles: HashMap<FolderRole, String> = [(FolderRole::Inbox, "in".to_string())].into();
+        let tree = |folders: Vec<GraphFolder>, truncated| GraphFolderTree { folders, truncated };
+        let cut = discover(&tree(vec![folder("in", "Inbox", "root")], true), &roles);
+        assert!(!cut.complete);
+        // The inbox is added from the well-known id, but Graph did not list it.
+        let empty = discover(&tree(Vec::new(), false), &roles);
+        assert!(!empty.complete);
+        assert_eq!(empty.folders.len(), 1);
+        assert_eq!(empty.folders[0].role, Some(FolderRole::Inbox));
     }
 }

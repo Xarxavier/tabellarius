@@ -16,7 +16,7 @@ pub use conn::{ImapSession, MailStream, login, timed};
 use crate::cache::{Cache, FolderState};
 use crate::error::{MailError, MailResult};
 use crate::headers::parse_header_block;
-use crate::model::{DiscoveredFolder, FolderId, ImapAccountSettings};
+use crate::model::{FolderId, FolderListing, ImapAccountSettings};
 pub use folders::{ListEntry, decode_mailbox_name, discover};
 
 /// Headers kept per folder on the first sync (newest first). Later syncs add every new message.
@@ -175,7 +175,7 @@ impl ImapClient {
     }
 
     /// Every folder of the account (`LIST "" "*"`, subscriptions from `LSUB "" "*"`).
-    pub async fn list_folders(&self) -> MailResult<Vec<DiscoveredFolder>> {
+    pub async fn list_folders(&self) -> MailResult<FolderListing> {
         self.with_session(async |c| {
             let names: Vec<_> = timed(c.session.list(Some(""), Some("*")))
                 .await?

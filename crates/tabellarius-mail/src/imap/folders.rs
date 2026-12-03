@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use base64::Engine as _;
 
-use crate::model::{DiscoveredFolder, FolderRole};
+use crate::model::{DiscoveredFolder, FolderListing, FolderRole};
 
 /// One LIST entry as received: the raw (encoded) mailbox name, its hierarchy delimiter and its
 /// attributes in lower case with the backslash (`\noselect`, `\sent`, `\haschildren`).
@@ -116,11 +116,9 @@ pub fn decode_mailbox_name(name: &str) -> String {
 /// answer them (then every folder counts as subscribed). `\NonExistent` entries are skipped;
 /// `\Noselect` ones are tree nodes without messages; a parent the server did not list is added
 /// as such a node. Each role goes to one folder: SPECIAL-USE attributes win over names, `\All`
-/// archives when nothing else does, and INBOX always exists.
-pub fn discover(
-    entries: &[ListEntry],
-    subscribed: Option<&HashSet<String>>,
-) -> Vec<DiscoveredFolder> {
+/// archives when nothing else does, and INBOX always exists. The listing is complete only when
+/// the server itself listed INBOX (an empty or cut answer must never make folders look deleted).
+pub fn discover(entries: &[ListEntry], subscribed: Option<&HashSet<String>>) -> FolderListing {
     let mut folders: BTreeMap<String, DiscoveredFolder> = BTreeMap::new();
     let mut listed: Vec<&ListEntry> = Vec::new();
     for entry in entries {
@@ -153,7 +151,8 @@ pub fn discover(
         );
         listed.push(entry);
     }
-    if !folders.keys().any(|n| n.eq_ignore_ascii_case("INBOX")) {
+    let inbox_listed = folders.keys().any(|n| n.eq_ignore_ascii_case("INBOX"));
+    if !inbox_listed {
         folders.insert(
             "INBOX".into(),
             DiscoveredFolder {
@@ -227,7 +226,10 @@ pub fn discover(
     if let Some(all) = listed.iter().find(|e| e.has("\\all")) {
         assign(&mut folders, &all.name, FolderRole::Archive);
     }
-    folders.into_values().collect()
+    FolderListing {
+        folders: folders.into_values().collect(),
+        complete: inbox_listed,
+    }
 }
 
 #[cfg(test)]
@@ -281,7 +283,8 @@ mod tests {
                 entry("Trash", &[]),
             ],
             None,
-        );
+        )
+        .folders;
         assert_eq!(role_of(&folders, FolderRole::Inbox), Some("INBOX"));
         assert_eq!(role_of(&folders, FolderRole::Sent), Some("Sent Items"));
         assert_eq!(
@@ -300,7 +303,8 @@ mod tests {
         let with_archive = discover(
             &[entry("Archive", &["\\Archive"]), entry("All", &["\\All"])],
             None,
-        );
+        )
+        .folders;
         assert_eq!(role_of(&with_archive, FolderRole::Archive), Some("Archive"));
         assert_eq!(find(&with_archive, "All").role, None);
     }
@@ -317,7 +321,8 @@ mod tests {
                 entry("Gone", &["\\NonExistent", "\\Noselect"]),
             ],
             None,
-        );
+        )
+        .folders;
         let acme = find(&folders, "Clients/Acme");
         assert_eq!(
             (acme.name.as_str(), acme.parent_remote_id.as_deref()),
@@ -352,7 +357,8 @@ mod tests {
                 dot("INBOX.Projects", &[]),
             ],
             None,
-        );
+        )
+        .folders;
         assert_eq!(role_of(&folders, FolderRole::Trash), Some("INBOX.Trash"));
         let projects = find(&folders, "INBOX.Projects");
         assert_eq!(
@@ -367,7 +373,8 @@ mod tests {
         let folders = discover(
             &[entry("Projects", &[]), entry("Old", &[])],
             Some(&subscribed),
-        );
+        )
+        .folders;
         assert!(find(&folders, "Projects").subscribed);
         assert!(!find(&folders, "Old").subscribed);
         let inbox = find(&folders, "INBOX");
@@ -376,9 +383,23 @@ mod tests {
         // Without LSUB every folder counts as subscribed.
         assert!(
             discover(&[entry("Old", &[])], None)
+                .folders
                 .iter()
                 .all(|f| f.subscribed)
         );
+    }
+
+    #[test]
+    fn only_a_listing_that_names_the_inbox_is_complete() {
+        assert!(discover(&[entry("INBOX", &[]), entry("Projects", &[])], None).complete);
+        assert!(discover(&[entry("inbox", &[])], None).complete);
+        // An empty answer still yields an inbox to sync, but cannot prove anything is gone.
+        let empty = discover(&[], None);
+        assert!(!empty.complete);
+        assert_eq!(empty.folders.len(), 1);
+        assert_eq!(empty.folders[0].role, Some(FolderRole::Inbox));
+        assert!(!discover(&[entry("Projects", &[])], None).complete);
+        assert!(!discover(&[entry("INBOX", &["\\NonExistent"])], None).complete);
     }
 
     #[test]
@@ -386,7 +407,8 @@ mod tests {
         let folders = discover(
             &[entry("INBOX", &[]), entry("Trash", &["\\Noselect"])],
             None,
-        );
+        )
+        .folders;
         assert_eq!(role_of(&folders, FolderRole::Trash), None);
     }
 }

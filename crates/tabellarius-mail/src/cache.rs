@@ -13,7 +13,9 @@ use zeroize::Zeroizing;
 
 use crate::at_rest::{self, KeyProtector, KeyState, StoreKey};
 use crate::error::{MailError, MailResult};
-use crate::model::{AccountConfig, DiscoveredFolder, Folder, FolderId, FolderKey, FolderRole};
+use crate::model::{
+    AccountConfig, Folder, FolderId, FolderKey, FolderListing, FolderRole, ReconcileReport,
+};
 
 pub const CACHE_FILE: &str = "mail-cache.sqlite3";
 /// SQLite's companion files, removed together with the store.
@@ -38,6 +40,19 @@ const SCHEMA_VERSION: i32 = 3;
 /// `SCHEMA_VERSION`: it only invalidates stored results, never the tables.
 const INSPECTOR_VERSION: i64 = 2;
 
+/// A folder the server stops listing is deleted (with its cached mail) only after this many
+/// consecutive complete listings without it, spread over at least `MISSING_SECONDS_BEFORE_DELETE`.
+pub const MISSING_LISTINGS_BEFORE_DELETE: i64 = 3;
+pub const MISSING_SECONDS_BEFORE_DELETE: i64 = 24 * 60 * 60;
+/// A listing that drops more folders than this at once (or more than half of them) is treated as
+/// a server glitch: nothing is marked gone.
+pub const MAX_FOLDERS_DROPPED_AT_ONCE: usize = 5;
+
+/// True when a listing that newly drops `dropped` of `known` folders looks like a server glitch.
+fn drops_too_many(dropped: usize, known: usize) -> bool {
+    dropped > MAX_FOLDERS_DROPPED_AT_ONCE || (dropped > 1 && dropped * 2 > known)
+}
+
 /// The `mail_folders` table (also created by the v2 → v3 migration, before `SCHEMA` runs).
 macro_rules! folders_table {
     () => {
@@ -57,7 +72,9 @@ create table if not exists mail_folders (
     delta_link text,
     unread integer,
     total integer,
-    last_synced_at integer
+    last_synced_at integer,
+    missing_since integer,
+    missing_count integer not null default 0
 );
 "
     };
@@ -309,6 +326,78 @@ fn migrate_v2_to_v3(conn: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// Pre-release builds of version 3 created `mail_folders` without the absence columns; they are
+/// added in place (idempotent: a column that exists is left alone).
+fn add_missing_folder_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let columns: HashSet<String> = {
+        let mut stmt = conn.prepare("select name from pragma_table_info('mail_folders')")?;
+        stmt.query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    if !columns.contains("missing_since") {
+        conn.execute_batch("alter table mail_folders add column missing_since integer;")?;
+    }
+    if !columns.contains("missing_count") {
+        conn.execute_batch(
+            "alter table mail_folders add column missing_count integer not null default 0;",
+        )?;
+    }
+    Ok(())
+}
+
+/// A stored folder as `Cache::reconcile_folders` matches it against a listing.
+struct KnownFolder {
+    id: i64,
+    role: Option<String>,
+    remote_id: Option<String>,
+    missing_since: Option<i64>,
+}
+
+/// Deletes a folder with its cached server copies (cascade). Its local-only rows (drafts kept on
+/// this PC) move to the account's Drafts folder first, created on this PC when there is none.
+fn delete_folder_keeping_local(tx: &Connection, account: &str, id: i64) -> rusqlite::Result<()> {
+    let has_local: bool = tx.query_row(
+        "select exists (select 1 from messages where folder_id = ?1 and local_only = 1)",
+        params![id],
+        |r| r.get(0),
+    )?;
+    if has_local {
+        let drafts = FolderRole::Drafts.as_str();
+        let kept: Option<i64> = tx
+            .query_row(
+                "select id from mail_folders where account_id = ?1 and role = ?2 and id <> ?3",
+                params![account, drafts, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let target = match kept {
+            Some(target) => target,
+            None => {
+                // The folder going away may hold the Drafts role itself.
+                tx.execute(
+                    "update mail_folders set role = null where id = ?1",
+                    params![id],
+                )?;
+                tx.execute(
+                    "insert into mail_folders (account_id, role, name) values (?1, ?2, ?2)",
+                    params![account, drafts],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        tx.execute(
+            "update messages set folder_id = ?2 where folder_id = ?1 and local_only = 1",
+            params![id, target],
+        )?;
+    }
+    tx.execute(
+        "update mail_folders set parent_id = null where parent_id = ?1",
+        params![id],
+    )?;
+    tx.execute("delete from mail_folders where id = ?1", params![id])?;
+    Ok(())
+}
+
 /// A From address the user trusts for one account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedSender {
@@ -384,6 +473,7 @@ impl Cache {
             migrate_v2_to_v3(&conn).map_err(MailError::storage)?;
         }
         conn.execute_batch(SCHEMA).map_err(MailError::storage)?;
+        add_missing_folder_columns(&conn).map_err(MailError::storage)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(MailError::storage)?;
         Self::refresh_inspections(&conn).map_err(MailError::storage)?;
@@ -508,23 +598,47 @@ impl Cache {
         })
     }
 
-    /// Makes the account's folders match a full server listing (one transaction). Folders are
-    /// matched by server id (a Graph id survives a rename); a role folder the server now keeps
-    /// elsewhere is adopted (its old copies dropped, synced again); folders the server no longer
-    /// lists are deleted with their cached messages; roles and parents are reassigned. A listing
-    /// without an inbox is incomplete and changes nothing.
-    pub fn reconcile_folders(&self, account: &str, listed: &[DiscoveredFolder]) -> MailResult<()> {
+    /// Makes the account's folders match a server listing (one transaction). Folders are matched
+    /// by server id (a Graph id survives a rename); a role folder the server now keeps elsewhere
+    /// is adopted (its old copies dropped, synced again); roles and parents are reassigned.
+    ///
+    /// Deletion is conservative, since a bad listing must never wipe cached mail: a folder a
+    /// complete listing leaves out is only marked missing, and deleted with its cached messages
+    /// once `MISSING_LISTINGS_BEFORE_DELETE` complete listings in a row, over at least
+    /// `MISSING_SECONDS_BEFORE_DELETE`, left it out (its local drafts move to the account's Drafts
+    /// first). An incomplete listing, or one that drops too many folders at once, marks nothing
+    /// missing; a listing without an inbox changes nothing. `now`: Unix seconds.
+    pub fn reconcile_folders(
+        &self,
+        account: &str,
+        listing: &FolderListing,
+        now: i64,
+    ) -> MailResult<ReconcileReport> {
+        let listed = &listing.folders;
+        let mut report = ReconcileReport {
+            listed: listed.len(),
+            ..ReconcileReport::default()
+        };
         if !listed.iter().any(|d| d.role == Some(FolderRole::Inbox)) {
             tracing::info!("a folder listing without an inbox was ignored");
-            return Ok(());
+            report.deletion_skipped = true;
+            return Ok(report);
         }
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
-            let existing: Vec<(i64, Option<String>, Option<String>)> = {
-                let mut stmt = tx
-                    .prepare("select id, role, remote_id from mail_folders where account_id = ?1")?;
-                stmt.query_map(params![account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                    .collect::<rusqlite::Result<_>>()?
+            let existing: Vec<KnownFolder> = {
+                let mut stmt = tx.prepare(
+                    "select id, role, remote_id, missing_since from mail_folders where account_id = ?1",
+                )?;
+                stmt.query_map(params![account], |r| {
+                    Ok(KnownFolder {
+                        id: r.get(0)?,
+                        role: r.get(1)?,
+                        remote_id: r.get(2)?,
+                        missing_since: r.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?
             };
             let listed_remote: HashSet<&str> = listed.iter().map(|d| d.remote_id.as_str()).collect();
             let mut used: HashSet<i64> = HashSet::new();
@@ -532,18 +646,20 @@ impl Cache {
             for d in listed {
                 let by_remote = existing
                     .iter()
-                    .find(|(_, _, remote)| remote.as_deref() == Some(d.remote_id.as_str()))
-                    .map(|(id, _, _)| *id);
+                    .find(|f| f.remote_id.as_deref() == Some(d.remote_id.as_str()))
+                    .map(|f| f.id);
                 let adopted = by_remote.is_none().then(|| {
                     let role = d.role?;
                     existing
                         .iter()
-                        .find(|(id, r, remote)| {
-                            !used.contains(id)
-                                && r.as_deref() == Some(role.as_str())
-                                && remote.as_deref().is_none_or(|old| !listed_remote.contains(old))
+                        .find(|f| {
+                            !used.contains(&f.id)
+                                && f.role.as_deref() == Some(role.as_str())
+                                && f.remote_id
+                                    .as_deref()
+                                    .is_none_or(|old| !listed_remote.contains(old))
                         })
-                        .map(|(id, _, remote)| (*id, remote.is_some()))
+                        .map(|f| (f.id, f.remote_id.is_some()))
                 });
                 let id = match (by_remote, adopted.flatten()) {
                     (Some(id), _) => id,
@@ -571,7 +687,8 @@ impl Cache {
                 };
                 tx.execute(
                     "update mail_folders set remote_id = ?2, name = ?3, delimiter = ?4, selectable = ?5, subscribed = ?6,
-                       unread = coalesce(?7, unread), total = coalesce(?8, total) where id = ?1",
+                       unread = coalesce(?7, unread), total = coalesce(?8, total), missing_since = null, missing_count = 0
+                     where id = ?1",
                     params![
                         id,
                         d.remote_id,
@@ -586,23 +703,28 @@ impl Cache {
                 used.insert(id);
                 ids.insert(d.remote_id.as_str(), id);
             }
-            // Gone from the server: the folder and its cached messages (cascade).
-            for (id, _, remote) in &existing {
-                if remote.is_some() && !used.contains(id) {
-                    tx.execute("delete from mail_folders where id = ?1", params![id])?;
+            // Roles: a complete listing says where every role is; an incomplete one only for the
+            // folders it names (the others keep theirs).
+            if listing.complete {
+                tx.execute(
+                    "update mail_folders set role = null where account_id = ?1 and remote_id is not null",
+                    params![account],
+                )?;
+            } else {
+                for id in ids.values() {
+                    tx.execute(
+                        "update mail_folders set role = null where id = ?1",
+                        params![id],
+                    )?;
                 }
             }
-            tx.execute(
-                "update mail_folders set role = null where account_id = ?1 and remote_id is not null",
-                params![account],
-            )?;
             for d in listed {
                 let id = ids[d.remote_id.as_str()];
                 if let Some(role) = d.role {
                     // A folder kept only on this PC for this role (local drafts) joins it.
                     let local: Option<i64> = tx
                         .query_row(
-                            "select id from mail_folders where account_id = ?1 and role = ?2 and id <> ?3",
+                            "select id from mail_folders where account_id = ?1 and role = ?2 and id <> ?3 and remote_id is null",
                             params![account, role.as_str(), id],
                             |r| r.get(0),
                         )
@@ -614,6 +736,11 @@ impl Cache {
                         )?;
                         tx.execute("delete from mail_folders where id = ?1", params![local])?;
                     }
+                    // A server folder an earlier incomplete listing left with this role gives it up.
+                    tx.execute(
+                        "update mail_folders set role = null where account_id = ?1 and role = ?2 and id <> ?3",
+                        params![account, role.as_str(), id],
+                    )?;
                     tx.execute(
                         "update mail_folders set role = ?2 where id = ?1",
                         params![id, role.as_str()],
@@ -630,7 +757,50 @@ impl Cache {
                     params![id, parent],
                 )?;
             }
-            tx.commit()
+            if listing.complete {
+                let absent: Vec<&KnownFolder> = existing
+                    .iter()
+                    .filter(|f| f.remote_id.is_some() && !used.contains(&f.id))
+                    .collect();
+                let known = existing
+                    .iter()
+                    .filter(|f| f.remote_id.is_some() && f.missing_since.is_none())
+                    .count();
+                let dropped = absent.iter().filter(|f| f.missing_since.is_none()).count();
+                if drops_too_many(dropped, known) {
+                    tracing::info!(
+                        dropped,
+                        known,
+                        "a folder listing that drops too many folders at once marked none missing"
+                    );
+                    report.deletion_skipped = true;
+                } else {
+                    for folder in absent {
+                        tx.execute(
+                            "update mail_folders set missing_since = coalesce(missing_since, ?2), missing_count = missing_count + 1 where id = ?1",
+                            params![folder.id, now],
+                        )?;
+                        if folder.missing_since.is_none() {
+                            report.newly_missing += 1;
+                        }
+                        let (since, count): (i64, i64) = tx.query_row(
+                            "select missing_since, missing_count from mail_folders where id = ?1",
+                            params![folder.id],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )?;
+                        if count >= MISSING_LISTINGS_BEFORE_DELETE
+                            && now - since >= MISSING_SECONDS_BEFORE_DELETE
+                        {
+                            delete_folder_keeping_local(&tx, account, folder.id)?;
+                            report.deleted += 1;
+                        }
+                    }
+                }
+            } else {
+                report.deletion_skipped = true;
+            }
+            tx.commit()?;
+            Ok(report)
         })
     }
 
@@ -1413,6 +1583,47 @@ mod tests {
 
     // ---- folder reconcile ------------------------------------------------------------------
 
+    use crate::model::DiscoveredFolder;
+
+    const NOW: i64 = 1_800_000_000;
+    const HOUR: i64 = 60 * 60;
+
+    impl Cache {
+        /// Reconciles a complete listing at `NOW`.
+        fn reconcile_listed(
+            &self,
+            account: &str,
+            folders: &[DiscoveredFolder],
+        ) -> MailResult<ReconcileReport> {
+            self.reconcile_at(account, folders, true, NOW)
+        }
+
+        fn reconcile_at(
+            &self,
+            account: &str,
+            folders: &[DiscoveredFolder],
+            complete: bool,
+            now: i64,
+        ) -> MailResult<ReconcileReport> {
+            let listing = FolderListing {
+                folders: folders.to_vec(),
+                complete,
+            };
+            self.reconcile_folders(account, &listing, now)
+        }
+
+        fn missing_count(&self, id: FolderId) -> i64 {
+            self.with(|c| {
+                c.query_row(
+                    "select missing_count from mail_folders where id = ?1",
+                    params![id.0],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap()
+        }
+    }
+
     fn listed(remote: &str, parent: Option<&str>, role: Option<FolderRole>) -> DiscoveredFolder {
         DiscoveredFolder {
             remote_id: remote.into(),
@@ -1436,7 +1647,7 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_adds_updates_and_removes_folders_with_their_messages() {
+    fn reconcile_adds_updates_and_marks_vanished_folders_missing_without_losing_mail() {
         let cache = Cache::in_memory().unwrap();
         let first = [
             listed("INBOX", None, Some(FolderRole::Inbox)),
@@ -1444,8 +1655,8 @@ mod tests {
             listed("Clients/Acme", Some("Clients"), None),
             listed("Old", None, None),
         ];
-        cache.reconcile_folders("acc", &first).unwrap();
-        cache.reconcile_folders("other", &first[..1]).unwrap();
+        cache.reconcile_listed("acc", &first).unwrap();
+        cache.reconcile_listed("other", &first[..1]).unwrap();
         let acme = by_remote(&cache, "acc", "Clients/Acme").unwrap();
         let clients = by_remote(&cache, "acc", "Clients").unwrap();
         assert_eq!(acme.parent, Some(clients.id));
@@ -1468,33 +1679,243 @@ mod tests {
             .unwrap();
         cache.set_folder_counts(acme.id, 3, 10).unwrap();
 
-        // "Old" is gone, "Clients/Acme" got a sibling; ids stay, counts are kept.
+        // "Old" is not listed, "Clients/Acme" got a sibling; ids stay, counts are kept.
         let second = [
             listed("INBOX", None, Some(FolderRole::Inbox)),
             listed("Clients", None, None),
             listed("Clients/Acme", Some("Clients"), None),
             listed("Clients/Beta", Some("Clients"), None),
         ];
-        cache.reconcile_folders("acc", &second).unwrap();
-        assert!(by_remote(&cache, "acc", "Old").is_none());
+        let report = cache.reconcile_listed("acc", &second).unwrap();
+        assert_eq!(
+            report,
+            ReconcileReport {
+                listed: 4,
+                newly_missing: 1,
+                deleted: 0,
+                deletion_skipped: false
+            }
+        );
         let acme_again = by_remote(&cache, "acc", "Clients/Acme").unwrap();
         assert_eq!(acme_again.id, acme.id);
         assert_eq!((acme_again.unread, acme_again.total), (Some(3), Some(10)));
-        let left: Vec<_> = cache
-            .list()
-            .unwrap()
-            .into_iter()
-            .map(|m| m.folder)
-            .collect();
         assert_eq!(
-            left,
-            vec![acme.id],
-            "the vanished folder's messages went with it"
+            cache.missing_count(old.id),
+            1,
+            "only marked missing for now"
         );
+        assert_eq!(cache.list().unwrap().len(), 2, "no cached mail was lost");
         assert!(
             by_remote(&cache, "other", "INBOX").is_some(),
             "other accounts untouched"
         );
+
+        // Listed again: no longer missing.
+        cache.reconcile_listed("acc", &first).unwrap();
+        assert_eq!(cache.missing_count(old.id), 0);
+    }
+
+    #[test]
+    fn a_folder_is_deleted_only_after_three_absent_listings_over_a_day() {
+        let cache = Cache::in_memory().unwrap();
+        let with_old = [
+            listed("INBOX", None, Some(FolderRole::Inbox)),
+            listed("Keep", None, None),
+            listed("Old", None, None),
+        ];
+        let without = &with_old[..2];
+        cache.reconcile_at("acc", &with_old, true, NOW).unwrap();
+        let old = by_remote(&cache, "acc", "Old").unwrap();
+        cache
+            .upsert_header("acc", old.id, &header(1, "<1@example.com>"))
+            .unwrap();
+
+        // Three absences within minutes: kept (a day has not passed).
+        for minutes in [0, 10, 20, 30] {
+            let report = cache
+                .reconcile_at("acc", without, true, NOW + minutes * 60)
+                .unwrap();
+            assert_eq!(report.deleted, 0);
+        }
+        assert!(by_remote(&cache, "acc", "Old").is_some());
+        assert_eq!(cache.missing_count(old.id), 4);
+
+        // A day after it first went missing: deleted with its cached copies.
+        let report = cache
+            .reconcile_at("acc", without, true, NOW + 24 * HOUR)
+            .unwrap();
+        assert_eq!(report.deleted, 1);
+        assert!(by_remote(&cache, "acc", "Old").is_none());
+        assert!(cache.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_day_of_absence_alone_is_not_enough_without_three_listings() {
+        let cache = Cache::in_memory().unwrap();
+        let with_old = [
+            listed("INBOX", None, Some(FolderRole::Inbox)),
+            listed("Old", None, None),
+        ];
+        cache.reconcile_at("acc", &with_old, true, NOW).unwrap();
+        cache
+            .reconcile_at("acc", &with_old[..1], true, NOW)
+            .unwrap();
+        cache
+            .reconcile_at("acc", &with_old[..1], true, NOW + 48 * HOUR)
+            .unwrap();
+        assert!(
+            by_remote(&cache, "acc", "Old").is_some(),
+            "two listings only"
+        );
+        cache
+            .reconcile_at("acc", &with_old[..1], true, NOW + 49 * HOUR)
+            .unwrap();
+        assert!(by_remote(&cache, "acc", "Old").is_none());
+    }
+
+    #[test]
+    fn an_incomplete_or_empty_listing_never_deletes() {
+        let cache = Cache::in_memory().unwrap();
+        cache
+            .reconcile_listed(
+                "acc",
+                &[
+                    listed("INBOX", None, Some(FolderRole::Inbox)),
+                    listed("Sent", None, Some(FolderRole::Sent)),
+                    listed("Projects", None, None),
+                ],
+            )
+            .unwrap();
+        let projects = by_remote(&cache, "acc", "Projects").unwrap();
+        cache
+            .upsert_header("acc", projects.id, &header(1, "<1@example.com>"))
+            .unwrap();
+        // A truncated listing, or one whose inbox was added because the server did not list it.
+        let only_inbox = [listed("INBOX", None, Some(FolderRole::Inbox))];
+        for day in 0..5 {
+            let report = cache
+                .reconcile_at("acc", &only_inbox, false, NOW + day * 24 * HOUR)
+                .unwrap();
+            assert!(report.deletion_skipped);
+            assert_eq!((report.newly_missing, report.deleted), (0, 0));
+        }
+        // An empty listing changes nothing at all.
+        let report = cache.reconcile_at("acc", &[], true, NOW).unwrap();
+        assert!(report.deletion_skipped);
+        assert_eq!(cache.missing_count(projects.id), 0);
+        assert_eq!(cache.list().unwrap().len(), 1);
+        assert_eq!(
+            cache
+                .role_folder("acc", FolderRole::Sent)
+                .unwrap()
+                .and_then(|f| f.remote_id)
+                .as_deref(),
+            Some("Sent"),
+            "roles of folders it did not name are kept"
+        );
+    }
+
+    #[test]
+    fn a_listing_that_drops_too_many_folders_marks_none_missing() {
+        let cache = Cache::in_memory().unwrap();
+        let mut all = vec![listed("INBOX", None, Some(FolderRole::Inbox))];
+        for n in 0..10 {
+            all.push(listed(&format!("F{n}"), None, None));
+        }
+        cache.reconcile_listed("acc", &all).unwrap();
+        let ids: Vec<FolderId> = (0..10)
+            .map(|n| by_remote(&cache, "acc", &format!("F{n}")).unwrap().id)
+            .collect();
+
+        // Six at once (more than five): a glitch, nothing marked.
+        let report = cache.reconcile_listed("acc", &all[..5]).unwrap();
+        assert!(report.deletion_skipped);
+        assert!(ids.iter().all(|id| cache.missing_count(*id) == 0));
+
+        // More than half of a small tree at once: also refused.
+        let small = Cache::in_memory().unwrap();
+        small.reconcile_listed("acc", &all[..4]).unwrap();
+        let report = small.reconcile_listed("acc", &all[..1]).unwrap();
+        assert!(report.deletion_skipped, "3 of 4 folders dropped");
+
+        // A few at a time is normal housekeeping.
+        let report = cache.reconcile_listed("acc", &all[..9]).unwrap();
+        assert_eq!((report.deletion_skipped, report.newly_missing), (false, 2));
+    }
+
+    #[test]
+    fn local_drafts_in_a_deleted_folder_move_to_drafts() {
+        let cache = Cache::in_memory().unwrap();
+        let with_old = [
+            listed("INBOX", None, Some(FolderRole::Inbox)),
+            listed("Drafts", None, Some(FolderRole::Drafts)),
+            listed("Old", None, None),
+        ];
+        cache.reconcile_at("acc", &with_old, true, NOW).unwrap();
+        let old = by_remote(&cache, "acc", "Old").unwrap();
+        let draft = cache
+            .save_local(
+                None,
+                "acc",
+                old.id,
+                1,
+                ("You", "you@example.com"),
+                "",
+                "",
+                "Kept draft",
+                "",
+                Some("text"),
+                None,
+                false,
+            )
+            .unwrap();
+        cache
+            .upsert_header("acc", old.id, &header(1, "<1@example.com>"))
+            .unwrap();
+        for hours in [0, 12, 24] {
+            cache
+                .reconcile_at("acc", &with_old[..2], true, NOW + hours * HOUR)
+                .unwrap();
+        }
+        assert!(by_remote(&cache, "acc", "Old").is_none());
+        let drafts = cache
+            .role_folder("acc", FolderRole::Drafts)
+            .unwrap()
+            .unwrap();
+        let kept = cache.get(draft).unwrap().expect("the local draft survives");
+        assert_eq!(kept.folder, drafts.id);
+        assert_eq!(cache.list().unwrap().len(), 1, "server copies went");
+
+        // Without a Drafts folder, one is kept on this PC for it.
+        let lone = Cache::in_memory().unwrap();
+        let listing = [
+            listed("INBOX", None, Some(FolderRole::Inbox)),
+            listed("Old", None, None),
+        ];
+        lone.reconcile_at("acc", &listing, true, NOW).unwrap();
+        let old = by_remote(&lone, "acc", "Old").unwrap();
+        let draft = lone
+            .save_local(
+                None,
+                "acc",
+                old.id,
+                1,
+                ("You", "you@example.com"),
+                "",
+                "",
+                "Kept draft",
+                "",
+                Some("text"),
+                None,
+                false,
+            )
+            .unwrap();
+        for hours in [0, 12, 24] {
+            lone.reconcile_at("acc", &listing[..1], true, NOW + hours * HOUR)
+                .unwrap();
+        }
+        let kept = lone.get(draft).unwrap().expect("the local draft survives");
+        assert_eq!(kept.role, Some(FolderRole::Drafts));
     }
 
     #[test]
@@ -1519,7 +1940,7 @@ mod tests {
             )
             .unwrap();
         cache
-            .reconcile_folders(
+            .reconcile_listed(
                 "acc",
                 &[
                     listed("INBOX", None, Some(FolderRole::Inbox)),
@@ -1543,7 +1964,7 @@ mod tests {
             .upsert_header("acc", sent.id, &header(1, "<s@example.com>"))
             .unwrap();
         cache
-            .reconcile_folders(
+            .reconcile_listed(
                 "acc",
                 &[
                     listed("INBOX", None, Some(FolderRole::Inbox)),
@@ -1580,7 +2001,7 @@ mod tests {
     fn a_renamed_role_folder_is_adopted_and_synced_again() {
         let cache = Cache::in_memory().unwrap();
         cache
-            .reconcile_folders(
+            .reconcile_listed(
                 "acc",
                 &[
                     listed("INBOX", None, Some(FolderRole::Inbox)),
@@ -1597,7 +2018,7 @@ mod tests {
             .unwrap();
         cache.set_folder_state(trash.id, &inbox()).unwrap();
         cache
-            .reconcile_folders(
+            .reconcile_listed(
                 "acc",
                 &[
                     listed("INBOX", None, Some(FolderRole::Inbox)),
@@ -1622,11 +2043,11 @@ mod tests {
     fn a_listing_without_an_inbox_changes_nothing() {
         let cache = Cache::in_memory().unwrap();
         cache
-            .reconcile_folders("acc", &[listed("INBOX", None, Some(FolderRole::Inbox))])
+            .reconcile_listed("acc", &[listed("INBOX", None, Some(FolderRole::Inbox))])
             .unwrap();
-        cache.reconcile_folders("acc", &[]).unwrap();
+        cache.reconcile_listed("acc", &[]).unwrap();
         cache
-            .reconcile_folders("acc", &[listed("Other", None, None)])
+            .reconcile_listed("acc", &[listed("Other", None, None)])
             .unwrap();
         let folders = cache.folders().unwrap();
         assert_eq!(folders.len(), 1);
@@ -1748,6 +2169,30 @@ mod tests {
         let cache = Cache::from_connection(conn).unwrap();
         assert_eq!(cache.list().unwrap().len(), 5);
         assert_eq!(cache.folders().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_pre_release_version_3_store_gets_the_absence_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "create table mail_folders (id integer primary key autoincrement, account_id text not null, role text,
+                 remote_id text, parent_id integer, name text not null default '', delimiter text,
+                 selectable integer not null default 1, subscribed integer not null default 1,
+                 uid_validity integer, highest_modseq integer, delta_link text, unread integer,
+                 total integer, last_synced_at integer);
+             insert into mail_folders (account_id, role, remote_id, name) values ('acc', 'inbox', 'INBOX', 'Inbox');
+             pragma user_version = 3;",
+        )
+        .unwrap();
+        let cache = Cache::from_connection(conn).unwrap();
+        let inbox = cache
+            .role_folder("acc", FolderRole::Inbox)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cache.missing_count(inbox.id), 0);
+        // Idempotent on the next open.
+        let cache = Cache::from_connection(cache.conn.into_inner().unwrap()).unwrap();
+        assert_eq!(cache.missing_count(inbox.id), 0);
     }
 
     #[test]

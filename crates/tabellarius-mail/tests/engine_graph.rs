@@ -281,3 +281,38 @@ async fn a_graph_custom_folder_syncs_the_last_90_days_when_opened() {
             .is_some_and(|r| r.contains("deltatoken"))
     );
 }
+
+#[tokio::test]
+async fn a_folder_tree_deeper_than_the_limit_is_reported_as_truncated() {
+    let graph = FakeGraph::start("User.Read Mail.Read offline_access").await;
+    let client = tabellarius_mail::graph::GraphClient::new(
+        reqwest::Client::new(),
+        format!("{}/v1.0", graph.origin),
+    );
+    graph.state.lock().unwrap().access_token = "at-test".into();
+
+    let complete = client.mail_folders("at-test").await.unwrap();
+    assert!(!complete.truncated);
+
+    // A chain of nested folders one level deeper than the walk follows.
+    {
+        let mut s = graph.state.lock().unwrap();
+        let mut parent = "c-projects".to_string();
+        for level in 0..tabellarius_mail::graph::MAX_FOLDER_DEPTH {
+            let id = format!("c-deep{level}");
+            s.children.insert(
+                parent.clone(),
+                vec![serde_json::json!({
+                    "id": id, "displayName": format!("Level {level}"), "parentFolderId": parent,
+                    "childFolderCount": 1, "unreadItemCount": 0, "totalItemCount": 0
+                })],
+            );
+            parent = id;
+        }
+    }
+    let cut = client.mail_folders("at-test").await.unwrap();
+    assert!(
+        cut.truncated,
+        "children below the depth limit were not read"
+    );
+}

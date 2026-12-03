@@ -294,6 +294,27 @@ pub struct DiscoveredFolder {
     pub total: Option<u32>,
 }
 
+/// A server's folder listing (input of `Cache::reconcile_folders`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FolderListing {
+    pub folders: Vec<DiscoveredFolder>,
+    /// True only when the server's own answer named the inbox and was not cut at a limit: an
+    /// incomplete listing adds and updates folders but never marks any as gone.
+    pub complete: bool,
+}
+
+/// What one `Cache::reconcile_folders` did (counts only, for the diagnostic log).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReconcileReport {
+    pub listed: usize,
+    /// Folders absent from this listing for the first time (kept, with their mail).
+    pub newly_missing: usize,
+    /// Folders deleted for good (absent long enough).
+    pub deleted: usize,
+    /// The listing was incomplete or dropped too many folders at once: nothing was marked gone.
+    pub deletion_skipped: bool,
+}
+
 /// A folder for the UI (see "Mail engine" in docs/ARCHITECTURE.md). `parentKey` is resolved
 /// within the same account (role keys are shared by every account).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

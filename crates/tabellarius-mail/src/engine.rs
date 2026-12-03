@@ -138,6 +138,19 @@ fn mark_done(map: &StdMutex<HashMap<String, Instant>>, account: &str) {
         .insert(account.to_string(), Instant::now());
 }
 
+/// Diagnostic line of one folder refresh: counts and codes only, never folder names.
+fn log_folder_refresh(report: &ReconcileReport, truncated: bool, started: Instant) {
+    tracing::info!(
+        listed = report.listed,
+        newly_missing = report.newly_missing,
+        deleted = report.deleted,
+        deletion_skipped = report.deletion_skipped,
+        truncated,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "folder list refreshed"
+    );
+}
+
 fn now_secs() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -905,8 +918,12 @@ impl Engine {
         if !force && known && !due(&self.folders_listed, &account.id) {
             return Ok(());
         }
-        let listed = client.list_folders().await?;
-        self.cache.reconcile_folders(&account.id, &listed)?;
+        let started = Instant::now();
+        let listing = client.list_folders().await?;
+        let report = self
+            .cache
+            .reconcile_folders(&account.id, &listing, now_secs())?;
+        log_folder_refresh(&report, false, started);
         mark_done(&self.folders_listed, &account.id);
         Ok(())
     }
@@ -1035,7 +1052,8 @@ impl Engine {
         if !force && known && !due(&self.folders_listed, &account.id) {
             return Ok(());
         }
-        let listed = self.graph.mail_folders(token).await?;
+        let started = Instant::now();
+        let tree = self.graph.mail_folders(token).await?;
         // Well-known folder ids never change: asked once, then read from the store.
         let mut roles = HashMap::new();
         for role in FolderRole::ALL {
@@ -1051,8 +1069,11 @@ impl Engine {
                 roles.insert(role, id);
             }
         }
-        self.cache
-            .reconcile_folders(&account.id, &crate::graph::discover(&listed, &roles))?;
+        let listing = crate::graph::discover(&tree, &roles);
+        let report = self
+            .cache
+            .reconcile_folders(&account.id, &listing, now_secs())?;
+        log_folder_refresh(&report, tree.truncated, started);
         mark_done(&self.folders_listed, &account.id);
         mark_done(&self.counts_fetched, &account.id);
         Ok(())
