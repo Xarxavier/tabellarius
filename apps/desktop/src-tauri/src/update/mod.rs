@@ -5,7 +5,9 @@
 //! `/install.ps1` uses) 30 seconds after start and every 6 hours: a plain HTTPS GET with no
 //! identifiers. The address is a build-time setting (`TABELLARIUS_UPDATE_URL`, else derived from
 //! `TABELLARIUS_STATS_URL`); builds with neither and Microsoft Store installs never check. A newer
-//! version shows a Windows notification (once per version) and a banner; "Update now" downloads
+//! version shows a Windows notification (once per version) and a banner. Builds with a public key
+//! compiled in (`TABELLARIUS_UPDATE_PUBLIC_KEY`) accept only a manifest whose Ed25519 signature
+//! (`desktop.json.sig`) verifies. "Update now" downloads
 //! the zip, verifies its size and SHA-256 against the manifest, stages and swaps it into the
 //! install folder with a journal (`install.rs`) and hands over to the new version, which must
 //! confirm it started (`handoff.rs`) or the previous version is put back.
@@ -28,7 +30,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 pub use download::{Fetcher, HttpFetcher};
 pub use error::{UpdateError, codes};
-pub use manifest::{Manifest, compiled_manifest_url, manifest_url};
+pub use manifest::{
+    Manifest, SignaturePolicy, compiled_manifest_url, compiled_signature_policy, manifest_url,
+};
 pub use platform::{
     EVENT_FOCUS, PortableInstaller, ToastNotifier, UPDATED_ARG, focus_main_window, is_packaged,
     updated_tag,
@@ -87,12 +91,27 @@ pub fn init(app: &AppHandle, data_dir: PathBuf, updated_tag: Option<String>) -> 
         Ok(fetcher) => Arc::new(fetcher),
         Err(_) => Arc::new(NoFetcher),
     };
+    let manifest_url = compiled_manifest_url();
+    let signature = compiled_signature_policy();
+    if manifest_url.is_some() && !packaged {
+        match signature {
+            SignaturePolicy::NotRequired => tracing::info!(
+                "update manifest signatures are not checked: no public key compiled in"
+            ),
+            SignaturePolicy::Unusable => tracing::warn!(
+                code = codes::SIGNATURE_INVALID,
+                "the compiled-in update public key is unusable: every update is refused"
+            ),
+            SignaturePolicy::Required(_) => {}
+        }
+    }
     let updater = Updater::new(
         UpdaterConfig {
             data_dir: data_dir.clone(),
-            manifest_url: compiled_manifest_url(),
+            manifest_url,
             current_version,
             packaged,
+            signature,
         },
         fetcher,
         notifier,

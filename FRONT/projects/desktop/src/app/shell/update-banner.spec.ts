@@ -180,6 +180,23 @@ describe('UpdateBanner', () => {
     expect(bridge.callsOf('update_dismiss')).toEqual([]);
   });
 
+  it('says at once when the published update was refused for its signature, until Later', async () => {
+    for (const code of ['tabUpdateSignatureMissing', 'tabUpdateSignatureInvalid']) {
+      TestBed.resetTestingModule();
+      const fixture = await render(
+        status({ available: null, phase: { state: 'failed', code, message: 'refused' } }),
+      );
+      expect(root(fixture).querySelector('h2')?.textContent).toBe('Update refused');
+      expect(root(fixture).textContent).toContain('not signed by the Tabellarius developers');
+      expect(buttons(fixture)).toEqual(['Later']);
+      root(fixture).querySelector('button')!.click();
+      await flush();
+      await fixture.whenStable();
+      expect(root(fixture).querySelector('section')).toBeNull();
+      expect(bridge.callsOf('update_dismiss')).toEqual([]);
+    }
+  });
+
   it('speaks Spanish', async () => {
     const fixture = await render(status());
     TestBed.inject(I18n).setPreference('es');

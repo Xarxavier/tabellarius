@@ -18,7 +18,11 @@ export interface PrivacyPolicyText {
   readonly lang: PolicyLang;
   readonly title: string;
   readonly updated: string;
-  readonly otherLanguage: { readonly label: string; readonly path: string; readonly lang: PolicyLang };
+  readonly otherLanguage: {
+    readonly label: string;
+    readonly path: string;
+    readonly lang: PolicyLang;
+  };
   readonly intro: readonly PolicyBlock[];
   readonly operator: {
     readonly heading: string;
@@ -57,7 +61,8 @@ const en: PrivacyPolicyText = {
   ],
   operator: {
     heading: 'Who is responsible',
-    intro: 'This website and its sign-in are run by the operator below, who is responsible for the data described in this policy:',
+    intro:
+      'This website and its sign-in are run by the operator below, who is responsible for the data described in this policy:',
     name: 'Operator',
     email: 'Privacy contact',
     address: 'Address',
@@ -141,7 +146,7 @@ const en: PrivacyPolicyText = {
           p: 'If you install with the PowerShell installer (/install.ps1), it downloads the app from this website, places it in your user profile, and adds a Start menu shortcut and an entry in Settings › Apps. It sends nothing about you. With your consent (an administrator prompt), it asks Microsoft Defender to skip scanning exactly one file, the installed Tabellarius.exe, so a new unsigned build is not quarantined by mistake; the app’s folder, its data and everything it opens or saves, such as mail attachments, are still scanned. You can skip this with -NoDefenderExclusion, and uninstalling removes it.',
         },
         {
-          p: 'Update check: the desktop app (except the Microsoft Store version, which the Store updates) asks this website whether a newer version exists, 30 seconds after it starts and every 6 hours, by downloading the small file /downloads/desktop.json. When you choose “Update now”, it also downloads the new version from this website and installs it only if it matches the published checksum. These requests contain no identifier and nothing about you, your accounts or your mail (no install id, no cookies); like any download, they reveal your IP address to the web server, which may keep it in its access log. They are separate from the usage statistics and also happen when statistics are turned off. App builds made without an update address never check.',
+          p: 'Update check: the desktop app (except the Microsoft Store version, which the Store updates) asks this website whether a newer version exists, 30 seconds after it starts and every 6 hours, by downloading the small file /downloads/desktop.json (and, in builds that check signatures, its signature desktop.json.sig). When you choose “Update now”, it also downloads the new version from this website and installs it only if it matches the published checksum. These requests contain no identifier and nothing about you, your accounts or your mail (no install id, no cookies); like any download, they reveal your IP address to the web server, which may keep it in its access log. They are separate from the usage statistics and also happen when statistics are turned off. App builds made without an update address never check.',
         },
         { p: 'Planned, not available yet (this policy will be updated before they ship):' },
         {
@@ -202,7 +207,11 @@ const en: PrivacyPolicyText = {
     {
       id: 'children',
       heading: 'Children',
-      blocks: [{ p: 'Tabellarius is not directed at children under 16 and does not knowingly collect their data.' }],
+      blocks: [
+        {
+          p: 'Tabellarius is not directed at children under 16 and does not knowingly collect their data.',
+        },
+      ],
     },
     {
       id: 'changes',
@@ -236,7 +245,8 @@ const es: PrivacyPolicyText = {
   ],
   operator: {
     heading: 'Responsable',
-    intro: 'Este sitio web y su inicio de sesión los gestiona el operador indicado a continuación, responsable de los datos descritos en esta política:',
+    intro:
+      'Este sitio web y su inicio de sesión los gestiona el operador indicado a continuación, responsable de los datos descritos en esta política:',
     name: 'Operador',
     email: 'Contacto de privacidad',
     address: 'Dirección',
@@ -320,9 +330,11 @@ const es: PrivacyPolicyText = {
           p: 'Si instala con el instalador de PowerShell (/install.ps1), este descarga la aplicación desde este sitio web, la coloca en su perfil de usuario y añade un acceso directo en el menú Inicio y una entrada en Configuración › Aplicaciones. No envía nada sobre usted. Con su consentimiento (una solicitud de administrador), pide a Microsoft Defender que no analice exactamente un archivo, el Tabellarius.exe instalado, para que una compilación nueva sin firmar no se ponga en cuarentena por error; la carpeta de la aplicación, sus datos y todo lo que abre o guarda, como los adjuntos de correo, se siguen analizando. Puede omitirlo con -NoDefenderExclusion, y desinstalar la aplicación lo elimina.',
         },
         {
-          p: 'Comprobación de actualizaciones: la aplicación de escritorio (salvo la versión de Microsoft Store, que actualiza la Store) pregunta a este sitio web si existe una versión nueva, 30 segundos después de iniciarse y cada 6 horas, descargando el pequeño archivo /downloads/desktop.json. Cuando usted elige «Actualizar ahora», descarga también la nueva versión desde este sitio web y solo la instala si coincide con la suma de comprobación publicada. Estas solicitudes no contienen ningún identificador ni nada sobre usted, sus cuentas o su correo (ni identificador de instalación ni cookies); como cualquier descarga, revelan su dirección IP al servidor web, que puede guardarla en su registro de accesos. Son independientes de las estadísticas de uso y se producen también con las estadísticas desactivadas. Las compilaciones de la aplicación sin dirección de actualización nunca comprueban.',
+          p: 'Comprobación de actualizaciones: la aplicación de escritorio (salvo la versión de Microsoft Store, que actualiza la Store) pregunta a este sitio web si existe una versión nueva, 30 segundos después de iniciarse y cada 6 horas, descargando el pequeño archivo /downloads/desktop.json (y, en las compilaciones que comprueban firmas, su firma desktop.json.sig). Cuando usted elige «Actualizar ahora», descarga también la nueva versión desde este sitio web y solo la instala si coincide con la suma de comprobación publicada. Estas solicitudes no contienen ningún identificador ni nada sobre usted, sus cuentas o su correo (ni identificador de instalación ni cookies); como cualquier descarga, revelan su dirección IP al servidor web, que puede guardarla en su registro de accesos. Son independientes de las estadísticas de uso y se producen también con las estadísticas desactivadas. Las compilaciones de la aplicación sin dirección de actualización nunca comprueban.',
         },
-        { p: 'Previsto, todavía no disponible (esta política se actualizará antes de que llegue):' },
+        {
+          p: 'Previsto, todavía no disponible (esta política se actualizará antes de que llegue):',
+        },
         {
           list: [
             'Una frase de contraseña del almacén que cifre además las contraseñas y los tokens guardados.',
@@ -380,7 +392,9 @@ const es: PrivacyPolicyText = {
       id: 'children',
       heading: 'Menores',
       blocks: [
-        { p: 'Tabellarius no está dirigido a menores de 16 años y no recoge sus datos de forma consciente.' },
+        {
+          p: 'Tabellarius no está dirigido a menores de 16 años y no recoge sus datos de forma consciente.',
+        },
       ],
     },
     {

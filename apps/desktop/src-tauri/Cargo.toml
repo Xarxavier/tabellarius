@@ -27,6 +27,8 @@ sha2.workspace = true
 sys-locale = "0.3"
 tabellarius-application.workspace = true
 tabellarius-mail.workspace = true
+# Verifies the Ed25519 signature of the update manifest (src/update/manifest.rs).
+tabellarius-update-signing.workspace = true
 tauri = { version = "2", features = [] }
 tokio = { workspace = true }
 tracing.workspace = true

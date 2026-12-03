@@ -8,6 +8,7 @@ members = [
     "crates/tabellarius-mock-oidc",
     "crates/tabellarius-mail",
     "crates/tabellarius-mail-security",
+    "crates/tabellarius-update-signing",
     "apps/web",
     "apps/desktop/src-tauri",
 ]
@@ -21,6 +22,7 @@ default-members = [
     "crates/tabellarius-mock-oidc",
     "crates/tabellarius-mail",
     "crates/tabellarius-mail-security",
+    "crates/tabellarius-update-signing",
     "apps/web",
 ]
 
@@ -39,6 +41,7 @@ tabellarius-infrastructure-postgres = { path = "crates/tabellarius-infrastructur
 tabellarius-mock-oidc = { path = "crates/tabellarius-mock-oidc" }
 tabellarius-mail = { path = "crates/tabellarius-mail" }
 tabellarius-mail-security = { path = "crates/tabellarius-mail-security" }
+tabellarius-update-signing = { path = "crates/tabellarius-update-signing" }
 
 anyhow = "1"
 async-trait = "0.1"

@@ -1,0 +1,30 @@
+[package]
+name = "tabellarius-update-signing"
+description = "Ed25519 signatures of the desktop update manifest (desktop.json): the CI signing tool `tabellarius-sign` and the verification the desktop app compiles in."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "tabellarius_update_signing"
+
+[[bin]]
+name = "tabellarius-sign"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+# Pinned: the signature format of every published update depends on it (the version the
+# workspace already locks for the OpenID Connect client).
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["fast", "zeroize"] }
+# Key generation only (`tabellarius-sign keygen`): the OS random number generator.
+getrandom = "0.3"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

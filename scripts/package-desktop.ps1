@@ -14,7 +14,9 @@
 
     Build-time app settings are taken from the environment, as for any desktop build:
     TABELLARIUS_STATS_URL, TABELLARIUS_PRIVACY_URL, TABELLARIUS_UPDATE_URL,
-    TABELLARIUS_GRAPH_CLIENT_ID.
+    TABELLARIUS_UPDATE_PUBLIC_KEY, TABELLARIUS_GRAPH_CLIENT_ID.
+    The manifest is signed afterwards (CI step "Sign the update manifest"):
+    cargo run -p tabellarius-update-signing --bin tabellarius-sign -- sign <OutDir>/desktop.json
     Windows PowerShell 5.1 compatible.
 
 .EXAMPLE
@@ -46,7 +48,7 @@ $version = [string]((Get-Content (Join-Path $desktop 'src-tauri\tauri.conf.json'
 if ($version -notmatch '^[0-9A-Za-z.+-]+$') { Fail "unexpected version '$version' in tauri.conf.json" }
 
 # Unset Azure Pipelines variables arrive as the literal "$(NAME)": never compile those in.
-foreach ($name in 'TABELLARIUS_STATS_URL', 'TABELLARIUS_PRIVACY_URL', 'TABELLARIUS_UPDATE_URL', 'TABELLARIUS_GRAPH_CLIENT_ID', 'TABELLARIUS_GRAPH_SCOPES') {
+foreach ($name in 'TABELLARIUS_STATS_URL', 'TABELLARIUS_PRIVACY_URL', 'TABELLARIUS_UPDATE_URL', 'TABELLARIUS_UPDATE_PUBLIC_KEY', 'TABELLARIUS_GRAPH_CLIENT_ID', 'TABELLARIUS_GRAPH_SCOPES') {
     $value = [Environment]::GetEnvironmentVariable($name)
     if ($null -ne $value -and $value.Trim() -match '^\$\(.*\)$') {
         [Environment]::SetEnvironmentVariable($name, $null)

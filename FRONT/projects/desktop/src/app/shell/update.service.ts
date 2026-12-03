@@ -27,10 +27,15 @@ export interface UpdateStatus {
 }
 
 /** What the banner is about. */
-export type UpdateNotice = 'available' | 'rollbackFailed' | 'checkFailing';
+export type UpdateNotice = 'available' | 'rollbackFailed' | 'signatureRefused' | 'checkFailing';
 
 /** An interrupted update could not be undone: shown even without a newer version. */
 export const ROLLBACK_FAILED = 'tabUpdateRollbackFailed';
+/** The published manifest's signature is missing or does not verify: nothing is offered. */
+export const SIGNATURE_CODES: readonly string[] = [
+  'tabUpdateSignatureMissing',
+  'tabUpdateSignatureInvalid',
+];
 
 export const UPDATE_STATUS_EVENT = 'update://status';
 /** The Windows notification was clicked: bring the banner into view. */
@@ -49,7 +54,7 @@ export class UpdateService {
   readonly focusRequests = signal(0);
   /** Shown again after "Later" when the user clicked the notification (for that version). */
   private readonly forced = signal(false);
-  /** "Can't check for updates" hidden for this session. */
+  /** "Can't check for updates" / "Update refused" hidden for this session. */
   private readonly checkHintHidden = signal(false);
 
   readonly busy = computed(() => {
@@ -62,6 +67,9 @@ export class UpdateService {
     const s = this.status();
     if (!s || !s.enabled) return null;
     if (s.phase.state === 'failed' && s.phase.code === ROLLBACK_FAILED) return 'rollbackFailed';
+    if (s.phase.state === 'failed' && SIGNATURE_CODES.includes(s.phase.code)) {
+      return this.checkHintHidden() ? null : 'signatureRefused';
+    }
     if (s.available) return !s.dismissed || this.forced() || this.busy() ? 'available' : null;
     return s.checkFailing && !this.checkHintHidden() ? 'checkFailing' : null;
   });

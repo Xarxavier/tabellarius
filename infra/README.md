@@ -36,4 +36,4 @@ The CI's Windows job (`scripts/package-desktop.ps1`) puts the desktop build into
 }
 ```
 
-`desktop.json` is read by the download page and by `/install.ps1` (served by the app, so nginx must pass `/install.ps1` to it, as the example's catch-all `location /` does), which downloads `/downloads/<file>` and checks its size and SHA-256. Without the manifest the page says no build is published yet and the installer explains it. Set `PUBLIC_BASE_URL` (or `OIDC_REDIRECT_URI`) so the installer is rendered with the public `https` URL.
+`desktop.json` is read by the download page and by `/install.ps1` (served by the app, so nginx must pass `/install.ps1` to it, as the example's catch-all `location /` does), which downloads `/downloads/<file>` and checks its size and SHA-256. Signed builds also publish `desktop.json.sig` (the app's update check refuses the manifest without it when the build has a public key compiled in); deploy it with the rest of `wwwroot/downloads/`. Without the manifest the page says no build is published yet and the installer explains it. Set `PUBLIC_BASE_URL` (or `OIDC_REDIRECT_URI`) so the installer is rendered with the public `https` URL.

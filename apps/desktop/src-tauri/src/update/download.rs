@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use super::error::{UpdateError, codes};
-use super::manifest::{MAX_MANIFEST_BYTES, Manifest};
+use super::manifest::{MAX_MANIFEST_BYTES, Manifest, SignaturePolicy, signature_url};
+use tabellarius_update_signing::MAX_SIGNATURE_BYTES;
 
 /// Connection set-up limit.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -77,19 +78,45 @@ fn too_large() -> UpdateError {
     UpdateError::new(codes::TOO_LARGE, "The download is larger than announced")
 }
 
-/// Fetches and parses the manifest (at most [`MAX_MANIFEST_BYTES`], [`MANIFEST_TIMEOUT`]).
-pub async fn fetch_manifest(fetcher: &dyn Fetcher, url: &Url) -> Result<Manifest, UpdateError> {
+/// GETs a small document whole, within [`MANIFEST_TIMEOUT`].
+async fn fetch_small(fetcher: &dyn Fetcher, url: &Url, max: u64) -> Result<Vec<u8>, UpdateError> {
     let mut body = Vec::new();
     let mut sink = |chunk: &[u8]| {
         body.extend_from_slice(chunk);
         Ok(())
     };
-    let request = fetcher.get(url, MAX_MANIFEST_BYTES, &mut sink);
+    let request = fetcher.get(url, max, &mut sink);
     tokio::time::timeout(MANIFEST_TIMEOUT, request)
         .await
         .map_err(|_| {
             UpdateError::new(codes::NETWORK, "The update server did not answer in time")
         })??;
+    Ok(body)
+}
+
+/// Fetches the manifest (at most [`MAX_MANIFEST_BYTES`], [`MANIFEST_TIMEOUT`]), checks its
+/// signature when this build requires one (`desktop.json.sig`, verified over the exact bytes
+/// received, before anything in it is read) and parses it.
+pub async fn fetch_manifest(
+    fetcher: &dyn Fetcher,
+    url: &Url,
+    policy: &SignaturePolicy,
+) -> Result<Manifest, UpdateError> {
+    let body = fetch_small(fetcher, url, MAX_MANIFEST_BYTES).await?;
+    let signature = match policy {
+        SignaturePolicy::Required(_) => {
+            match fetch_small(fetcher, &signature_url(url), MAX_SIGNATURE_BYTES).await {
+                Ok(signature) => Some(signature),
+                // The manifest was served, its signature was not: missing.
+                Err(error) if error.code == codes::HTTP_STATUS => None,
+                // Far longer than a signature: not one.
+                Err(error) if error.code == codes::TOO_LARGE => Some(Vec::new()),
+                Err(error) => return Err(error),
+            }
+        }
+        SignaturePolicy::NotRequired | SignaturePolicy::Unusable => None,
+    };
+    policy.check(&body, signature.as_deref())?;
     Manifest::parse(&body)
 }
 
@@ -299,6 +326,7 @@ pub(crate) mod tests {
             .block_on(fetch_manifest(
                 &fetcher,
                 &Url::parse("http://127.0.0.1:9/downloads/desktop.json").unwrap(),
+                &SignaturePolicy::NotRequired,
             ))
             .unwrap_err();
         assert_eq!(error.code, codes::NETWORK);

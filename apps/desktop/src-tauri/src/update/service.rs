@@ -12,7 +12,7 @@ use url::Url;
 
 use super::download::{Fetcher, download_verified, fetch_manifest};
 use super::error::{UpdateError, codes};
-use super::manifest::Manifest;
+use super::manifest::{Manifest, SignaturePolicy};
 use super::state::UpdateState;
 use super::version::is_update;
 
@@ -110,6 +110,8 @@ pub struct UpdaterConfig {
     pub current_version: String,
     /// Installed from the Microsoft Store (package identity): the Store updates it.
     pub packaged: bool,
+    /// Whether manifests must be signed (a public key compiled in).
+    pub signature: SignaturePolicy,
 }
 
 struct Inner {
@@ -225,16 +227,34 @@ impl Updater {
         let Some(url) = self.config.manifest_url.as_ref().filter(|_| self.enabled()) else {
             return Ok(None);
         };
-        let fetched = fetch_manifest(self.fetcher.as_ref(), url).await;
+        let fetched = fetch_manifest(self.fetcher.as_ref(), url, &self.config.signature).await;
         let mut inner = self.inner();
         self.record_check(&mut inner, fetched.is_ok());
         let manifest = match fetched {
             Ok(manifest) => manifest,
+            Err(error) if codes::is_signature(error.code) => {
+                tracing::warn!(code = error.code, "update manifest refused");
+                // Nothing the signature does not vouch for is offered, and the banner says so
+                // at once (an update under way keeps its own, already verified, manifest).
+                if !inner.phase.is_running() {
+                    inner.available = None;
+                    inner.phase = Phase::Failed {
+                        code: error.code,
+                        message: error.message.clone(),
+                    };
+                    self.publish(&inner);
+                }
+                return Err(error);
+            }
             Err(error) => {
                 tracing::info!(code = error.code, "update check failed");
                 return Err(error);
             }
         };
+        // A valid manifest again: a signature failure shown earlier is over.
+        if matches!(&inner.phase, Phase::Failed { code, .. } if codes::is_signature(code)) {
+            inner.phase = Phase::Idle;
+        }
         let newer = is_update(&self.config.current_version, &manifest.version);
         if inner.phase.is_running() {
             // An update is under way: keep its manifest.
@@ -517,12 +537,23 @@ mod tests {
     }
 
     fn updater(s: &Setup, current: &str, url: Option<&str>, packaged: bool) -> Arc<Updater> {
+        signed_updater(s, current, url, packaged, SignaturePolicy::NotRequired)
+    }
+
+    fn signed_updater(
+        s: &Setup,
+        current: &str,
+        url: Option<&str>,
+        packaged: bool,
+        signature: SignaturePolicy,
+    ) -> Arc<Updater> {
         Updater::new(
             UpdaterConfig {
                 data_dir: s.dir.clone(),
                 manifest_url: url.map(|u| Url::parse(u).unwrap()),
                 current_version: current.into(),
                 packaged,
+                signature,
             },
             s.fetcher.clone(),
             s.recorder.clone(),
@@ -817,6 +848,144 @@ mod tests {
         updater.check().await.unwrap();
         assert_eq!(updater.install().await.unwrap_err().code, codes::NO_SPACE);
         assert_eq!(s.fetcher.requests(), [MANIFEST_URL], "nothing downloaded");
+    }
+
+    const SIGNATURE_URL: &str = "https://tabellarius.example.com/downloads/desktop.json.sig";
+
+    /// A build key pair: (secret key, the policy a build with its public key has).
+    fn build_key() -> (tabellarius_update_signing::SecretKey, SignaturePolicy) {
+        let (secret, public) = tabellarius_update_signing::generate().unwrap();
+        (
+            tabellarius_update_signing::parse_secret_key(&secret).unwrap(),
+            crate::update::manifest::signature_policy(Some(&public)),
+        )
+    }
+
+    fn signed(key: &tabellarius_update_signing::SecretKey, body: &[u8]) -> Vec<u8> {
+        tabellarius_update_signing::sign(key, body).into_bytes()
+    }
+
+    #[tokio::test]
+    async fn a_signed_build_accepts_a_validly_signed_manifest() {
+        let s = setup(Recorder::default());
+        let (key, policy) = build_key();
+        let manifest = manifest_json("0.4.0", b"zip");
+        s.fetcher.serve(SIGNATURE_URL, Ok(signed(&key, &manifest)));
+        s.fetcher.serve(MANIFEST_URL, Ok(manifest));
+        let updater = signed_updater(&s, "0.3.0", Some(MANIFEST_URL), false, policy);
+        assert_eq!(updater.check().await.unwrap().as_deref(), Some("0.4.0"));
+        assert_eq!(*s.recorder.notified.lock().unwrap(), ["0.4.0"]);
+        assert_eq!(s.fetcher.requests(), [MANIFEST_URL, SIGNATURE_URL]);
+    }
+
+    #[tokio::test]
+    async fn a_signed_build_refuses_a_missing_signature_and_says_so() {
+        let s = setup(Recorder::default());
+        let (_, policy) = build_key();
+        s.fetcher
+            .serve(MANIFEST_URL, Ok(manifest_json("0.4.0", b"zip")));
+        let updater = signed_updater(&s, "0.3.0", Some(MANIFEST_URL), false, policy);
+        let error = updater.check().await.unwrap_err();
+        assert_eq!(error.code, codes::SIGNATURE_MISSING);
+        let status = updater.status();
+        assert_eq!(status.available, None, "nothing is offered");
+        assert!(matches!(
+            status.phase,
+            Phase::Failed {
+                code: codes::SIGNATURE_MISSING,
+                ..
+            }
+        ));
+        assert!(s.recorder.notified.lock().unwrap().is_empty());
+        assert_eq!(
+            updater.install().await.unwrap_err().code,
+            codes::NOT_AVAILABLE
+        );
+    }
+
+    #[tokio::test]
+    async fn a_signed_build_refuses_an_invalid_signature_or_a_tampered_manifest() {
+        let (key, policy) = build_key();
+        let (other_key, _) = build_key();
+        let genuine = manifest_json("0.4.0", b"zip");
+        let tampered = manifest_json("0.4.0", b"evil");
+        for (name, manifest, signature) in [
+            ("garbage", genuine.clone(), b"not a signature".to_vec()),
+            ("another key", genuine.clone(), signed(&other_key, &genuine)),
+            ("tampered manifest", tampered, signed(&key, &genuine)),
+        ] {
+            let s = setup(Recorder::default());
+            s.fetcher.serve(MANIFEST_URL, Ok(manifest));
+            s.fetcher.serve(SIGNATURE_URL, Ok(signature));
+            let updater = signed_updater(&s, "0.3.0", Some(MANIFEST_URL), false, policy.clone());
+            assert_eq!(
+                updater.check().await.unwrap_err().code,
+                codes::SIGNATURE_INVALID,
+                "{name}"
+            );
+            assert_eq!(updater.status().available, None, "{name}");
+            assert!(s.recorder.notified.lock().unwrap().is_empty(), "{name}");
+            assert!(
+                s.recorder
+                    .statuses
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .is_some_and(|st| matches!(
+                        st.phase,
+                        Phase::Failed {
+                            code: codes::SIGNATURE_INVALID,
+                            ..
+                        }
+                    )),
+                "{name}: the banner is told"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_valid_signature_clears_an_earlier_signature_failure() {
+        let s = setup(Recorder::default());
+        let (key, policy) = build_key();
+        let manifest = manifest_json("0.4.0", b"zip");
+        s.fetcher.serve(MANIFEST_URL, Ok(manifest.clone()));
+        s.fetcher.serve(SIGNATURE_URL, Ok(b"bad".to_vec()));
+        let updater = signed_updater(&s, "0.3.0", Some(MANIFEST_URL), false, policy);
+        assert!(updater.check().await.is_err());
+        s.fetcher.serve(SIGNATURE_URL, Ok(signed(&key, &manifest)));
+        updater.check().await.unwrap();
+        let status = updater.status();
+        assert_eq!(status.phase, Phase::Idle);
+        assert_eq!(status.available.as_deref(), Some("0.4.0"));
+    }
+
+    #[tokio::test]
+    async fn a_build_with_an_unusable_key_refuses_every_manifest() {
+        let s = setup(Recorder::default());
+        s.fetcher
+            .serve(MANIFEST_URL, Ok(manifest_json("0.4.0", b"zip")));
+        let updater = signed_updater(
+            &s,
+            "0.3.0",
+            Some(MANIFEST_URL),
+            false,
+            SignaturePolicy::Unusable,
+        );
+        assert_eq!(
+            updater.check().await.unwrap_err().code,
+            codes::SIGNATURE_INVALID
+        );
+        assert_eq!(updater.status().available, None);
+    }
+
+    #[tokio::test]
+    async fn a_build_without_a_key_never_asks_for_a_signature() {
+        let s = setup(Recorder::default());
+        s.fetcher
+            .serve(MANIFEST_URL, Ok(manifest_json("0.4.0", b"zip")));
+        let updater = updater(&s, "0.3.0", Some(MANIFEST_URL), false);
+        assert_eq!(updater.check().await.unwrap().as_deref(), Some("0.4.0"));
+        assert_eq!(s.fetcher.requests(), [MANIFEST_URL]);
     }
 
     #[test]

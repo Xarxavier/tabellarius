@@ -182,6 +182,9 @@ export const shellEn = {
   'update.cantCheck': 'Can’t check for updates',
   'update.cantCheckDetail':
     'The update server has not been reachable for about a day. Tabellarius keeps trying.',
+  'update.signatureHeading': 'Update refused',
+  'update.failedSignature':
+    'The published update is not signed by the Tabellarius developers, so it was not offered. Your current version is kept; Tabellarius checks again later.',
 
   // Sync overlay
   'sync.title': 'Bringing in your mail',
@@ -424,6 +427,9 @@ export const shellEs: Translation<typeof shellEn> = {
   'update.cantCheck': 'No se pueden buscar actualizaciones',
   'update.cantCheckDetail':
     'El servidor de actualizaciones lleva un día sin responder. Tabellarius sigue intentándolo.',
+  'update.signatureHeading': 'Actualización rechazada',
+  'update.failedSignature':
+    'La actualización publicada no está firmada por los desarrolladores de Tabellarius, por lo que no se ha ofrecido. Se conserva la versión actual; Tabellarius volverá a comprobarlo más tarde.',
 
   'sync.title': 'Recibiendo el correo',
   'sync.subtitle': 'Cada mensaje se analiza al llegar.',

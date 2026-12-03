@@ -24,11 +24,14 @@ const FAILURE_TEXT: Readonly<Record<string, MessageKey>> = {
   tabUpdateRestartFailed: 'update.failedRestart',
   tabUpdateRollbackFailed: 'update.failedRollback',
   tabUpdateNoSpace: 'update.failedSpace',
+  tabUpdateSignatureMissing: 'update.failedSignature',
+  tabUpdateSignatureInvalid: 'update.failedSignature',
 };
 
 const HEADINGS: Readonly<Record<UpdateNotice, MessageKey>> = {
   available: 'update.available',
   rollbackFailed: 'update.attention',
+  signatureRefused: 'update.signatureHeading',
   checkFailing: 'update.cantCheck',
 };
 

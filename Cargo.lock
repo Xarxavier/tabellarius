@@ -4842,6 +4842,7 @@ dependencies = [
  "sys-locale",
  "tabellarius-application",
  "tabellarius-mail",
+ "tabellarius-update-signing",
  "tauri",
  "tauri-build",
  "tempfile",
@@ -4954,6 +4955,17 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "tabellarius-update-signing"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "tempfile",
+ "zeroize",
 ]
 
 [[package]]

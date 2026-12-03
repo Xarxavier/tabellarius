@@ -136,6 +136,78 @@ pub fn compiled_manifest_url() -> Option<Url> {
     )
 }
 
+/// The detached signature next to the manifest: `desktop.json.sig`.
+pub fn signature_url(manifest_url: &Url) -> Url {
+    let mut url = manifest_url.clone();
+    url.set_path(&format!(
+        "{}{}",
+        manifest_url.path(),
+        tabellarius_update_signing::SIGNATURE_SUFFIX
+    ));
+    url.set_query(None);
+    url.set_fragment(None);
+    url
+}
+
+/// Whether this build requires a signed manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignaturePolicy {
+    /// No public key compiled in (development builds): HTTPS + SHA-256 only, as before.
+    NotRequired,
+    /// Every manifest must carry a valid signature by one of these keys (one; two during a key
+    /// rotation).
+    Required(Vec<tabellarius_update_signing::PublicKey>),
+    /// A public key was compiled in but cannot be read: every manifest is refused (fail closed;
+    /// the CI guard makes this unreachable for published builds).
+    Unusable,
+}
+
+/// The policy for the build-time public key(s) (`TABELLARIUS_UPDATE_PUBLIC_KEY`, comma-separated
+/// during a key rotation; empty or an unset pipeline variable `$(NAME)` counts as none).
+pub fn signature_policy(public_key: Option<&str>) -> SignaturePolicy {
+    if tabellarius_update_signing::is_unset(public_key) {
+        return SignaturePolicy::NotRequired;
+    }
+    match tabellarius_update_signing::parse_public_keys(public_key.unwrap_or_default()) {
+        Ok(keys) => SignaturePolicy::Required(keys),
+        Err(_) => SignaturePolicy::Unusable,
+    }
+}
+
+/// The policy compiled into this build.
+pub fn compiled_signature_policy() -> SignaturePolicy {
+    signature_policy(option_env!("TABELLARIUS_UPDATE_PUBLIC_KEY"))
+}
+
+impl SignaturePolicy {
+    /// Checks the manifest's exact bytes against its signature file (`None`: the server has
+    /// none).
+    pub fn check(&self, manifest: &[u8], signature: Option<&[u8]>) -> Result<(), UpdateError> {
+        let key = match self {
+            SignaturePolicy::NotRequired => return Ok(()),
+            SignaturePolicy::Unusable => {
+                return Err(UpdateError::new(
+                    codes::SIGNATURE_INVALID,
+                    "This build's update signing key is unusable",
+                ));
+            }
+            SignaturePolicy::Required(keys) => keys,
+        };
+        let signature = signature.ok_or_else(|| {
+            UpdateError::new(
+                codes::SIGNATURE_MISSING,
+                "The update server published no signature for the update",
+            )
+        })?;
+        tabellarius_update_signing::verify_any(key, manifest, signature).map_err(|_| {
+            UpdateError::new(
+                codes::SIGNATURE_INVALID,
+                "The update's signature does not match; the update was ignored",
+            )
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +304,63 @@ mod tests {
             manifest.download_url(&base).unwrap().as_str(),
             "https://tabellarius.example.com/downloads/tabellarius-0.3.0-win-x64.zip"
         );
+    }
+
+    #[test]
+    fn the_signature_is_next_to_the_manifest() {
+        let base = Url::parse("https://tabellarius.example.com/downloads/desktop.json").unwrap();
+        assert_eq!(
+            signature_url(&base).as_str(),
+            "https://tabellarius.example.com/downloads/desktop.json.sig"
+        );
+    }
+
+    #[test]
+    fn the_signature_policy_comes_from_the_build_time_key() {
+        let (secret, public) = tabellarius_update_signing::generate().unwrap();
+        assert_eq!(signature_policy(None), SignaturePolicy::NotRequired);
+        assert_eq!(signature_policy(Some("")), SignaturePolicy::NotRequired);
+        assert_eq!(
+            signature_policy(Some("$(TABELLARIUS_UPDATE_PUBLIC_KEY)")),
+            SignaturePolicy::NotRequired
+        );
+        assert_eq!(signature_policy(Some("garbage")), SignaturePolicy::Unusable);
+        let policy = signature_policy(Some(&public));
+        assert!(matches!(policy, SignaturePolicy::Required(_)));
+
+        let key = tabellarius_update_signing::parse_secret_key(&secret).unwrap();
+        let body = valid();
+        let signature = tabellarius_update_signing::sign(&key, &body);
+        assert_eq!(policy.check(&body, Some(signature.as_bytes())), Ok(()));
+        let mut tampered = body.clone();
+        tampered[5] ^= 1;
+        assert_eq!(
+            policy
+                .check(&tampered, Some(signature.as_bytes()))
+                .unwrap_err()
+                .code,
+            codes::SIGNATURE_INVALID
+        );
+        assert_eq!(
+            policy
+                .check(&body, Some(b"not a signature"))
+                .unwrap_err()
+                .code,
+            codes::SIGNATURE_INVALID
+        );
+        assert_eq!(
+            policy.check(&body, None).unwrap_err().code,
+            codes::SIGNATURE_MISSING
+        );
+        assert_eq!(
+            SignaturePolicy::Unusable
+                .check(&body, Some(signature.as_bytes()))
+                .unwrap_err()
+                .code,
+            codes::SIGNATURE_INVALID
+        );
+        // Development builds without a key accept unsigned manifests.
+        assert_eq!(SignaturePolicy::NotRequired.check(&body, None), Ok(()));
     }
 
     #[test]

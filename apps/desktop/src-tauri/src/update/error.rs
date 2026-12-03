@@ -18,6 +18,16 @@ pub mod codes {
     /// An interrupted update could not be undone; the journal is kept for the next start.
     pub const ROLLBACK_FAILED: &str = "tabUpdateRollbackFailed";
     pub const NO_SPACE: &str = "tabUpdateNoSpace";
+    /// This build requires a signed manifest and the server published none.
+    pub const SIGNATURE_MISSING: &str = "tabUpdateSignatureMissing";
+    /// The manifest's signature does not verify with the compiled-in key (or that key is
+    /// unusable): the manifest is ignored.
+    pub const SIGNATURE_INVALID: &str = "tabUpdateSignatureInvalid";
+
+    /// A signature problem: shown in the banner at once (not after a day of failed checks).
+    pub fn is_signature(code: &str) -> bool {
+        code == SIGNATURE_MISSING || code == SIGNATURE_INVALID
+    }
 }
 
 /// How update commands reject: `{ code, message }`, like the mail commands. Messages never carry
