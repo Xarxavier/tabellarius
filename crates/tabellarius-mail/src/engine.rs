@@ -120,8 +120,39 @@ pub struct Engine {
     folders_listed: StdMutex<HashMap<String, Instant>>,
     /// When each account's custom folder counts were last asked for.
     counts_fetched: StdMutex<HashMap<String, Instant>>,
-    /// Custom folders being synced now.
+    /// Custom folders being synced now (see [`SyncingFolder`]).
     syncing: StdMutex<HashSet<FolderId>>,
+    /// One lock per account: its full or background sync and the sync of one of its custom
+    /// folders never run at the same time (a folder list refresh may delete that folder).
+    account_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+/// A custom folder's place in `Engine::syncing` while its sync runs. Dropping it (the sync
+/// finished, failed, panicked or its future was dropped) frees the folder for the next sync.
+struct SyncingFolder<'a> {
+    set: &'a StdMutex<HashSet<FolderId>>,
+    id: FolderId,
+}
+
+impl<'a> SyncingFolder<'a> {
+    /// `None` when the folder is already syncing.
+    fn enter(set: &'a StdMutex<HashSet<FolderId>>, id: FolderId) -> Option<Self> {
+        let inserted = set
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id);
+        // Built only once the lock is released: a guard dropped while it is held would deadlock.
+        inserted.then(|| Self { set, id })
+    }
+}
+
+impl Drop for SyncingFolder<'_> {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+    }
 }
 
 /// True when `account` has no entry younger than `FOLDER_REFRESH_EVERY`.
@@ -229,6 +260,7 @@ impl Engine {
             folders_listed: StdMutex::new(HashMap::new()),
             counts_fetched: StdMutex::new(HashMap::new()),
             syncing: StdMutex::new(HashSet::new()),
+            account_locks: StdMutex::new(HashMap::new()),
         }))
     }
 
@@ -853,6 +885,16 @@ impl Engine {
         self.events.mail_changed();
     }
 
+    /// The account's sync lock (see `account_locks`).
+    fn account_lock(&self, account: &str) -> Arc<Mutex<()>> {
+        self.account_locks
+            .lock()
+            .expect("account locks")
+            .entry(account.to_string())
+            .or_default()
+            .clone()
+    }
+
     /// Syncs the account's role folders (custom folders sync when opened, see `sync_folder`).
     /// `full`: a user or startup sync, which also lists the folders again.
     async fn sync_account(
@@ -861,6 +903,8 @@ impl Engine {
         full: bool,
         report: &(dyn Fn(AccountSyncProgress) + Sync),
     ) -> usize {
+        let lock = self.account_lock(&account.id);
+        let _account = lock.lock().await;
         let id = account.id.clone();
         let p = |fraction: f64, stage: SyncStage, fetched: u64, total: u64| AccountSyncProgress {
             account_id: id.clone(),
@@ -1218,24 +1262,31 @@ impl Engine {
 
     /// Syncs one custom folder (when the user opens it, or syncs while it is open) and scans
     /// its newest unscanned messages so their verdicts show. Role folders sync with every account
-    /// sync, so their keys are a no-op here; a folder already syncing is not synced twice.
+    /// sync, so their keys are a no-op here; a folder already syncing is not synced twice. It
+    /// waits for a running sync of the same account, after which a folder that sync removed is a
+    /// no-op.
     pub async fn sync_folder(&self, key: FolderKey) -> MailResult<SyncOutcome> {
+        let nothing = SyncOutcome { added: 0 };
         let FolderKey::Custom(id) = key else {
-            return Ok(SyncOutcome { added: 0 });
+            return Ok(nothing);
         };
         let folder = self
             .cache
             .folder(id)?
             .ok_or_else(|| MailError::not_found("The folder"))?;
-        let Some(remote) = folder.remote_id.clone().filter(|_| folder.selectable) else {
-            return Ok(SyncOutcome { added: 0 });
-        };
         let account = self.account(&folder.account_id)?;
-        if !self.syncing.lock().expect("syncing lock").insert(id) {
-            return Ok(SyncOutcome { added: 0 });
-        }
+        let Some(_syncing) = SyncingFolder::enter(&self.syncing, id) else {
+            return Ok(nothing);
+        };
+        let lock = self.account_lock(&account.id);
+        let _account = lock.lock().await;
+        let Some(folder) = self.cache.folder(id)? else {
+            return Ok(nothing);
+        };
+        let Some(remote) = folder.remote_id.filter(|_| folder.selectable) else {
+            return Ok(nothing);
+        };
         let result = self.sync_custom_folder(&account, id, &remote).await;
-        self.syncing.lock().expect("syncing lock").remove(&id);
         self.events.mail_changed();
         result
     }
@@ -2499,6 +2550,43 @@ fn requested_scopes(scopes: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_syncs_once_at_a_time_and_leaves_the_set_when_its_guard_drops() {
+        let set = StdMutex::new(HashSet::new());
+        let id = FolderId(7);
+        let first = SyncingFolder::enter(&set, id).expect("not syncing yet");
+        assert!(SyncingFolder::enter(&set, id).is_none(), "already syncing");
+        drop(first);
+        assert!(set.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_folder_sync_leaves_the_set() {
+        let set = StdMutex::new(HashSet::new());
+        let id = FolderId(7);
+        let sync = async {
+            let _syncing = SyncingFolder::enter(&set, id);
+            std::future::pending::<()>().await;
+        };
+        // The caller gives up (a dropped future): the guard still runs.
+        let timed_out = tokio::time::timeout(Duration::from_millis(10), sync).await;
+        assert!(timed_out.is_err());
+        assert!(set.lock().unwrap().is_empty());
+        assert!(SyncingFolder::enter(&set, id).is_some());
+    }
+
+    #[test]
+    fn a_panicked_folder_sync_leaves_the_set() {
+        let set = StdMutex::new(HashSet::new());
+        let id = FolderId(7);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _syncing = SyncingFolder::enter(&set, id);
+            panic!("sync failed");
+        }));
+        assert!(outcome.is_err());
+        assert!(SyncingFolder::enter(&set, id).is_some());
+    }
 
     #[test]
     fn attachment_names_are_made_safe() {

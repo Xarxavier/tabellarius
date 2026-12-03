@@ -655,3 +655,35 @@ async fn an_interrupted_first_sync_resumes_until_the_cap_is_filled() {
     assert!(listed.iter().any(|m| m.subject == "Bulk 100"));
     assert!(listed.iter().all(|m| m.subject != "Bulk 99"));
 }
+
+#[tokio::test]
+async fn a_folder_sync_during_a_full_sync_waits_for_it() {
+    let s = setup().await;
+    {
+        let mut st = s.imap.state.lock().unwrap();
+        st.create("Projects");
+        st.add(
+            "Projects",
+            "From: P <p@example.org>\nSubject: Plan\nMessage-ID: <plan@example.org>\n\nx\n",
+            false,
+        );
+    }
+    s.engine
+        .add_imap_account(input(&s, "app-password"))
+        .await
+        .unwrap();
+    s.engine.sync_all().await.unwrap();
+    let projects = folder_key(&s, "Projects");
+    for _ in 0..5 {
+        let (all, folder) = tokio::join!(s.engine.sync_all(), s.engine.sync_folder(projects));
+        all.unwrap();
+        folder.unwrap();
+    }
+    assert_eq!(in_folder(&s, projects).len(), 1);
+    // Both syncs share the account's command connection, one after the other.
+    let log = s.imap.state.lock().unwrap().log.clone();
+    assert!(
+        log.iter()
+            .any(|c| c.contains("SELECT") && c.contains("Projects"))
+    );
+}
