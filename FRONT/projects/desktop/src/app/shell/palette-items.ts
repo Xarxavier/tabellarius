@@ -4,9 +4,9 @@ import { CALENDAR_VIEW_LABELS, CALENDAR_VIEWS, CalendarViewKind } from '../calen
 import { formatRange } from '../calendar/format';
 import { Occurrence } from '../calendar/models';
 import { I18n, Language, LANGUAGE_NAMES, MessageKey } from '../i18n';
-import { badgeCount, folderName, formatListTime } from '../mail/mail-queries';
+import { badgeCount, folderName, formatListTime, moveTargets } from '../mail/mail-queries';
 import { confusableLabel, markConfusables } from '../mail/security';
-import { Account, Folder, FOLDERS, FolderKey, isFlaggedBySecurity, Message, Scope } from '../mail/models';
+import { Account, Folder, FOLDERS, FolderKey, isFlaggedBySecurity, isRoleFolder, Message, Scope } from '../mail/models';
 import { AppModule } from './shell-state';
 
 export type PaletteCommand =
@@ -19,6 +19,7 @@ export type PaletteCommand =
   | { readonly type: 'lock' }
   | { readonly type: 'folder'; readonly scope: Scope; readonly folder: FolderKey }
   | { readonly type: 'message'; readonly id: string }
+  | { readonly type: 'moveTo'; readonly ids: readonly string[]; readonly folder: FolderKey }
   | { readonly type: 'module'; readonly module: AppModule }
   | { readonly type: 'newEvent' }
   | { readonly type: 'today' }
@@ -30,6 +31,8 @@ export interface PaletteContext {
   readonly messages: readonly Message[];
   /** Every account's folders (custom folders are offered by name). Empty when unknown. */
   readonly folders?: readonly Folder[];
+  /** The checked (or else the open) messages: "Move to …" entries act on them. */
+  readonly moveIds?: readonly string[];
   readonly now: Date;
   readonly assistantOpen: boolean;
   readonly settingsOpen: boolean;
@@ -126,7 +129,48 @@ export function buildPaletteEntries(query: string, ctx: PaletteContext): Palette
       });
     }
   }
+  // Custom folders are found by name (they belong to one account).
+  if (q) {
+    for (const folder of ctx.folders ?? []) {
+      if (folder.role || !folder.selectable) continue;
+      const account = ctx.accounts.find((a) => a.id === folder.accountId);
+      const label = t('palette.goTo', { f: folder.name });
+      if (!matchesQuery(q, label, folder.name, account?.label)) continue;
+      folders.push({
+        item: {
+          id: `folder:${folder.accountId}:${folder.key}`,
+          group: t('palette.folders'),
+          label,
+          sub: account?.label ?? '',
+          icon: 'folder',
+          hint: folder.unread ? t('palette.unreadHint', { n: folder.unread }) : '',
+        },
+        command: { type: 'folder', scope: folder.accountId, folder: folder.key },
+      });
+    }
+  }
   entries.push(...folders.slice(0, q ? 8 : 6));
+
+  // "Move to …" for the checked or open messages, once the user types.
+  const moveIds = ctx.moveIds ?? [];
+  if (q && moveIds.length) {
+    const { targets } = moveTargets(moveIds, ctx.messages, ctx.folders ?? [], t);
+    const moves: PaletteEntry[] = [];
+    for (const target of targets) {
+      const label = t('palette.moveTo', { f: target.label });
+      if (!matchesQuery(q, label, target.label)) continue;
+      moves.push({
+        item: {
+          id: `move:${target.key}`,
+          group: t('palette.actions'),
+          label,
+          icon: isRoleFolder(target.key) ? target.key : 'folder',
+        },
+        command: { type: 'moveTo', ids: moveIds, folder: target.key },
+      });
+    }
+    entries.push(...moves.slice(0, 6));
+  }
 
   const messages = ctx.messages
     .filter((m) => matchesQuery(q, m.subject, m.from.name, m.from.email))

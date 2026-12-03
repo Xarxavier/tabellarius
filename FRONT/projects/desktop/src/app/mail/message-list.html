@@ -51,6 +51,23 @@
       <button class="icon-btn" type="button" [attr.aria-label]="'mail.action.archive' | t" [title]="'mail.action.archive' | t" (click)="bulk('archive')">
         <tab-icon name="archive" />
       </button>
+      <span class="move-wrap">
+        <button
+          class="icon-btn"
+          type="button"
+          data-move-trigger
+          aria-haspopup="dialog"
+          [attr.aria-expanded]="moveOpen()"
+          [attr.aria-label]="'mail.action.moveTo' | t"
+          [title]="'mail.action.moveTo' | t"
+          (click)="moveOpen.set(!moveOpen())"
+        >
+          <tab-icon name="folder" />
+        </button>
+        @if (moveOpen()) {
+          <tab-move-picker [ids]="view.checkedIds()" (closed)="moveOpen.set(false)" />
+        }
+      </span>
       <button class="icon-btn" type="button" [attr.aria-label]="'mail.action.delete' | t" [title]="'mail.action.delete' | t" (click)="bulk('delete')">
         <tab-icon name="trash" />
       </button>

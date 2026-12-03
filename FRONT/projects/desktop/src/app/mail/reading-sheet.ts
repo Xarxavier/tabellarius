@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { Badge, EmptyState, Icon, ToastService } from '@tab/ui';
 
 import { InviteCard } from '../calendar/invite-card';
@@ -8,6 +8,7 @@ import { Avatar } from '../ui/avatar';
 import { ConfusableText } from './confusable-text';
 import { MailActions } from './mail-actions';
 import { MailBody } from './mail-body';
+import { MovePicker } from './move-picker';
 import { DATE_GROUP_KEYS, dateGroup, folderName, formatListTime } from './mail-queries';
 import { CLOCK, MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
@@ -18,7 +19,7 @@ import { SecurityHud } from './security-hud';
 @Component({
   selector: 'tab-reading-sheet',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Avatar, Badge, ConfusableText, EmptyState, Icon, InviteCard, MailBody, SecurityHud, TPipe],
+  imports: [Avatar, Badge, ConfusableText, EmptyState, Icon, InviteCard, MailBody, MovePicker, SecurityHud, TPipe],
   host: { role: 'article', '[attr.aria-label]': "i18n.t('mail.sheet.region')" },
   templateUrl: './reading-sheet.html',
   styleUrl: './reading-sheet.css',
@@ -33,6 +34,8 @@ export class ReadingSheet {
   protected readonly i18n = inject(I18n);
 
   protected readonly message = this.view.selected;
+  /** The "Move to…" picker of the header tools. */
+  protected readonly moveOpen = signal(false);
   protected readonly account = computed(() => {
     const m = this.message();
     return m ? this.store.accounts().find((a) => a.id === m.accountId) : undefined;

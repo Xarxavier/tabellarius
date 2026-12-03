@@ -3,6 +3,7 @@ import { CommandPalette, matchesQuery, PaletteItem } from '@tab/ui';
 
 import { I18n, LANGUAGE_STORAGE_KEY, provideUiText } from '../i18n';
 import { setUp, TEST_NOW } from '../testing';
+import { MailStore } from '../mail/mail-store';
 import { buildPaletteEntries, PaletteContext } from './palette-items';
 
 describe('palette filtering', () => {
@@ -28,6 +29,21 @@ describe('palette filtering', () => {
   });
 
   afterEach(() => localStorage.removeItem(LANGUAGE_STORAGE_KEY));
+
+  it('finds custom folders by name and moves the open message to one', () => {
+    const store = TestBed.inject(MailStore);
+    const id = store.messages().find((m) => m.accountId === 'work' && m.folder === 'inbox')!.id;
+    const withFolders = { ...ctx, folders: store.folders(), moveIds: [id] };
+    const goTo = buildPaletteEntries('alpha', withFolders).find((e) => e.item.id === 'folder:work:f2');
+    expect(goTo?.item.label).toBe('Go to Alpha');
+    expect(goTo?.command).toEqual({ type: 'folder', scope: 'work', folder: 'f2' });
+    const move = buildPaletteEntries('alpha', withFolders).find((e) => e.item.id === 'move:f2');
+    expect(move?.item.label).toBe('Move to Projects › Alpha');
+    expect(move?.command).toEqual({ type: 'moveTo', ids: [id], folder: 'f2' });
+    // Nothing to move, or no query: no move entries.
+    expect(buildPaletteEntries('alpha', { ...withFolders, moveIds: [] }).some((e) => e.item.id.startsWith('move:'))).toBe(false);
+    expect(buildPaletteEntries('', withFolders).some((e) => e.item.id.startsWith('move:'))).toBe(false);
+  });
 
   it('matches case-insensitively over all fields', () => {
     expect(matchesQuery('', 'anything')).toBe(true);

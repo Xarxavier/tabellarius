@@ -257,3 +257,50 @@ export function treeRows(nodes: readonly FolderNode[], toggled: ReadonlySet<stri
   walk(nodes, 1, null);
   return rows;
 }
+
+/** A folder messages can be moved to, as the "Move to…" picker and the palette offer it. */
+export interface MoveTarget {
+  readonly key: FolderKey;
+  /** Folder name; a nested folder shows its path ("Projects › Alpha"). */
+  readonly label: string;
+}
+
+/**
+ * Where these messages can go: every openable folder of their account when they all belong to
+ * one, else the role folders (each message goes to its own account's). `mixed` says the
+ * selection spans accounts. The folder they are all in already is left out.
+ */
+export function moveTargets(
+  ids: readonly string[],
+  messages: readonly Message[],
+  folders: readonly Folder[],
+  t: (key: MessageKey) => string,
+): { readonly targets: MoveTarget[]; readonly mixed: boolean } {
+  const set = new Set(ids);
+  const selected = messages.filter((m) => set.has(m.id));
+  const accounts = new Set(selected.map((m) => m.accountId));
+  const current = new Set(selected.map((m) => m.folder));
+  const here = current.size === 1 ? [...current][0] : null;
+  const roles: MoveTarget[] = FOLDERS.map((f) => ({ key: f.id, label: t(FOLDER_KEYS[f.id]) }));
+  if (accounts.size !== 1) {
+    return { targets: roles.filter((r) => r.key !== here), mixed: accounts.size > 1 };
+  }
+  const account = [...accounts][0]!;
+  const own = folders.filter((f) => f.accountId === account);
+  const path = (folder: Folder): string => {
+    const names: string[] = [];
+    let at: Folder | undefined = folder;
+    for (let depth = 0; at && depth < 16; depth++) {
+      names.unshift(at.role ? t(FOLDER_KEYS[at.role]) : at.name || at.key);
+      const parent: FolderKey | null = at.parentKey;
+      at = parent ? own.find((f) => f.key === parent) : undefined;
+    }
+    return names.join(' › ');
+  };
+  const custom = own
+    .filter((f) => !f.role && f.selectable)
+    .map((f) => ({ key: f.key, label: path(f) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const ownRoles = own.length ? roles.filter((r) => own.some((f) => f.role === r.key)) : roles;
+  return { targets: [...ownRoles, ...custom].filter((x) => x.key !== here), mixed: false };
+}

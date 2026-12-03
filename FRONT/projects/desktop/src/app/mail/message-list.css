@@ -403,3 +403,8 @@ h1 {
 :host-context([data-density='compact']) .card-main::after {
   left: 48px;
 }
+
+.move-wrap {
+  position: relative;
+  display: inline-flex;
+}

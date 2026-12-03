@@ -255,3 +255,8 @@
   margin-left: auto;
   min-height: 32px;
 }
+
+.move-wrap {
+  position: relative;
+  display: inline-flex;
+}

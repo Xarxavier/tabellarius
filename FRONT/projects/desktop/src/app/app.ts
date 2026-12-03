@@ -23,6 +23,7 @@ import { Compose } from './mail/compose';
 import { CLOCK, MailStore } from './mail/mail-store';
 import { MailboxView } from './mail/mailbox-view';
 import { FolderTree } from './mail/folder-tree';
+import { MailActions } from './mail/mail-actions';
 import { MessageList } from './mail/message-list';
 import { ReadingSheet } from './mail/reading-sheet';
 import { SyncService } from './mail/sync.service';
@@ -80,6 +81,7 @@ export class App {
   protected readonly calendar = inject(CalendarView);
   private readonly calendarStore = inject(CalendarStore);
   private readonly view = inject(MailboxView);
+  private readonly actions = inject(MailActions);
   private readonly appearance = inject(Appearance);
   private readonly i18n = inject(I18n);
   private readonly toasts = inject(ToastService);
@@ -96,6 +98,12 @@ export class App {
     buildPaletteEntries(this.paletteQuery(), {
       accounts: this.store.accounts(),
       messages: this.store.messages(),
+      folders: this.store.folders(),
+      moveIds: this.view.checkedIds().length
+        ? this.view.checkedIds()
+        : this.view.selected()
+          ? [this.view.selected()!.id]
+          : [],
       now: this.now(),
       assistantOpen: this.shell.assistantOpen(),
       settingsOpen: this.shell.settingsOpen(),
@@ -215,6 +223,9 @@ export class App {
         this.shell.settingsOpen.set(false);
         this.shell.module.set('mail');
         this.view.navigate(command.scope, command.folder);
+        break;
+      case 'moveTo':
+        this.actions.move(command.ids, command.folder);
         break;
       case 'message':
         this.shell.settingsOpen.set(false);

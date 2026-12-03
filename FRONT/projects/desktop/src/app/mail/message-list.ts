@@ -6,6 +6,7 @@ import {
   effect,
   ElementRef,
   inject,
+  signal,
   viewChild,
 } from '@angular/core';
 import { Badge, EmptyState, Icon } from '@tab/ui';
@@ -16,6 +17,7 @@ import { ShellState } from '../shell/shell-state';
 import { Avatar } from '../ui/avatar';
 import { VariableSizeScrollStrategy } from '../ui/variable-size-strategy';
 import { MailActions } from './mail-actions';
+import { MovePicker } from './move-picker';
 import { DATE_GROUP_KEYS, DateGroup, folderName, formatListTime, ListRow } from './mail-queries';
 import { CLOCK, MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
@@ -52,7 +54,7 @@ const EMPTY_CUSTOM: readonly [MessageKey, MessageKey] = ['mail.empty.folder.titl
 @Component({
   selector: 'tab-message-list',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ScrollingModule, Avatar, Badge, EmptyState, Icon, TPipe],
+  imports: [ScrollingModule, Avatar, Badge, EmptyState, Icon, MovePicker, TPipe],
   providers: [VariableSizeScrollStrategy, { provide: VIRTUAL_SCROLL_STRATEGY, useExisting: VariableSizeScrollStrategy }],
   host: { class: 'glass', role: 'region', '[attr.aria-label]': "i18n.t('mail.list.region')" },
   templateUrl: './message-list.html',
@@ -69,6 +71,8 @@ export class MessageList {
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly now = inject(CLOCK);
   private readonly viewport = viewChild(CdkVirtualScrollViewport);
+  /** The "Move to…" picker of the bulk bar. */
+  protected readonly moveOpen = signal(false);
 
   protected readonly title = computed(() =>
     this.view.scope() === 'all' && this.view.folder() === 'inbox'

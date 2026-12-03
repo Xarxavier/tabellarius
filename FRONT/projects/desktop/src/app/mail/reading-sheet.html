@@ -27,6 +27,23 @@
       @if (m.folder !== 'archive') {
         <button class="icon-btn" type="button" [attr.aria-label]="'mail.action.archive' | t" [title]="'mail.action.archive' | t" (click)="actions.archive([m.id])"><tab-icon name="archive" /></button>
       }
+      <span class="move-wrap">
+        <button
+          class="icon-btn"
+          type="button"
+          data-move-trigger
+          aria-haspopup="dialog"
+          [attr.aria-expanded]="moveOpen()"
+          [attr.aria-label]="'mail.action.moveTo' | t"
+          [title]="'mail.action.moveTo' | t"
+          (click)="moveOpen.set(!moveOpen())"
+        >
+          <tab-icon name="folder" />
+        </button>
+        @if (moveOpen()) {
+          <tab-move-picker [ids]="[m.id]" (closed)="moveOpen.set(false)" />
+        }
+      </span>
       <button
         class="icon-btn"
         type="button"
