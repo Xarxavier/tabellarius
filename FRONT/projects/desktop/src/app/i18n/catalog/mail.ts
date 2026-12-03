@@ -58,7 +58,8 @@ export const mailEn = {
   'mail.empty.trash.title': 'Trash is empty',
   'mail.empty.trash.text': 'Deleted mail waits here before it is gone for good.',
   'mail.empty.spam.title': 'No spam',
-  'mail.empty.spam.text': 'Mail the security scan catches will wait here, links and attachments blocked.',
+  'mail.empty.spam.text':
+    'Mail the security scan catches will wait here, links and attachments blocked.',
   'mail.empty.drafts.title': 'No drafts',
   'mail.empty.drafts.text': 'Unsent messages are saved here automatically.',
   'mail.empty.sent.title': 'Nothing sent yet',
@@ -76,7 +77,8 @@ export const mailEn = {
   'mail.move.title': 'Move to folder',
   'mail.move.filter': 'Find a folder',
   'mail.move.none': 'No folder matches',
-  'mail.move.mixedAccounts': 'Folders of one account are offered when every selected message is from that account.',
+  'mail.move.mixedAccounts':
+    'Folders of one account are offered when every selected message is from that account.',
   'mail.action.delete': 'Delete',
   'mail.action.deletePermanently': 'Delete permanently',
   'mail.action.reply': 'Reply',
@@ -96,8 +98,10 @@ export const mailEn = {
   'mail.sheet.trustedNote': 'You trust this sender. Findings are shown for information only.',
   'mail.sheet.stopTrusting': 'Stop trusting this sender',
   'mail.sheet.empty.title': 'Nothing selected',
-  'mail.sheet.empty.text': 'Pick a message to read it. Arrow keys move through the list, {keys} jumps anywhere.',
-  'mail.images.blocked': 'External images are blocked, so the sender can’t tell when you open this.',
+  'mail.sheet.empty.text':
+    'Pick a message to read it. Arrow keys move through the list, {keys} jumps anywhere.',
+  'mail.images.blocked':
+    'External images are blocked, so the sender can’t tell when you open this.',
   'mail.images.strict': 'Strict mode keeps them blocked',
   'mail.images.load': 'Load images',
   'mail.images.from': 'Image from {source}',
@@ -112,7 +116,8 @@ export const mailEn = {
   'mail.hud.signals': { one: '{n} SIGNAL', other: '{n} SIGNALS' },
   'mail.hud.heading.suspicious': 'This message looks like phishing',
   'mail.hud.heading.caution': 'This message hides or disguises something',
-  'mail.hud.summary.suspicious': 'Nothing has been opened. Links and attachments stay blocked until you decide.',
+  'mail.hud.summary.suspicious':
+    'Nothing has been opened. Links and attachments stay blocked until you decide.',
   'mail.hud.summary.caution': 'Links and attachments stay blocked until you decide.',
   'mail.hud.moveToSpam': 'Move to Spam',
   'mail.hud.report': 'Report phishing',
@@ -164,29 +169,46 @@ export const mailEn = {
     one: ', plus {n} zero-width character — typically used to slip past spam filters',
     other: ', plus {n} zero-width characters — typically used to slip past spam filters',
   },
-  'mail.finding.riskyAttachment': '{file} is {type} disguised as a {disguise}. Download is disabled.',
+  'mail.finding.riskyAttachment':
+    '{file} is {type} disguised as a {disguise}. Download is disabled.',
   'mail.finding.riskyAttachment.plain': '{file} is {type}. Download is disabled.',
   'mail.finding.invisibleUnicode': '{characters} — they can reorder or hide what you read.',
-  'mail.finding.alternativeMismatch': 'The plain-text version says things the formatted one doesn’t show: {words}',
+  'mail.finding.alternativeMismatch':
+    'The plain-text version says things the formatted one doesn’t show: {words}',
   'mail.finding.displayNameSpoof': 'The name shows {shown} but the address is {actual}',
   'mail.finding.replyToMismatch': 'Replies go to {actual}, not to {shown}',
-  'mail.finding.unchecked.unparsedHtml': 'Part of the formatted text could not be checked, so it is not shown.',
-  'mail.finding.unchecked.uncheckedCss': 'Some styling could not be checked; hidden text may have been missed.',
+  'mail.finding.unchecked.unparsedHtml':
+    'Part of the formatted text could not be checked, so it is not shown.',
+  'mail.finding.unchecked.uncheckedCss':
+    'Some styling could not be checked; hidden text may have been missed.',
   'mail.finding.unchecked.linksTruncated': 'The message has too many links to check them all.',
   'mail.finding.unchecked.manyAttachments': 'The message has an unusual number of attachments.',
   'mail.finding.unchecked.archiveNotScanned':
     'Archive contents (.zip, .rar…) are not checked; open them only if you expected them.',
-  'mail.finding.unchecked.tooLarge': 'This message is over 50 MB, so it was not downloaded or checked.',
+  'mail.finding.unchecked.tooLarge':
+    'This message is over 50 MB, so it was not downloaded or checked.',
   'mail.finding.trustedSenderAuthFailed':
     'This message claims to come from a sender you trust, but the receiving server’s {methods} check failed. It is likely spoofed.',
 
   // Invisible Unicode categories, with their count.
   'mail.unicode.bidi': { one: '{n} text-direction control', other: '{n} text-direction controls' },
   'mail.unicode.zeroWidth': { one: '{n} zero-width character', other: '{n} zero-width characters' },
-  'mail.unicode.unicodeTags': { one: '{n} hidden Unicode tag character', other: '{n} hidden Unicode tag characters' },
-  'mail.unicode.controls': { one: '{n} invisible control character', other: '{n} invisible control characters' },
-  'mail.unicode.variationSelectors': { one: '{n} variation selector', other: '{n} variation selectors' },
-  'mail.unicode.blankLookalike': { one: '{n} blank look-alike character', other: '{n} blank look-alike characters' },
+  'mail.unicode.unicodeTags': {
+    one: '{n} hidden Unicode tag character',
+    other: '{n} hidden Unicode tag characters',
+  },
+  'mail.unicode.controls': {
+    one: '{n} invisible control character',
+    other: '{n} invisible control characters',
+  },
+  'mail.unicode.variationSelectors': {
+    one: '{n} variation selector',
+    other: '{n} variation selectors',
+  },
+  'mail.unicode.blankLookalike': {
+    one: '{n} blank look-alike character',
+    other: '{n} blank look-alike characters',
+  },
 
   // Look-alike letters.
   'mail.script.cyrillic': 'Cyrillic',
@@ -256,11 +278,77 @@ export const mailEn = {
   'mail.compose.noRecipient': 'Add at least one recipient.',
   'mail.compose.cannotSend': 'This account can’t send (no outgoing server).',
   'mail.compose.quote': '— On {date}, {name} wrote:',
+  'mail.compose.bcc': 'Bcc',
+  'mail.compose.addCc': 'Add Cc',
+  'mail.compose.addBcc': 'Add Bcc',
+  'mail.compose.invalidRecipient': '“{address}” is not a valid address.',
+  'mail.compose.removeRecipient': 'Remove {address}',
+  'mail.compose.suggestions': 'Known addresses',
+  'mail.compose.toolbar': 'Formatting',
+  'mail.compose.bold': 'Bold (Ctrl+B)',
+  'mail.compose.italic': 'Italic (Ctrl+I)',
+  'mail.compose.underline': 'Underline (Ctrl+U)',
+  'mail.compose.strike': 'Strikethrough (Ctrl+Shift+S)',
+  'mail.compose.fontSize': 'Font size',
+  'mail.compose.size.small': 'Small',
+  'mail.compose.size.normal': 'Normal',
+  'mail.compose.size.large': 'Large',
+  'mail.compose.size.huge': 'Huge',
+  'mail.compose.color': 'Text color',
+  'mail.compose.color.auto': 'Automatic',
+  'mail.compose.bulletList': 'Bulleted list (Ctrl+Shift+8)',
+  'mail.compose.orderedList': 'Numbered list (Ctrl+Shift+7)',
+  'mail.compose.blockquote': 'Quote (Ctrl+Shift+B)',
+  'mail.compose.link': 'Link (Ctrl+K)',
+  'mail.compose.clearFormat': 'Clear formatting (Ctrl+Space)',
+  'mail.compose.undo': 'Undo (Ctrl+Z)',
+  'mail.compose.redo': 'Redo (Ctrl+Y)',
+  'mail.compose.linkAddress': 'Link address',
+  'mail.compose.linkApply': 'Apply',
+  'mail.compose.linkRemove': 'Remove link',
+  'mail.compose.linkInvalid': 'Only web (https) and e-mail (mailto) links can be added.',
+  'mail.compose.attach': 'Attach files',
+  'mail.compose.attachments': 'Attachments',
+  'mail.compose.removeAttachment': 'Remove {file}',
+  'mail.compose.uploading': 'Adding…',
+  'mail.compose.dropFiles': 'Drop files to attach them',
+  'mail.compose.maximize': 'Maximize',
+  'mail.compose.restore': 'Restore',
+  'mail.compose.dismiss': 'Dismiss',
+  'mail.compose.confirmClose': 'Save this message as a draft?',
+  'mail.compose.saveDraft': 'Save draft',
+  'mail.compose.keepEditing': 'Keep editing',
+  'mail.compose.saving': 'Saving…',
+  'mail.compose.saved': 'Draft saved',
+  'mail.compose.loadingEditor': 'Loading the editor…',
+  'mail.compose.fromLocked': 'Remove the attachments to send from another account.',
+  'mail.compose.stillAttaching': 'Wait until the files are attached.',
+  'mail.compose.tooLargeTotal': 'Too large to send from this account ({limit} at most).',
+  'mail.compose.forwarded': '— Forwarded message —',
+  'mail.compose.header.from': 'From: {value}',
+  'mail.compose.header.date': 'Date: {value}',
+  'mail.compose.header.subject': 'Subject: {value}',
+  'mail.compose.header.to': 'To: {value}',
+  'mail.compose.header.cc': 'Cc: {value}',
+  'mail.compose.includeOriginal': {
+    one: 'Include the original attachment',
+    other: 'Include the {n} original attachments',
+  },
+  'mail.compose.remoteImagesRemoved': {
+    one: '{n} remote image was removed from what you pasted (it could track you).',
+    other: '{n} remote images were removed from what you pasted (they could track you).',
+  },
 
   // Toasts.
-  'mail.toast.movedTo': { one: '{n} message moved to {folder}', other: '{n} messages moved to {folder}' },
+  'mail.toast.movedTo': {
+    one: '{n} message moved to {folder}',
+    other: '{n} messages moved to {folder}',
+  },
   'mail.toast.folderSyncFailed': 'Couldn’t sync this folder: {error}',
-  'mail.toast.deletedPermanently': { one: '{n} message deleted permanently', other: '{n} messages deleted permanently' },
+  'mail.toast.deletedPermanently': {
+    one: '{n} message deleted permanently',
+    other: '{n} messages deleted permanently',
+  },
   'mail.toast.markedRead': { one: '{n} marked as read', other: '{n} marked as read' },
   'mail.toast.markedUnread': 'Marked as unread',
   'mail.toast.flagged': 'Flagged',
@@ -268,7 +356,8 @@ export const mailEn = {
   'mail.toast.trusted': 'You now trust {address}',
   'mail.toast.untrusted': 'You no longer trust {address}',
   'mail.toast.reported': 'Reported as phishing. Thanks — the sender is now blocked for you.',
-  'mail.toast.readOnly': '{email} is connected read-only: messages can’t be changed from Tabellarius',
+  'mail.toast.readOnly':
+    '{email} is connected read-only: messages can’t be changed from Tabellarius',
   'mail.toast.sentFrom': 'Sent from {email}',
   'mail.toast.savedToDrafts': 'Saved to Drafts',
   'mail.toast.draftDiscarded': 'Draft discarded',
@@ -282,6 +371,11 @@ export const mailEn = {
   'mail.toast.notSent': 'Not sent: {error}. It’s in Drafts.',
   'mail.toast.savedAttachment': 'Saved {file} to Downloads',
   'mail.toast.saveAttachmentFailed': 'Couldn’t save {file}: {error}',
+  'mail.toast.attachBlocked': '{file} wasn’t attached: files of this type can run code on a PC.',
+  'mail.toast.attachTooLarge': '{file} wasn’t attached: the message would exceed {limit}.',
+  'mail.toast.attachTooMany': '{file} wasn’t attached: 100 files at most.',
+  'mail.toast.attachFailed': 'Couldn’t attach {file}: {error}',
+  'mail.toast.imageAttached': '{file} is too large to place in the text; it was attached instead.',
   'mail.toast.failed': '{failure}: {error}',
   'mail.failure.markRead': 'Couldn’t mark as read',
   'mail.failure.markUnread': 'Couldn’t mark as unread',
@@ -335,7 +429,8 @@ export const mailEn = {
   'mail.accounts.windows.personal': 'Personal',
   'mail.accounts.windows.personalPicker': 'Use a personal account connected to Windows',
   'mail.accounts.windows.another': 'Use another account',
-  'mail.accounts.windows.fallback': 'Windows couldn’t sign in this account; continuing in your browser.',
+  'mail.accounts.windows.fallback':
+    'Windows couldn’t sign in this account; continuing in your browser.',
   'mail.accounts.continue': 'Continue',
   'mail.accounts.error.email': 'Enter the full email address.',
   'mail.accounts.error.password': 'Enter the password.',
@@ -350,11 +445,14 @@ export const mailEn = {
   'mail.accounts.status.error': 'ERROR',
   'mail.accounts.note.gmail':
     'Gmail needs an app password: turn on 2-Step Verification in your Google Account, then create one under Security › App passwords and paste it here.',
-  'mail.accounts.note.yahoo': 'Yahoo needs an app password (Account security › Generate app password).',
-  'mail.accounts.note.icloud': 'iCloud needs an app-specific password (Apple Account › Sign-In and Security).',
+  'mail.accounts.note.yahoo':
+    'Yahoo needs an app password (Account security › Generate app password).',
+  'mail.accounts.note.icloud':
+    'iCloud needs an app-specific password (Apple Account › Sign-In and Security).',
   'mail.accounts.note.fastmail': 'Fastmail needs an app password (Settings › Privacy & Security).',
   'mail.accounts.note.gmx': 'Turn on IMAP access in the GMX web settings first.',
-  'mail.accounts.note.zoho': 'Turn on IMAP access in Zoho Mail settings; use an app password with 2FA.',
+  'mail.accounts.note.zoho':
+    'Turn on IMAP access in Zoho Mail settings; use an app password with 2FA.',
   'mail.accounts.note.aol': 'AOL needs an app password (Account security › Generate app password).',
 } as const satisfies Catalog;
 
@@ -429,7 +527,8 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.move.title': 'Mover a una carpeta',
   'mail.move.filter': 'Buscar una carpeta',
   'mail.move.none': 'Ninguna carpeta coincide',
-  'mail.move.mixedAccounts': 'Las carpetas de una cuenta aparecen cuando todos los mensajes seleccionados son de esa cuenta.',
+  'mail.move.mixedAccounts':
+    'Las carpetas de una cuenta aparecen cuando todos los mensajes seleccionados son de esa cuenta.',
   'mail.action.delete': 'Eliminar',
   'mail.action.deletePermanently': 'Eliminar definitivamente',
   'mail.action.reply': 'Responder',
@@ -445,11 +544,14 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.sheet.to': 'Para {to}',
   'mail.sheet.cc': 'CC {cc}',
   'mail.sheet.via': 'vía {account}',
-  'mail.sheet.trustedNote': 'Confía en este remitente. Los hallazgos se muestran solo a título informativo.',
+  'mail.sheet.trustedNote':
+    'Confía en este remitente. Los hallazgos se muestran solo a título informativo.',
   'mail.sheet.stopTrusting': 'Dejar de confiar en este remitente',
   'mail.sheet.empty.title': 'Nada seleccionado',
-  'mail.sheet.empty.text': 'Elija un mensaje para leerlo. Las flechas recorren la lista y {keys} lleva a cualquier sitio.',
-  'mail.images.blocked': 'Las imágenes externas están bloqueadas, así el remitente no sabe cuándo se abre el mensaje.',
+  'mail.sheet.empty.text':
+    'Elija un mensaje para leerlo. Las flechas recorren la lista y {keys} lleva a cualquier sitio.',
+  'mail.images.blocked':
+    'Las imágenes externas están bloqueadas, así el remitente no sabe cuándo se abre el mensaje.',
   'mail.images.strict': 'El modo estricto las mantiene bloqueadas',
   'mail.images.load': 'Cargar imágenes',
   'mail.images.from': 'Imagen de {source}',
@@ -465,7 +567,8 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.hud.heading.caution': 'Este mensaje oculta o disfraza algo',
   'mail.hud.summary.suspicious':
     'No se ha abierto nada. Los enlaces y los adjuntos siguen bloqueados hasta que usted decida.',
-  'mail.hud.summary.caution': 'Los enlaces y los adjuntos siguen bloqueados hasta que usted decida.',
+  'mail.hud.summary.caution':
+    'Los enlaces y los adjuntos siguen bloqueados hasta que usted decida.',
   'mail.hud.moveToSpam': 'Mover a Spam',
   'mail.hud.report': 'Denunciar phishing',
   'mail.hud.trust': 'Confío en este remitente',
@@ -478,7 +581,8 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.hud.inertText': 'MOSTRADO COMO TEXTO INERTE',
   'mail.hud.hidden': 'oculto',
   'mail.hud.words': { one: '{n} palabra', other: '{n} palabras' },
-  'mail.hud.inertNote': 'El contenido oculto se muestra como texto sin formato. Nada de él puede ejecutarse.',
+  'mail.hud.inertNote':
+    'El contenido oculto se muestra como texto sin formato. Nada de él puede ejecutarse.',
 
   'mail.technique.zeroFontSize': 'tamaño de fuente 0',
   'mail.technique.whiteOnWhite': 'blanco sobre blanco',
@@ -499,7 +603,8 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.finding.title.unchecked': 'Comprobación incompleta',
   'mail.finding.title.trustedSenderAuthFailed': 'Remitente de confianza con autenticación fallida',
   'mail.finding.lookalikeDomain': '{domain} usa {substitutions}. No es {imitates}.',
-  'mail.finding.substitution': 'una «{found}» {script} ({code}) en lugar de una «{imitates}» latina',
+  'mail.finding.substitution':
+    'una «{found}» {script} ({code}) en lugar de una «{imitates}» latina',
   'mail.finding.linkMismatch': 'Muestra {shown}, pero en realidad abre {actual}',
   'mail.finding.hidden.zeroFontSize': '{words} con fuente de 0 px',
   'mail.finding.hidden.whiteOnWhite': '{words} de texto blanco sobre blanco',
@@ -512,7 +617,8 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.finding.hidden.words': { one: '{n} palabra', other: '{n} palabras' },
   'mail.finding.hidden.plusInvisible': {
     one: ' y {n} carácter de ancho cero, algo que se suele usar para esquivar los filtros de spam',
-    other: ' y {n} caracteres de ancho cero, algo que se suele usar para esquivar los filtros de spam',
+    other:
+      ' y {n} caracteres de ancho cero, algo que se suele usar para esquivar los filtros de spam',
   },
   'mail.finding.riskyAttachment':
     '{file} es {type} que se hace pasar por un archivo {disguise}. La descarga está desactivada.',
@@ -526,7 +632,8 @@ export const mailEs: Translation<typeof mailEn> = {
     'Una parte del texto con formato no se ha podido comprobar, por lo que no se muestra.',
   'mail.finding.unchecked.uncheckedCss':
     'Parte del estilo no se ha podido comprobar; es posible que no se haya detectado texto oculto.',
-  'mail.finding.unchecked.linksTruncated': 'El mensaje tiene demasiados enlaces para comprobarlos todos.',
+  'mail.finding.unchecked.linksTruncated':
+    'El mensaje tiene demasiados enlaces para comprobarlos todos.',
   'mail.finding.unchecked.manyAttachments': 'El mensaje tiene un número inusual de adjuntos.',
   'mail.finding.unchecked.archiveNotScanned':
     'El contenido de los archivos comprimidos (.zip, .rar…) no se comprueba; ábralos solo si los esperaba.',
@@ -535,14 +642,26 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.finding.trustedSenderAuthFailed':
     'Este mensaje dice proceder de un remitente de confianza, pero la comprobación {methods} del servidor de recepción ha fallado. Es probable que sea una suplantación.',
 
-  'mail.unicode.bidi': { one: '{n} control de dirección del texto', other: '{n} controles de dirección del texto' },
-  'mail.unicode.zeroWidth': { one: '{n} carácter de ancho cero', other: '{n} caracteres de ancho cero' },
+  'mail.unicode.bidi': {
+    one: '{n} control de dirección del texto',
+    other: '{n} controles de dirección del texto',
+  },
+  'mail.unicode.zeroWidth': {
+    one: '{n} carácter de ancho cero',
+    other: '{n} caracteres de ancho cero',
+  },
   'mail.unicode.unicodeTags': {
     one: '{n} carácter de etiqueta Unicode oculto',
     other: '{n} caracteres de etiqueta Unicode ocultos',
   },
-  'mail.unicode.controls': { one: '{n} carácter de control invisible', other: '{n} caracteres de control invisibles' },
-  'mail.unicode.variationSelectors': { one: '{n} selector de variación', other: '{n} selectores de variación' },
+  'mail.unicode.controls': {
+    one: '{n} carácter de control invisible',
+    other: '{n} caracteres de control invisibles',
+  },
+  'mail.unicode.variationSelectors': {
+    one: '{n} selector de variación',
+    other: '{n} selectores de variación',
+  },
   'mail.unicode.blankLookalike': {
     one: '{n} carácter que imita un espacio en blanco',
     other: '{n} caracteres que imitan espacios en blanco',
@@ -580,13 +699,15 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.fileType.internetShortcut': 'un acceso directo a Internet',
   'mail.fileType.explorerCommand': 'un archivo de comandos del Explorador de Windows',
   'mail.fileType.locationFile': 'un archivo de ubicación de Windows',
-  'mail.fileType.setupInformation': 'un archivo de información de instalación (puede ejecutar programas)',
+  'mail.fileType.setupInformation':
+    'un archivo de información de instalación (puede ejecutar programas)',
   'mail.fileType.scriptComponent': 'un componente de script',
   'mail.fileType.excelProgramAddIn': 'un complemento de Excel (un programa)',
   'mail.fileType.wordTemplateMacros': 'una plantilla de Word con macros',
   'mail.fileType.excelTemplateMacros': 'una plantilla de Excel con macros',
   'mail.fileType.powerPointTemplateMacros': 'una plantilla de PowerPoint con macros',
-  'mail.fileType.powerPointShowMacros': 'una presentación con diapositivas de PowerPoint con macros',
+  'mail.fileType.powerPointShowMacros':
+    'una presentación con diapositivas de PowerPoint con macros',
   'mail.fileType.powerPointSlideMacros': 'una diapositiva de PowerPoint con macros',
   'mail.fileType.powerPointAddIn': 'un complemento de PowerPoint con macros',
   'mail.fileType.accessDatabase': 'una base de datos de Access (puede ejecutar código)',
@@ -613,8 +734,72 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.compose.noRecipient': 'Añada al menos un destinatario.',
   'mail.compose.cannotSend': 'Esta cuenta no puede enviar (no tiene servidor de salida).',
   'mail.compose.quote': '— El {date}, {name} escribió:',
+  'mail.compose.bcc': 'CCO',
+  'mail.compose.addCc': 'Añadir CC',
+  'mail.compose.addBcc': 'Añadir CCO',
+  'mail.compose.invalidRecipient': '«{address}» no es una dirección válida.',
+  'mail.compose.removeRecipient': 'Quitar {address}',
+  'mail.compose.suggestions': 'Direcciones conocidas',
+  'mail.compose.toolbar': 'Formato',
+  'mail.compose.bold': 'Negrita (Ctrl+B)',
+  'mail.compose.italic': 'Cursiva (Ctrl+I)',
+  'mail.compose.underline': 'Subrayado (Ctrl+U)',
+  'mail.compose.strike': 'Tachado (Ctrl+Mayús+S)',
+  'mail.compose.fontSize': 'Tamaño de fuente',
+  'mail.compose.size.small': 'Pequeño',
+  'mail.compose.size.normal': 'Normal',
+  'mail.compose.size.large': 'Grande',
+  'mail.compose.size.huge': 'Enorme',
+  'mail.compose.color': 'Color del texto',
+  'mail.compose.color.auto': 'Automático',
+  'mail.compose.bulletList': 'Lista con viñetas (Ctrl+Mayús+8)',
+  'mail.compose.orderedList': 'Lista numerada (Ctrl+Mayús+7)',
+  'mail.compose.blockquote': 'Cita (Ctrl+Mayús+B)',
+  'mail.compose.link': 'Vínculo (Ctrl+K)',
+  'mail.compose.clearFormat': 'Borrar formato (Ctrl+Espacio)',
+  'mail.compose.undo': 'Deshacer (Ctrl+Z)',
+  'mail.compose.redo': 'Rehacer (Ctrl+Y)',
+  'mail.compose.linkAddress': 'Dirección del vínculo',
+  'mail.compose.linkApply': 'Aplicar',
+  'mail.compose.linkRemove': 'Quitar vínculo',
+  'mail.compose.linkInvalid': 'Solo se pueden añadir vínculos web (https) y de correo (mailto).',
+  'mail.compose.attach': 'Adjuntar archivos',
+  'mail.compose.attachments': 'Adjuntos',
+  'mail.compose.removeAttachment': 'Quitar {file}',
+  'mail.compose.uploading': 'Añadiendo…',
+  'mail.compose.dropFiles': 'Suelte los archivos para adjuntarlos',
+  'mail.compose.maximize': 'Maximizar',
+  'mail.compose.restore': 'Restaurar',
+  'mail.compose.dismiss': 'Cerrar aviso',
+  'mail.compose.confirmClose': '¿Guardar este mensaje como borrador?',
+  'mail.compose.saveDraft': 'Guardar borrador',
+  'mail.compose.keepEditing': 'Seguir editando',
+  'mail.compose.saving': 'Guardando…',
+  'mail.compose.saved': 'Borrador guardado',
+  'mail.compose.loadingEditor': 'Cargando el editor…',
+  'mail.compose.fromLocked': 'Quite los adjuntos para enviar desde otra cuenta.',
+  'mail.compose.stillAttaching': 'Espere a que se adjunten los archivos.',
+  'mail.compose.tooLargeTotal':
+    'Demasiado grande para enviarlo desde esta cuenta ({limit} como máximo).',
+  'mail.compose.forwarded': '— Mensaje reenviado —',
+  'mail.compose.header.from': 'De: {value}',
+  'mail.compose.header.date': 'Fecha: {value}',
+  'mail.compose.header.subject': 'Asunto: {value}',
+  'mail.compose.header.to': 'Para: {value}',
+  'mail.compose.header.cc': 'CC: {value}',
+  'mail.compose.includeOriginal': {
+    one: 'Incluir el adjunto original',
+    other: 'Incluir los {n} adjuntos originales',
+  },
+  'mail.compose.remoteImagesRemoved': {
+    one: 'Se ha quitado {n} imagen remota de lo que ha pegado (podría rastrearle).',
+    other: 'Se han quitado {n} imágenes remotas de lo que ha pegado (podrían rastrearle).',
+  },
 
-  'mail.toast.movedTo': { one: '{n} mensaje movido a {folder}', other: '{n} mensajes movidos a {folder}' },
+  'mail.toast.movedTo': {
+    one: '{n} mensaje movido a {folder}',
+    other: '{n} mensajes movidos a {folder}',
+  },
   'mail.toast.folderSyncFailed': 'No se pudo sincronizar esta carpeta: {error}',
   'mail.toast.deletedPermanently': {
     one: '{n} mensaje eliminado definitivamente',
@@ -642,6 +827,13 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.toast.notSent': 'No se ha enviado: {error}. Está en Borradores.',
   'mail.toast.savedAttachment': '{file} guardado en Descargas',
   'mail.toast.saveAttachmentFailed': 'No se ha podido guardar {file}: {error}',
+  'mail.toast.attachBlocked':
+    '{file} no se ha adjuntado: los archivos de este tipo pueden ejecutar código en un equipo.',
+  'mail.toast.attachTooLarge': '{file} no se ha adjuntado: el mensaje superaría {limit}.',
+  'mail.toast.attachTooMany': '{file} no se ha adjuntado: 100 archivos como máximo.',
+  'mail.toast.attachFailed': 'No se ha podido adjuntar {file}: {error}',
+  'mail.toast.imageAttached':
+    '{file} es demasiado grande para insertarlo en el texto; se ha adjuntado.',
   'mail.toast.failed': '{failure}: {error}',
   'mail.failure.markRead': 'No se ha podido marcar como leído',
   'mail.failure.markUnread': 'No se ha podido marcar como no leído',
@@ -679,7 +871,8 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.accounts.outgoing.port': 'Puerto de salida (SMTP)',
   'mail.accounts.outgoing.security': 'Seguridad de salida (SMTP)',
   'mail.accounts.security.none': 'Ninguna',
-  'mail.accounts.readOnlyHint': 'Deje vacío el servidor de salida para conectar solo en modo de lectura.',
+  'mail.accounts.readOnlyHint':
+    'Deje vacío el servidor de salida para conectar solo en modo de lectura.',
   'mail.accounts.connect': 'Conectar',
   'mail.accounts.cancel': 'Cancelar',
   'mail.accounts.added': 'AÑADIDAS',
@@ -694,7 +887,8 @@ export const mailEs: Translation<typeof mailEn> = {
   'mail.accounts.windows.personal': 'Personal',
   'mail.accounts.windows.personalPicker': 'Usar una cuenta personal conectada a Windows',
   'mail.accounts.windows.another': 'Usar otra cuenta',
-  'mail.accounts.windows.fallback': 'Windows no ha podido iniciar sesión en esta cuenta; se continúa en el navegador.',
+  'mail.accounts.windows.fallback':
+    'Windows no ha podido iniciar sesión en esta cuenta; se continúa en el navegador.',
   'mail.accounts.continue': 'Continuar',
   'mail.accounts.error.email': 'Introduzca la dirección de correo completa.',
   'mail.accounts.error.password': 'Introduzca la contraseña.',
@@ -713,7 +907,8 @@ export const mailEs: Translation<typeof mailEn> = {
     'Yahoo necesita una contraseña de aplicación (Seguridad de la cuenta › Generar contraseña de aplicación).',
   'mail.accounts.note.icloud':
     'iCloud necesita una contraseña específica de la aplicación (Cuenta de Apple › Inicio de sesión y seguridad).',
-  'mail.accounts.note.fastmail': 'Fastmail necesita una contraseña de aplicación (Settings › Privacy & Security).',
+  'mail.accounts.note.fastmail':
+    'Fastmail necesita una contraseña de aplicación (Settings › Privacy & Security).',
   'mail.accounts.note.gmx': 'Active primero el acceso IMAP en la configuración web de GMX.',
   'mail.accounts.note.zoho':
     'Active el acceso IMAP en la configuración de Zoho Mail; con la verificación en dos pasos, use una contraseña de aplicación.',

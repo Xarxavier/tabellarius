@@ -1,6 +1,14 @@
 import { InjectionToken, Signal, signal } from '@angular/core';
 
-import { Account, Attachment, Folder, FolderKey, Message, readOnlyReason, TrustedSender } from './models';
+import {
+  Account,
+  Attachment,
+  Folder,
+  FolderKey,
+  Message,
+  readOnlyReason,
+  TrustedSender,
+} from './models';
 
 /** Reverts the change it was returned for. Calling it twice has no further effect. */
 export type Undo = () => void;
@@ -18,8 +26,32 @@ export interface Draft {
   readonly accountId: string;
   readonly to: string;
   readonly cc: string;
+  readonly bcc?: string;
   readonly subject: string;
+  /** The plain-text body (the alternative of `html` when there is one). */
   readonly text: string;
+  /**
+   * HTML serialized by the composer from its editor model (never pasted HTML); inline images
+   * are `data:` URLs. Absent: plain text.
+   */
+  readonly html?: string;
+  /** Staged attachment ids (`stageAttachment`). */
+  readonly attachments?: readonly string[];
+}
+
+/** A file attached in the composer, kept by the desktop side until sent or discarded. */
+export interface StagedAttachment {
+  readonly id: string;
+  readonly name: string;
+  readonly size: number;
+  readonly contentType: string;
+}
+
+/** What a saved draft keeps besides its headers and text. */
+export interface DraftContent {
+  readonly bcc: string;
+  readonly html: string | null;
+  readonly attachments: readonly StagedAttachment[];
 }
 
 export type SyncStage = 'connecting' | 'headers' | 'scanning' | 'done';
@@ -105,6 +137,37 @@ export abstract class MailStore {
     return Promise.resolve();
   }
 
+  /**
+   * Saves a draft and resolves with its id once stored (the composer's autosave). The draft
+   * appears in Drafts; failures reject after telling the user.
+   */
+  persistDraft(draft: Draft): Promise<string> {
+    return Promise.resolve(this.saveDraft(draft).id);
+  }
+
+  /** A saved draft's Bcc, HTML and attachments. */
+  draftContent(_id: string): Promise<DraftContent> {
+    return Promise.resolve({ bcc: '', html: null, attachments: [] });
+  }
+
+  /**
+   * Keeps a file for the composer (its bytes go to the desktop side, never a path). Rejects with
+   * `tabMailAttachmentBlocked` for risky files and `tabMailTooLarge` over the account's limit.
+   */
+  stageAttachment(_accountId: string, file: File): Promise<StagedAttachment> {
+    return Promise.resolve({
+      id: `staged-${file.name}`,
+      name: file.name,
+      size: file.size,
+      contentType: file.type,
+    });
+  }
+
+  /** Stages the attachments of a message being forwarded (blocked ones are left out). */
+  stageForwardAttachments(_messageId: string, _accountId: string): Promise<StagedAttachment[]> {
+    return Promise.resolve([]);
+  }
+
   /** Saves an attachment to the user's Downloads folder; resolves with the file name used. */
   saveAttachment(_messageId: string, attachment: Attachment): Promise<string> {
     return Promise.resolve(attachment.name);
@@ -118,7 +181,11 @@ export abstract class MailStore {
   /** The first read-only account among these messages' accounts, or `null`. */
   readOnlyAccount(ids: readonly string[]): Account | null {
     const set = new Set(ids);
-    const accountIds = new Set(this.messages().filter((m) => set.has(m.id)).map((m) => m.accountId));
+    const accountIds = new Set(
+      this.messages()
+        .filter((m) => set.has(m.id))
+        .map((m) => m.accountId),
+    );
     return this.accounts().find((a) => accountIds.has(a.id) && !!readOnlyReason(a)) ?? null;
   }
 }

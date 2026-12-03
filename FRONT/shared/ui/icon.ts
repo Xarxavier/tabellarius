@@ -84,12 +84,32 @@ export const ICONS = {
   clock: [c(12, 12, 9), p('M12 7v5l3 2')],
   chevLeft: [p('m15 6-6 6 6 6')],
   chevRight: [p('m9 6 6 6-6 6')],
-  repeat: [p('M17 2l3 3-3 3'), p('M4 11V9a4 4 0 0 1 4-4h12'), p('M7 22l-3-3 3-3'), p('M20 13v2a4 4 0 0 1-4 4H4')],
+  repeat: [
+    p('M17 2l3 3-3 3'),
+    p('M4 11V9a4 4 0 0 1 4-4h12'),
+    p('M7 22l-3-3 3-3'),
+    p('M20 13v2a4 4 0 0 1-4 4H4'),
+  ],
   bell: [p('M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8'), p('M10 21a2 2 0 0 0 4 0')],
   pin: [p('M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z'), c(12, 10, 2.5)],
-  users: [c(9, 8, 3.5), p('M2.5 20a6.5 6.5 0 0 1 13 0'), p('M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6')],
+  users: [
+    c(9, 8, 3.5),
+    p('M2.5 20a6.5 6.5 0 0 1 13 0'),
+    p('M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6'),
+  ],
   globe: [c(12, 12, 9), p('M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18')],
   chart: [p('M4 20V10M10 20V4M16 20v-7M22 20H2')],
+  // Composer toolbar.
+  listBullet: [p('M9 6h11M9 12h11M9 18h11'), c(4.5, 6, 1), c(4.5, 12, 1), c(4.5, 18, 1)],
+  listOrdered: [
+    p('M10 6h10M10 12h10M10 18h10'),
+    p('M4 4.5h1.5V9M4 9h3'),
+    p('M4 14.5a1.5 1.5 0 0 1 3 .5c0 1-3 2.5-3 4h3'),
+  ],
+  quote: [p('M5 8h4v5c0 2-1 3-3 4'), p('M14 8h4v5c0 2-1 3-3 4')],
+  undo: [p('M9 14 4 9l5-5'), p('M4 9h10.5a5.5 5.5 0 0 1 0 11H11')],
+  redo: [p('m15 14 5-5-5-5'), p('M20 9H9.5a5.5 5.5 0 0 0 0 11H13')],
+  clearFormat: [p('M4 7V5h12v2M10 5v14M7 19h6'), p('m15 13 6 6M21 13l-6 6')],
 } as const satisfies Record<string, readonly IconShape[]>;
 
 export type IconName = keyof typeof ICONS;

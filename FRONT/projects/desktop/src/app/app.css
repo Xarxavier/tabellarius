@@ -182,6 +182,12 @@
   position: relative;
 }
 
+/* Holds the reading pane's place while the composer loads. */
+.compose-slot {
+  flex: 1;
+  min-width: 0;
+}
+
 /* ---------- Assistant orb ---------- */
 .ai-orb {
   position: absolute;

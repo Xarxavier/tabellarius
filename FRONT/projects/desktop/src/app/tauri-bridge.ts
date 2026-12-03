@@ -13,7 +13,12 @@ export interface CommandError {
 
 /** The message to show for a rejected command (or any other error). */
 export function errorMessage(error: unknown): string {
-  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
+  if (
+    error &&
+    typeof error === 'object' &&
+    'message' in error &&
+    typeof error.message === 'string'
+  ) {
     return error.message;
   }
   return typeof error === 'string' && error ? error : 'Something went wrong';
@@ -24,7 +29,11 @@ export function errorMessage(error: unknown): string {
  * accounts, no mail, no events. Every other command rejects.
  */
 const OFFLINE_ANSWERS: Readonly<Record<string, () => unknown>> = {
-  mail_capabilities: () => ({ microsoftAvailable: false, windowsAccountsAvailable: false, presets: [] }),
+  mail_capabilities: () => ({
+    microsoftAvailable: false,
+    windowsAccountsAvailable: false,
+    presets: [],
+  }),
   mail_windows_accounts: () => [],
   mail_accounts: () => [],
   mail_messages: () => [],
@@ -32,7 +41,10 @@ const OFFLINE_ANSWERS: Readonly<Record<string, () => unknown>> = {
   calendar_load: () => ({ calendars: [], events: [] }),
 };
 
-const DESKTOP_ONLY: CommandError = { code: 'tabDesktopOnly', message: 'This works in the desktop app' };
+const DESKTOP_ONLY: CommandError = {
+  code: 'tabDesktopOnly',
+  message: 'This works in the desktop app',
+};
 
 /**
  * Generic access to the Rust side: commands (`invoke`) and events (`listen`). The mail and
@@ -50,6 +62,17 @@ export class TauriBridge {
     }
     const { invoke } = await import('@tauri-apps/api/core');
     return invoke<T>(command, args);
+  }
+
+  /** A command whose argument is raw bytes (no JSON), with string headers. */
+  async invokeBytes<T>(
+    command: string,
+    bytes: Uint8Array,
+    headers: Record<string, string>,
+  ): Promise<T> {
+    if (!this.available) throw DESKTOP_ONLY;
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke<T>(command, bytes, { headers });
   }
 
   async listen<T>(event: string, handler: (payload: T) => void): Promise<Unlisten> {

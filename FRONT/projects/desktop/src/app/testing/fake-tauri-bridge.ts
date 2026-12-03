@@ -21,6 +21,14 @@ export class FakeTauriBridge {
     return (await handler(args ?? {})) as T;
   }
 
+  async invokeBytes<T>(
+    command: string,
+    bytes: Uint8Array,
+    headers: Record<string, string>,
+  ): Promise<T> {
+    return this.invoke<T>(command, { bytes, headers });
+  }
+
   async listen<T>(event: string, handler: (payload: T) => void): Promise<Unlisten> {
     const set = this.listeners.get(event) ?? new Set();
     const h = handler as (payload: unknown) => void;

@@ -1,53 +1,422 @@
 <div class="c-head">
   <h2 id="c-title">{{ title() }}</h2>
-  <button class="icon-btn" type="button" [attr.aria-label]="'mail.compose.close' | t" (click)="close()"><tab-icon name="x" /></button>
+  <span class="c-save dim" aria-live="polite">
+    @switch (saveState()) {
+      @case ('saving') {
+        {{ 'mail.compose.saving' | t }}
+      }
+      @case ('saved') {
+        {{ 'mail.compose.saved' | t }}
+      }
+    }
+  </span>
+  <button
+    class="icon-btn"
+    type="button"
+    [attr.aria-label]="(maximized() ? 'mail.compose.restore' : 'mail.compose.maximize') | t"
+    [attr.aria-pressed]="maximized()"
+    (click)="toggleMaximized()"
+  >
+    <tab-icon [name]="maximized() ? 'minimize' : 'maximize'" />
+  </button>
+  <button
+    class="icon-btn"
+    type="button"
+    [attr.aria-label]="'mail.compose.close' | t"
+    (click)="saveAndClose()"
+  >
+    <tab-icon name="x" />
+  </button>
 </div>
+
+@if (confirmClose()) {
+  <div class="c-confirm" role="alertdialog" aria-labelledby="c-confirm-text">
+    <span id="c-confirm-text">{{ 'mail.compose.confirmClose' | t }}</span>
+    <button class="btn btn-primary" type="button" (click)="saveAndClose()">
+      {{ 'mail.compose.saveDraft' | t }}
+    </button>
+    <button class="btn btn-quiet" type="button" (click)="discard()">
+      {{ 'mail.compose.discard' | t }}
+    </button>
+    <button class="btn btn-quiet" type="button" (click)="confirmClose.set(false)">
+      {{ 'mail.compose.keepEditing' | t }}
+    </button>
+  </div>
+}
+
 @if (request().flagged) {
   <div class="c-warn">
     <tab-icon name="warning" size="ico-sm" />
     <span>{{ 'mail.compose.flaggedWarning' | t }}</span>
   </div>
 }
+
 <div class="cf">
   <label for="c-from">{{ 'mail.compose.from' | t }}</label>
-  <select id="c-from" [value]="accountId()" (change)="accountId.set(value($event))">
+  <select
+    id="c-from"
+    [value]="accountId()"
+    [disabled]="files().length > 0"
+    [attr.title]="files().length > 0 ? ('mail.compose.fromLocked' | t) : null"
+    (change)="setAccount(value($event))"
+  >
     @for (account of store.accounts(); track account.id) {
-      <option [value]="account.id" [selected]="account.id === accountId()">{{ account.label }} &lt;{{ account.email }}&gt;</option>
+      <option [value]="account.id" [selected]="account.id === accountId()">
+        {{ account.label }} &lt;{{ account.email }}&gt;
+      </option>
     }
   </select>
 </div>
-<div class="cf">
-  <label for="c-to">{{ 'mail.compose.to' | t }}</label>
-  <input
-    #toInput
-    id="c-to"
-    type="text"
-    autocomplete="off"
-    aria-describedby="c-err"
-    [attr.aria-invalid]="error() ? 'true' : null"
-    [value]="to()"
-    (input)="to.set(value($event)); error.set(false)"
+<div class="c-row">
+  <tab-recipient-field
+    #toField
+    fieldId="c-to"
+    [label]="'mail.compose.to' | t"
+    [known]="known()"
+    [(recipients)]="to"
+    (recipientsChange)="changed()"
   />
+  <div class="c-toggles">
+    @if (!showCc()) {
+      <button class="link-btn" type="button" (click)="showCc.set(true)">
+        {{ 'mail.compose.addCc' | t }}
+      </button>
+    }
+    @if (!showBcc()) {
+      <button class="link-btn" type="button" (click)="showBcc.set(true)">
+        {{ 'mail.compose.addBcc' | t }}
+      </button>
+    }
+  </div>
 </div>
-<div class="cf">
-  <label for="c-cc">{{ 'mail.compose.cc' | t }}</label>
-  <input id="c-cc" type="text" autocomplete="off" [value]="cc()" (input)="cc.set(value($event))" />
-</div>
+@if (showCc()) {
+  <tab-recipient-field
+    #ccField
+    fieldId="c-cc"
+    [label]="'mail.compose.cc' | t"
+    [known]="known()"
+    [(recipients)]="cc"
+    (recipientsChange)="changed()"
+  />
+}
+@if (showBcc()) {
+  <tab-recipient-field
+    #bccField
+    fieldId="c-bcc"
+    [label]="'mail.compose.bcc' | t"
+    [known]="known()"
+    [(recipients)]="bcc"
+    (recipientsChange)="changed()"
+  />
+}
 <div class="cf">
   <label for="c-subj">{{ 'mail.compose.subject' | t }}</label>
-  <input id="c-subj" type="text" autocomplete="off" [value]="subject()" (input)="subject.set(value($event))" />
+  <input
+    id="c-subj"
+    type="text"
+    autocomplete="off"
+    [value]="subject()"
+    (input)="subject.set(value($event)); changed()"
+  />
 </div>
-<label class="sr-only" for="c-body">{{ 'mail.compose.message' | t }}</label>
-<textarea
-  #bodyInput
-  class="c-body"
-  id="c-body"
-  [placeholder]="'mail.compose.placeholder' | t"
-  [value]="text()"
-  (input)="text.set(value($event))"
-></textarea>
+
+<div
+  class="c-toolbar"
+  role="toolbar"
+  [attr.aria-label]="'mail.compose.toolbar' | t"
+  aria-controls="c-editor"
+>
+  <button
+    class="tb"
+    type="button"
+    [class.on]="format().bold"
+    [attr.aria-pressed]="format().bold"
+    [attr.aria-label]="'mail.compose.bold' | t"
+    [attr.data-tip]="'mail.compose.bold' | t"
+    (mousedown)="$event.preventDefault()"
+    (click)="run('bold')"
+  >
+    <b>B</b>
+  </button>
+  <button
+    class="tb"
+    type="button"
+    [class.on]="format().italic"
+    [attr.aria-pressed]="format().italic"
+    [attr.aria-label]="'mail.compose.italic' | t"
+    [attr.data-tip]="'mail.compose.italic' | t"
+    (mousedown)="$event.preventDefault()"
+    (click)="run('italic')"
+  >
+    <i>I</i>
+  </button>
+  <button
+    class="tb"
+    type="button"
+    [class.on]="format().underline"
+    [attr.aria-pressed]="format().underline"
+    [attr.aria-label]="'mail.compose.underline' | t"
+    [attr.data-tip]="'mail.compose.underline' | t"
+    (mousedown)="$event.preventDefault()"
+    (click)="run('underline')"
+  >
+    <u>U</u>
+  </button>
+  <button
+    class="tb"
+    type="button"
+    [class.on]="format().strike"
+    [attr.aria-pressed]="format().strike"
+    [attr.aria-label]="'mail.compose.strike' | t"
+    [attr.data-tip]="'mail.compose.strike' | t"
+    (mousedown)="$event.preventDefault()"
+    (click)="run('strike')"
+  >
+    <s>S</s>
+  </button>
+  <span class="tb-sep" aria-hidden="true"></span>
+  <label class="sr-only" for="c-size">{{ 'mail.compose.fontSize' | t }}</label>
+  <select
+    id="c-size"
+    class="tb-select"
+    [attr.data-tip]="'mail.compose.fontSize' | t"
+    (change)="setSize($event)"
+  >
+    @for (s of sizes; track s.key) {
+      <option [value]="s.value ?? ''" [selected]="(format().fontSize ?? null) === s.value">
+        {{ s.key | t }}
+      </option>
+    }
+  </select>
+  <span class="tb-color">
+    <button
+      class="tb"
+      type="button"
+      aria-haspopup="true"
+      [attr.aria-expanded]="colorOpen()"
+      [attr.aria-label]="'mail.compose.color' | t"
+      [attr.data-tip]="'mail.compose.color' | t"
+      (mousedown)="$event.preventDefault()"
+      (click)="colorOpen.set(!colorOpen())"
+    >
+      <span class="swatch-a" [style.border-bottom-color]="format().color ?? 'currentColor'">A</span>
+    </button>
+    @if (colorOpen()) {
+      <span class="palette" role="group" [attr.aria-label]="'mail.compose.color' | t">
+        <button
+          class="sw auto"
+          type="button"
+          [attr.aria-label]="'mail.compose.color.auto' | t"
+          (mousedown)="$event.preventDefault()"
+          (click)="setColor(null)"
+        >
+          A
+        </button>
+        @for (c of colors; track c) {
+          <button
+            class="sw"
+            type="button"
+            [style.background]="c"
+            [attr.aria-label]="c"
+            (mousedown)="$event.preventDefault()"
+            (click)="setColor(c)"
+          ></button>
+        }
+      </span>
+    }
+  </span>
+  <span class="tb-sep" aria-hidden="true"></span>
+  <button
+    class="tb"
+    type="button"
+    [class.on]="format().bulletList"
+    [attr.aria-pressed]="format().bulletList"
+    [attr.aria-label]="'mail.compose.bulletList' | t"
+    [attr.data-tip]="'mail.compose.bulletList' | t"
+    (mousedown)="$event.preventDefault()"
+    (click)="run('bulletList')"
+  >
+    <tab-icon name="listBullet" size="ico-sm" />
+  </button>
+  <button
+    class="tb"
+    type="button"
+    [class.on]="format().orderedList"
+    [attr.aria-pressed]="format().orderedList"
+    [attr.aria-label]="'mail.compose.orderedList' | t"
+    [attr.data-tip]="'mail.compose.orderedList' | t"
+    (mousedown)="$event.preventDefault()"
+    (click)="run('orderedList')"
+  >
+    <tab-icon name="listOrdered" size="ico-sm" />
+  </button>
+  <button
+    class="tb"
+    type="button"
+    [class.on]="format().blockquote"
+    [attr.aria-pressed]="format().blockquote"
+    [attr.aria-label]="'mail.compose.blockquote' | t"
+    [attr.data-tip]="'mail.compose.blockquote' | t"
+    (mousedown)="$event.preventDefault()"
+    (click)="run('blockquote')"
+  >
+    <tab-icon name="quote" size="ico-sm" />
+  </button>
+  <button
+    class="tb"
+    type="button"
+    [class.on]="!!format().link"
+    [attr.aria-label]="'mail.compose.link' | t"
+    [attr.data-tip]="'mail.compose.link' | t"
+    (mousedown)="$event.preventDefault()"
+    (click)="openLink()"
+  >
+    <tab-icon name="link" size="ico-sm" />
+  </button>
+  <button
+    class="tb"
+    type="button"
+    [attr.aria-label]="'mail.compose.clearFormat' | t"
+    [attr.data-tip]="'mail.compose.clearFormat' | t"
+    (mousedown)="$event.preventDefault()"
+    (click)="run('clear')"
+  >
+    <tab-icon name="clearFormat" size="ico-sm" />
+  </button>
+  <span class="tb-sep" aria-hidden="true"></span>
+  <button
+    class="tb"
+    type="button"
+    [disabled]="!format().canUndo"
+    [attr.aria-label]="'mail.compose.undo' | t"
+    [attr.data-tip]="'mail.compose.undo' | t"
+    (mousedown)="$event.preventDefault()"
+    (click)="run('undo')"
+  >
+    <tab-icon name="undo" size="ico-sm" />
+  </button>
+  <button
+    class="tb"
+    type="button"
+    [disabled]="!format().canRedo"
+    [attr.aria-label]="'mail.compose.redo' | t"
+    [attr.data-tip]="'mail.compose.redo' | t"
+    (mousedown)="$event.preventDefault()"
+    (click)="run('redo')"
+  >
+    <tab-icon name="redo" size="ico-sm" />
+  </button>
+  <span class="tb-sep" aria-hidden="true"></span>
+  <button
+    class="tb"
+    type="button"
+    [attr.aria-label]="'mail.compose.attach' | t"
+    [attr.data-tip]="'mail.compose.attach' | t"
+    (click)="pickFiles()"
+  >
+    <tab-icon name="clip" size="ico-sm" />
+  </button>
+  <input
+    #fileInput
+    class="sr-only"
+    type="file"
+    multiple
+    tabindex="-1"
+    aria-hidden="true"
+    (change)="onFilesPicked($event)"
+  />
+</div>
+
+@if (linkOpen()) {
+  <div class="c-link">
+    <label for="c-link">{{ 'mail.compose.linkAddress' | t }}</label>
+    <input
+      #linkInput
+      id="c-link"
+      type="url"
+      autocomplete="off"
+      placeholder="https://"
+      [attr.aria-invalid]="linkError() ? 'true' : null"
+      aria-describedby="c-link-err"
+      [value]="linkText()"
+      (input)="linkText.set(value($event)); linkError.set(false)"
+      (keydown)="onLinkKeydown($event)"
+    />
+    <button class="btn btn-primary" type="button" (click)="applyLink()">
+      {{ 'mail.compose.linkApply' | t }}
+    </button>
+    @if (format().link) {
+      <button class="btn btn-quiet" type="button" (click)="removeLink()">
+        {{ 'mail.compose.linkRemove' | t }}
+      </button>
+    }
+    <span class="c-err" id="c-link-err" [hidden]="!linkError()">{{
+      'mail.compose.linkInvalid' | t
+    }}</span>
+  </div>
+}
+
+@if (notice(); as text) {
+  <div class="c-notice" role="status">
+    <tab-icon name="image" size="ico-sm" />
+    <span>{{ text }}</span>
+    <button
+      class="icon-btn"
+      type="button"
+      [attr.aria-label]="'mail.compose.dismiss' | t"
+      (click)="notice.set(null)"
+    >
+      <tab-icon name="x" size="ico-sm" />
+    </button>
+  </div>
+}
+
+<div class="c-body">
+  @if (!editorReady()) {
+    <p class="dim c-loading">{{ 'mail.compose.loadingEditor' | t }}</p>
+  }
+  <div #editorHost id="c-editor" class="c-editor-host"></div>
+</div>
+
+@if (files().length || forwardOffered()) {
+  <div class="c-files" [attr.aria-label]="'mail.compose.attachments' | t" role="group">
+    @for (f of files(); track f.key) {
+      <span class="file" [class.busy]="!f.id">
+        <tab-icon name="file" size="ico-sm" />
+        <span class="file-name" [attr.title]="f.name">{{ f.name }}</span>
+        <span class="file-size dim">{{
+          f.id ? size(f.size) : ('mail.compose.uploading' | t)
+        }}</span>
+        @if (f.id) {
+          <button
+            class="chip-x"
+            type="button"
+            [attr.aria-label]="'mail.compose.removeAttachment' | t: { file: f.name }"
+            (click)="removeFile(f)"
+          >
+            <tab-icon name="x" size="ico-sm" />
+          </button>
+        }
+      </span>
+    }
+    @if (forwardOffered() && request().forwardOf; as fwd) {
+      <button class="link-btn" type="button" (click)="includeOriginal()">
+        <tab-icon name="clip" size="ico-sm" />{{
+          'mail.compose.includeOriginal' | t: { n: fwd.attachments }
+        }}
+      </button>
+    }
+  </div>
+}
+
 <div class="c-foot">
-  <button class="btn btn-primary" type="button" [disabled]="!!sendBlocked()" [attr.aria-describedby]="sendBlocked() ? 'c-nosend' : null" (click)="send()">
+  <button
+    class="btn btn-primary"
+    type="button"
+    [disabled]="!!sendBlocked()"
+    [attr.aria-describedby]="sendBlocked() ? 'c-nosend' : 'c-err'"
+    (click)="send()"
+  >
     <tab-icon name="sent" />{{ 'mail.compose.send' | t }}
   </button>
   @if (sendBlocked(); as reason) {
@@ -55,6 +424,15 @@
   } @else {
     <span class="dim shortcut"><kbd>Ctrl</kbd>&ngsp;<kbd>Enter</kbd></span>
   }
-  <span class="c-err" id="c-err" [hidden]="!error()">{{ 'mail.compose.noRecipient' | t }}</span>
-  <button class="btn btn-quiet discard" type="button" (click)="discard()"><tab-icon name="trash" />{{ 'mail.compose.discard' | t }}</button>
+  <span class="c-err" id="c-err" role="alert">{{ error() ?? '' }}</span>
+  <button class="btn btn-quiet discard" type="button" (click)="discard()">
+    <tab-icon name="trash" />{{ 'mail.compose.discard' | t }}
+  </button>
 </div>
+
+@if (dragging()) {
+  <div class="c-drop" aria-hidden="true">
+    <tab-icon name="clip" size="ico-lg" />
+    <span>{{ 'mail.compose.dropFiles' | t }}</span>
+  </div>
+}
