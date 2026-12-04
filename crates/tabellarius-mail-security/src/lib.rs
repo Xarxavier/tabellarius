@@ -52,13 +52,29 @@ impl Inspection {
     /// [`UncheckedReason::TooLarge`] warning. `size_bytes` is the size the server reports.
     pub fn too_large(size_bytes: u64) -> Inspection {
         let megabytes = size_bytes.div_ceil(1024 * 1024);
-        let text = format!(
-            "This message is {megabytes} MB, over the 50 MB limit, so it was not downloaded or checked."
-        );
+        Inspection::unchecked(
+            format!(
+                "This message is {megabytes} MB, over the 50 MB limit, so it was not downloaded or checked."
+            ),
+            UncheckedReason::TooLarge,
+        )
+    }
+
+    /// The inspection of a message the inspector itself failed on (a fault or a time limit, seen
+    /// by the caller): one neutral paragraph and an [`UncheckedReason::InspectionFailed`] warning.
+    /// Stored like any result, so the message is not fetched and checked again on every sync.
+    pub fn unchecked_failure() -> Inspection {
+        Inspection::unchecked(
+            "This message could not be checked.".to_string(),
+            UncheckedReason::InspectionFailed,
+        )
+    }
+
+    fn unchecked(text: String, reason: UncheckedReason) -> Inspection {
         let mut report = Report::default();
         report.add(Finding::Unchecked {
             severity: Severity::Warning,
-            reason: UncheckedReason::TooLarge,
+            reason,
         });
         Inspection {
             body: body::from_plain(&text),

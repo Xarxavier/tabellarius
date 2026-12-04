@@ -187,6 +187,8 @@ export const mailEn = {
     'Archive contents (.zip, .rar…) are not checked; open them only if you expected them.',
   'mail.finding.unchecked.tooLarge':
     'This message is over 50 MB, so it was not downloaded or checked.',
+  'mail.finding.unchecked.inspectionFailed':
+    'This message could not be checked; treat it with care.',
   'mail.finding.trustedSenderAuthFailed':
     'This message claims to come from a sender you trust, but the receiving server’s {methods} check failed. It is likely spoofed.',
 
@@ -643,6 +645,8 @@ export const mailEs: Translation<typeof mailEn> = {
     'El contenido de los archivos comprimidos (.zip, .rar…) no se comprueba; ábralos solo si los esperaba.',
   'mail.finding.unchecked.tooLarge':
     'Este mensaje supera los 50 MB, por lo que no se ha descargado ni comprobado.',
+  'mail.finding.unchecked.inspectionFailed':
+    'No se ha podido comprobar este mensaje; trátelo con precaución.',
   'mail.finding.trustedSenderAuthFailed':
     'Este mensaje dice proceder de un remitente de confianza, pero la comprobación {methods} del servidor de recepción ha fallado. Es probable que sea una suplantación.',
 

@@ -97,6 +97,26 @@ pub fn init(data_dir: &Path) {
         .with(layer)
         .with(filter())
         .try_init();
+    install_panic_hook();
+}
+
+/// Logs every panic (thread and source location only) before the previous hook runs. The
+/// payload is never written: it can quote the data that triggered the fault, such as mail text.
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::info!("{}", panic_line(info));
+        previous(info);
+    }));
+}
+
+fn panic_line(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let thread = std::thread::current();
+    let thread = thread.name().unwrap_or("unnamed");
+    match info.location() {
+        Some(at) => format!("panic in thread {thread} at {}:{}", at.file(), at.line()),
+        None => format!("panic in thread {thread} at an unknown location"),
+    }
 }
 
 #[cfg(test)]
@@ -125,6 +145,35 @@ mod tests {
             "fourth\n",
             "11 + 7 bytes exceed 16: rolled over"
         );
+    }
+
+    #[test]
+    fn a_panic_is_logged_with_its_location_but_not_its_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOG_DIR).join(LOG_FILE);
+        let file = SizeCappedFile::open(path.clone(), MAX_BYTES).unwrap();
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(Mutex::new(file))
+                    .with_ansi(false),
+            )
+            .with(filter());
+        install_panic_hook();
+        std::thread::Builder::new()
+            .name("scan".into())
+            .spawn(move || {
+                tracing::subscriber::with_default(subscriber, || {
+                    let _ = std::panic::catch_unwind(|| panic!("private mail text"));
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let log = fs::read_to_string(&path).unwrap();
+        assert!(log.contains("panic in thread scan at "), "{log}");
+        assert!(log.contains("diagnostics.rs:"), "{log}");
+        assert!(!log.contains("private mail text"), "{log}");
     }
 
     #[test]

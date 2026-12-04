@@ -29,6 +29,9 @@
       <circle cx="28.7" cy="10.1" r="2.2" fill="var(--hud-accent-2)" />
     </svg>
     Tabellarius <small>{{ 'shell.secureMail' | t }}</small>
+    @if (appVersion(); as version) {
+      <small class="version">v{{ version }}</small>
+    }
   </span>
   <button
     #cmd

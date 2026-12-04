@@ -317,4 +317,7 @@
       </div>
     </fieldset>
   </section>
+  @if (appVersion(); as version) {
+    <p class="app-version">{{ 'settings.version' | t: { version: version } }}</p>
+  }
 </div>

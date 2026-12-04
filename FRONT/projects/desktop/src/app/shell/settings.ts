@@ -32,6 +32,7 @@ import { Vault } from '../vault/vault';
 import { Accent, ACCENTS, Appearance, Density } from './appearance';
 import { MailNotifications } from './mail-notifications.service';
 import { SecurityLevel, ShellState } from './shell-state';
+import { UpdateService } from './update.service';
 
 interface TrustedRow {
   readonly key: string;
@@ -50,6 +51,9 @@ interface TrustedRow {
 })
 export class Settings implements OnInit {
   private readonly bridge = inject(DesktopBridge);
+  /** The running app's version, shown at the foot of the page. */
+  private readonly updates = inject(UpdateService);
+  protected readonly appVersion = computed(() => this.updates.status()?.current ?? null);
   protected readonly stats = signal<StatsInfo | null>(null);
   protected readonly privacyUrl = signal<string | null>(null);
 

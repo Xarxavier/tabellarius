@@ -32,7 +32,8 @@ export type UncheckedReason =
   | 'linksTruncated'
   | 'manyAttachments'
   | 'archiveNotScanned'
-  | 'tooLarge';
+  | 'tooLarge'
+  | 'inspectionFailed';
 
 export interface CharacterSubstitution {
   /** The look-alike character found, for example the Cyrillic "а". */
@@ -191,6 +192,7 @@ export const UNCHECKED_TEXT: Record<UncheckedReason, MessageKey> = {
   manyAttachments: 'mail.finding.unchecked.manyAttachments',
   archiveNotScanned: 'mail.finding.unchecked.archiveNotScanned',
   tooLarge: 'mail.finding.unchecked.tooLarge',
+  inspectionFailed: 'mail.finding.unchecked.inspectionFailed',
 };
 
 /** Script names the detector reports (`CharacterSubstitution.script`), localized. */

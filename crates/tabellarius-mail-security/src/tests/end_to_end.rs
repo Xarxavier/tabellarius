@@ -245,6 +245,26 @@ fn a_message_over_the_size_limit_is_not_checked() {
 }
 
 #[test]
+fn a_failed_check_is_a_neutral_warning() {
+    let failed = Inspection::unchecked_failure();
+    assert_eq!(
+        vec![Finding::Unchecked {
+            severity: Severity::Warning,
+            reason: UncheckedReason::InspectionFailed
+        }],
+        findings(&failed)
+    );
+    assert_eq!("This message could not be checked.", body_text(&failed));
+    assert!(failed.auth_checked, "never rescanned for authentication");
+    assert!(!failed.verified);
+    let json = serde_json::to_value(&failed).unwrap();
+    assert_eq!(
+        "inspectionFailed",
+        json["assessment"]["findings"][0]["reason"]
+    );
+}
+
+#[test]
 fn the_serialized_shape_matches_the_ui_contract() {
     let inspection = Inspection {
         body: vec![BodyParagraph {

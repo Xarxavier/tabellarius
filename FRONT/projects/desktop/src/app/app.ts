@@ -37,6 +37,7 @@ import { ShellState } from './shell/shell-state';
 import { SnapMaximize } from './shell/snap-maximize';
 import { SyncOverlay } from './shell/sync-overlay';
 import { UpdateBanner } from './shell/update-banner';
+import { UpdateService } from './shell/update.service';
 import { WindowState } from './shell/window-state';
 import { LockScreen } from './vault/lock-screen';
 import { Vault } from './vault/vault';
@@ -89,6 +90,9 @@ export class App {
   private readonly i18n = inject(I18n);
   private readonly toasts = inject(ToastService);
   private readonly bridge = inject(DesktopBridge);
+  private readonly updates = inject(UpdateService);
+  /** The running version, always shown next to the name in the title bar. */
+  protected readonly appVersion = computed(() => this.updates.status()?.current ?? null);
   private readonly now = inject(CLOCK);
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly cmdButton = viewChild.required<ElementRef<HTMLButtonElement>>('cmd');

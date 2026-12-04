@@ -245,6 +245,9 @@ pub enum UncheckedReason {
     ArchiveNotScanned,
     /// The message is larger than [`crate::MAX_MESSAGE_BYTES`]; it was not downloaded or checked.
     TooLarge,
+    /// The check itself failed on this message (a fault or a time limit in the inspector), so
+    /// nothing in it was checked.
+    InspectionFailed,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

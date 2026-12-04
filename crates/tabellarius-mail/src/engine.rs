@@ -302,6 +302,126 @@ fn mark_done(map: &StdMutex<HashMap<String, Instant>>, account: &str) {
         .insert(account.to_string(), Instant::now());
 }
 
+/// Longest one message's check may take during a sync scan; past it the message is stored as
+/// unchecked and the scan moves on (the stuck check keeps its blocking thread until it ends).
+const INSPECTION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A scanned message slower than this (fetch and check) gets a diagnostic line.
+const SLOW_SCAN: Duration = Duration::from_secs(5);
+
+/// Why the inspector produced no result for a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InspectionFault {
+    Panicked,
+    TimedOut,
+}
+
+impl InspectionFault {
+    fn code(self) -> &'static str {
+        match self {
+            InspectionFault::Panicked => "inspection panicked",
+            InspectionFault::TimedOut => "inspection timed out",
+        }
+    }
+}
+
+/// Runs one check, turning a panic into `None`: the inspector is meant never to fail, and a bug
+/// in it must cost one message's verdict, not the caller.
+fn catch_inspection(check: impl FnOnce() -> Inspection) -> Option<Inspection> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).ok()
+}
+
+/// Runs one check on a blocking thread, bounded by `limit`. A check past the limit is abandoned
+/// (its thread runs on until it ends).
+async fn inspect_bounded(
+    check: impl FnOnce() -> Inspection + Send + 'static,
+    limit: Duration,
+) -> Result<Inspection, InspectionFault> {
+    let task = tokio::task::spawn_blocking(move || catch_inspection(check));
+    match tokio::time::timeout(limit, task).await {
+        Ok(Ok(Some(inspection))) => Ok(inspection),
+        Ok(Ok(None) | Err(_)) => Err(InspectionFault::Panicked),
+        Err(_) => Err(InspectionFault::TimedOut),
+    }
+}
+
+/// Diagnostic lines of a sync's threat scan: counts, sizes, timings and codes only (the message
+/// is named by its position in the scan, never by anything from the message).
+struct ScanLog {
+    kind: &'static str,
+    started: Instant,
+    scanned: usize,
+    failed: usize,
+}
+
+impl ScanLog {
+    fn start(kind: &'static str, pending: usize) -> ScanLog {
+        if pending > 0 {
+            tracing::info!(kind, pending, "threat scan started");
+        }
+        ScanLog {
+            kind,
+            started: Instant::now(),
+            scanned: 0,
+            failed: 0,
+        }
+    }
+
+    fn scanned(
+        &mut self,
+        index: usize,
+        started: Instant,
+        size_bytes: usize,
+        fault: Option<InspectionFault>,
+    ) {
+        self.scanned += 1;
+        let elapsed = started.elapsed();
+        match fault {
+            Some(fault) => {
+                self.failed += 1;
+                tracing::info!(
+                    kind = self.kind,
+                    index,
+                    size_bytes,
+                    elapsed_ms = elapsed.as_millis() as u64,
+                    "threat scan: message not checked ({})",
+                    fault.code()
+                );
+            }
+            None if elapsed > SLOW_SCAN => tracing::info!(
+                kind = self.kind,
+                index,
+                size_bytes,
+                elapsed_ms = elapsed.as_millis() as u64,
+                "threat scan: slow message"
+            ),
+            None => {}
+        }
+    }
+
+    fn fetch_failed(&mut self, index: usize, started: Instant, code: &'static str) {
+        self.failed += 1;
+        tracing::info!(
+            kind = self.kind,
+            index,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "threat scan: message not fetched: {code}"
+        );
+    }
+
+    fn end(self) {
+        if self.scanned + self.failed > 0 {
+            tracing::info!(
+                kind = self.kind,
+                scanned = self.scanned,
+                failed = self.failed,
+                elapsed_ms = self.started.elapsed().as_millis() as u64,
+                "threat scan finished"
+            );
+        }
+    }
+}
+
 /// Diagnostic line of one folder refresh: counts and codes only, never folder names.
 fn log_folder_refresh(report: &ReconcileReport, truncated: bool, started: Instant) {
     tracing::info!(
@@ -1018,11 +1138,27 @@ impl Engine {
             let engine = self.clone();
             async move {
                 let report = |p: AccountSyncProgress| {
-                    let mut all = progress.lock().expect("progress");
+                    let mut all = progress.lock().unwrap_or_else(|e| e.into_inner());
                     all[slot] = p;
                     engine.events.sync_progress(&all);
                 };
-                engine.sync_account(account, true, &report).await
+                // A fault anywhere in one account's sync must end that account's progress, not
+                // leave the sync (and its progress overlay) stuck.
+                let run = std::panic::AssertUnwindSafe(engine.sync_account(account, true, &report));
+                match futures::FutureExt::catch_unwind(run).await {
+                    Ok(added) => added,
+                    Err(_) => {
+                        tracing::info!("account sync panicked");
+                        report(AccountSyncProgress {
+                            account_id: account.id.clone(),
+                            fraction: 1.0,
+                            stage: SyncStage::Done,
+                            fetched: 0,
+                            total: 0,
+                        });
+                        0
+                    }
+                }
             }
         });
         let waiting: Vec<bool> = accounts.iter().map(|a| self.needs_sign_in(&a.id)).collect();
@@ -1183,10 +1319,24 @@ impl Engine {
             total,
         };
         report(p(0.02, SyncStage::Connecting, 0, 0));
+        let started = Instant::now();
+        let kind = match &account.kind {
+            AccountKind::Imap(_) => "imap",
+            AccountKind::Microsoft { .. } => "microsoft",
+        };
         let result = match &account.kind {
             AccountKind::Imap(_) => self.sync_imap(account, full, report, &p).await,
             AccountKind::Microsoft { .. } => self.sync_graph(account, full, report, &p).await,
         };
+        if let Err(e) = &result {
+            tracing::info!(
+                kind,
+                full,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "account sync failed: {}",
+                e.code
+            );
+        }
         match result {
             Ok((added, total)) => {
                 self.set_status(&account.id, AccountStatus::Connected, None);
@@ -1375,6 +1525,7 @@ impl Engine {
             return Ok((added_inbox, total));
         };
         let pending = self.cache.unscanned(*inbox, SCAN_PER_SYNC)?;
+        let mut log = ScanLog::start("imap", pending.len());
         for (i, message) in pending.iter().enumerate() {
             report(p(
                 0.75 + 0.25 * i as f64 / pending.len() as f64,
@@ -1383,15 +1534,22 @@ impl Engine {
                 total,
             ));
             let Some(uid) = message.uid else { continue };
+            let started = Instant::now();
             match client.fetch_raw(inbox_name, uid).await {
                 Ok(raw) => {
-                    self.store_inspection(message.id, &raw)?;
+                    let size = raw.len();
+                    let fault = self.scan_message(message.id, raw).await?;
+                    log.scanned(i, started, size, fault);
                 }
                 // The server stopped answering: the rest waits for the next sync.
-                Err(e) if e.code == codes::CONNECT_FAILED => break,
-                Err(_) => {}
+                Err(e) if e.code == codes::CONNECT_FAILED => {
+                    log.fetch_failed(i, started, e.code);
+                    break;
+                }
+                Err(e) => log.fetch_failed(i, started, e.code),
             }
         }
+        log.end();
         Ok((added_inbox, total))
     }
 
@@ -1490,6 +1648,7 @@ impl Engine {
             Some(inbox) => self.cache.unscanned(inbox, SCAN_PER_SYNC)?,
             None => Vec::new(),
         };
+        let mut log = ScanLog::start("microsoft", pending.len());
         for (i, message) in pending.iter().enumerate() {
             report(p(
                 0.75 + 0.25 * i as f64 / pending.len() as f64,
@@ -1500,15 +1659,22 @@ impl Engine {
             let Some(remote) = &message.remote_id else {
                 continue;
             };
+            let started = Instant::now();
             match self.graph.mime(&token, remote).await {
                 Ok(raw) => {
-                    self.store_inspection(message.id, &raw)?;
+                    let size = raw.len();
+                    let fault = self.scan_message(message.id, raw).await?;
+                    log.scanned(i, started, size, fault);
                 }
                 // Microsoft stopped answering: the rest waits for the next sync.
-                Err(e) if e.code == codes::CONNECT_FAILED => break,
-                Err(_) => {}
+                Err(e) if e.code == codes::CONNECT_FAILED => {
+                    log.fetch_failed(i, started, e.code);
+                    break;
+                }
+                Err(e) => log.fetch_failed(i, started, e.code),
             }
         }
+        log.end();
         Ok((added_inbox, fetched))
     }
 
@@ -1643,7 +1809,7 @@ impl Engine {
                     if let Some(uid) = message.uid
                         && let Ok(raw) = client.fetch_raw(remote, uid).await
                     {
-                        self.store_inspection(message.id, &raw)?;
+                        self.scan_message(message.id, raw).await?;
                     }
                 }
                 outcome.added
@@ -1665,7 +1831,7 @@ impl Engine {
                     if let Some(remote_id) = &message.remote_id
                         && let Ok(raw) = self.graph.mime(&token, remote_id).await
                     {
-                        self.store_inspection(message.id, &raw)?;
+                        self.scan_message(message.id, raw).await?;
                     }
                 }
                 round.added
@@ -1699,16 +1865,55 @@ impl Engine {
         limits
     }
 
-    fn store_inspection(&self, id: i64, raw: &[u8]) -> MailResult<Inspection> {
+    fn limits_for_message(&self, id: i64) -> MailResult<InspectLimits> {
         let account = self
             .cache
             .get(id)?
             .map(|m| m.account_id)
             .unwrap_or_default();
-        let inspection = tabellarius_mail_security::inspect(raw, &self.limits_for(&account));
-        let json = serde_json::to_string(&inspection).map_err(MailError::storage)?;
-        self.cache.store_body(id, raw, &json, &inspection.preview)?;
+        Ok(self.limits_for(&account))
+    }
+
+    /// Checks a message and stores the result with its raw copy. A fault in the inspector stores
+    /// [`Inspection::unchecked_failure`] instead of propagating.
+    fn store_inspection(&self, id: i64, raw: &[u8]) -> MailResult<Inspection> {
+        let limits = self.limits_for_message(id)?;
+        let inspection = catch_inspection(|| tabellarius_mail_security::inspect(raw, &limits))
+            .unwrap_or_else(|| {
+                tracing::info!("{}", InspectionFault::Panicked.code());
+                Inspection::unchecked_failure()
+            });
+        self.save_inspection(id, raw, &inspection)?;
         Ok(inspection)
+    }
+
+    /// A sync scan's check of one message: off the async worker and bounded by
+    /// [`INSPECTION_TIMEOUT`], so no single message can stop or stall a sync. A fault or timeout
+    /// stores [`Inspection::unchecked_failure`] (the message counts as scanned and is not fetched
+    /// again) and is returned for the scan's diagnostics.
+    async fn scan_message(&self, id: i64, raw: Vec<u8>) -> MailResult<Option<InspectionFault>> {
+        let limits = self.limits_for_message(id)?;
+        let raw = Arc::new(raw);
+        let input = Arc::clone(&raw);
+        let checked = inspect_bounded(
+            move || tabellarius_mail_security::inspect(&input, &limits),
+            INSPECTION_TIMEOUT,
+        )
+        .await;
+        let (inspection, fault) = match checked {
+            Ok(inspection) => (inspection, None),
+            Err(fault) => {
+                tracing::info!("{}", fault.code());
+                (Inspection::unchecked_failure(), Some(fault))
+            }
+        };
+        self.save_inspection(id, &raw, &inspection)?;
+        Ok(fault)
+    }
+
+    fn save_inspection(&self, id: i64, raw: &[u8], inspection: &Inspection) -> MailResult<()> {
+        let json = serde_json::to_string(inspection).map_err(MailError::storage)?;
+        self.cache.store_body(id, raw, &json, &inspection.preview)
     }
 
     // ---- reading ---------------------------------------------------------------------------
@@ -3498,5 +3703,35 @@ mod tests {
         let body = text_body("Hi\nthere\n\nBye");
         assert_eq!(body.len(), 2);
         assert_eq!(body[0].inlines.len(), 3);
+    }
+
+    #[test]
+    fn a_panicking_check_does_not_propagate() {
+        assert!(catch_inspection(|| panic!("inspector bug")).is_none());
+        assert!(catch_inspection(Inspection::unchecked_failure).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_scan_check_that_panics_or_hangs_is_a_fault_not_a_stall() {
+        let long = Duration::from_secs(5);
+        assert!(
+            inspect_bounded(Inspection::unchecked_failure, long)
+                .await
+                .is_ok()
+        );
+        assert_eq!(
+            Some(InspectionFault::Panicked),
+            inspect_bounded(|| panic!("inspector bug"), long)
+                .await
+                .err()
+        );
+        let hung = || {
+            std::thread::sleep(Duration::from_millis(300));
+            Inspection::unchecked_failure()
+        };
+        assert_eq!(
+            Some(InspectionFault::TimedOut),
+            inspect_bounded(hung, Duration::from_millis(20)).await.err()
+        );
     }
 }
