@@ -3,11 +3,14 @@
 
 use std::time::Duration;
 
+use lettre::Message;
 use lettre::message::header::ContentType;
 use lettre::message::{Attachment, Mailbox, Mailboxes, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
-use lettre::transport::smtp::client::{Tls, TlsParameters};
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use lettre::transport::smtp::authentication::Mechanism;
+use lettre::transport::smtp::client::{AsyncSmtpConnection, Tls, TlsParameters};
+use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
+use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter, MailParameter};
 
 use crate::error::{MailError, MailResult, codes};
 use crate::model::{Security, ServerSettings};
@@ -260,27 +263,109 @@ pub async fn send(
         Security::StartTls => Tls::Required(tls_parameters(&host)?),
         Security::None => Tls::None,
     };
-    let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
-        .port(server.port)
-        .tls(tls)
-        .credentials(Credentials::new(username.to_string(), password.to_string()))
-        .timeout(Some(Duration::from_secs(60)))
-        .build();
-    transport.send(outgoing.message.clone()).await.map_err(|e| {
-        tracing::info!("SMTP submission failed: {e}");
-        if e.is_permanent() {
-            MailError::new(
+    let timeout = Some(Duration::from_secs(60));
+    let hello = ClientId::default();
+    // Until the server has accepted DATA nothing was handed over: a failure leaves the message
+    // unsent.
+    let mut conn = AsyncSmtpConnection::connect_tokio1(
+        (host.as_str(), server.port),
+        timeout,
+        &hello,
+        match &tls {
+            Tls::Wrapper(params) => Some(params.clone()),
+            _ => None,
+        },
+        None,
+    )
+    .await
+    .map_err(not_sent)?;
+    if let Tls::Required(params) = &tls {
+        conn.starttls(params.clone(), &hello)
+            .await
+            .map_err(not_sent)?;
+    }
+    conn.auth(
+        &[Mechanism::Plain, Mechanism::Login],
+        &Credentials::new(username.to_string(), password.to_string()),
+    )
+    .await
+    .map_err(not_sent)?;
+    let envelope = outgoing.message.envelope();
+    let mut options = Vec::new();
+    let non_ascii = envelope
+        .from()
+        .into_iter()
+        .chain(envelope.to())
+        .any(|a: &lettre::Address| !a.to_string().is_ascii());
+    if non_ascii {
+        if !conn.server_info().supports_feature(Extension::SmtpUtfEight) {
+            return Err(MailError::new(
                 codes::SEND_FAILED,
-                "The outgoing server refused the message (check the recipients, user name and password).",
-            )
+                "The outgoing server does not accept international addresses (SMTPUTF8).",
+            ));
+        }
+        options.push(MailParameter::SmtpUtfEight);
+    }
+    if !outgoing.raw.is_ascii() {
+        if !conn.server_info().supports_feature(Extension::EightBitMime) {
+            return Err(MailError::new(
+                codes::SEND_FAILED,
+                "The outgoing server does not accept 8-bit messages (8BITMIME).",
+            ));
+        }
+        options.push(MailParameter::Body(MailBodyParameter::EightBitMime));
+    }
+    conn.command(Mail::new(envelope.from().cloned(), options))
+        .await
+        .map_err(not_sent)?;
+    for to in envelope.to() {
+        conn.command(Rcpt::new(to.clone(), vec![]))
+            .await
+            .map_err(not_sent)?;
+    }
+    conn.command(Data).await.map_err(not_sent)?;
+    // From here the server has the message: only its answer says whether it took it.
+    conn.message(&outgoing.raw).await.map_err(|e| {
+        tracing::info!("SMTP submission ended after the message data: {e}");
+        if e.is_permanent() || e.is_transient() {
+            refused(&e)
         } else {
             MailError::new(
                 codes::SEND_FAILED,
-                "The message could not be sent. It is still in Drafts; try again later.",
+                "The server did not confirm the message: it may have been sent. Check Sent before sending it again.",
             )
         }
     })?;
+    let _ = conn.quit().await;
     Ok(())
+}
+
+/// The server answered with a refusal (4xx/5xx): nothing was sent.
+fn refused(e: &lettre::transport::smtp::Error) -> MailError {
+    if e.is_permanent() {
+        MailError::new(
+            codes::SEND_FAILED,
+            "The outgoing server refused the message (check the recipients, user name and password).",
+        )
+    } else {
+        MailError::new(
+            codes::SEND_FAILED,
+            "The outgoing server refused the message for now. It is still in Drafts; try again later.",
+        )
+    }
+}
+
+/// A failure before the server accepted DATA: the message was not sent.
+fn not_sent(e: lettre::transport::smtp::Error) -> MailError {
+    tracing::info!("SMTP submission failed: {e}");
+    if e.is_permanent() {
+        refused(&e)
+    } else {
+        MailError::new(
+            codes::SEND_FAILED,
+            "The message could not be sent. It is still in Drafts; try again later.",
+        )
+    }
 }
 
 fn tls_parameters(host: &str) -> MailResult<TlsParameters> {
@@ -586,5 +671,95 @@ mod tests {
             send(&server, "u", "p", &out).await.unwrap_err().code,
             codes::INVALID_INPUT
         );
+    }
+
+    /// Where a scripted SMTP server stops answering.
+    #[derive(Clone, Copy)]
+    enum Failure {
+        DropAtRcpt,
+        RefuseRcpt,
+        DropAfterData,
+        RefuseAfterData,
+    }
+
+    async fn failing_server(failure: Failure) -> u16 {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (read, mut write) = stream.into_split();
+            let mut reader = BufReader::new(read);
+            let _ = write.write_all(b"220 test\r\n").await;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let upper = line.to_ascii_uppercase();
+                let reply: &[u8] = if upper.starts_with("EHLO") {
+                    b"250-test\r\n250 AUTH PLAIN LOGIN\r\n"
+                } else if upper.starts_with("AUTH") {
+                    b"235 ok\r\n"
+                } else if upper.starts_with("RCPT") {
+                    match failure {
+                        Failure::DropAtRcpt => return,
+                        Failure::RefuseRcpt => b"550 no such user\r\n",
+                        _ => b"250 ok\r\n",
+                    }
+                } else if upper.starts_with("DATA") {
+                    let _ = write.write_all(b"354 go\r\n").await;
+                    loop {
+                        let mut l = String::new();
+                        if reader.read_line(&mut l).await.unwrap_or(0) == 0 || l == ".\r\n" {
+                            break;
+                        }
+                    }
+                    match failure {
+                        // The message was received; the connection drops before the answer.
+                        Failure::DropAfterData => return,
+                        Failure::RefuseAfterData => b"554 rejected\r\n",
+                        _ => b"250 queued\r\n",
+                    }
+                } else {
+                    b"250 ok\r\n"
+                };
+                if write.write_all(reply).await.is_err() {
+                    return;
+                }
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_failure_after_the_message_data_is_unconfirmed() {
+        let out = build(&to("a@example.org"), text("x")).unwrap();
+        let mut messages = Vec::new();
+        for failure in [
+            Failure::DropAtRcpt,
+            Failure::RefuseRcpt,
+            Failure::DropAfterData,
+            Failure::RefuseAfterData,
+        ] {
+            let server = ServerSettings {
+                host: "127.0.0.1".into(),
+                port: failing_server(failure).await,
+                security: Security::None,
+            };
+            let err = send(&server, "u", "p", &out).await.unwrap_err();
+            assert_eq!(err.code, codes::SEND_FAILED);
+            messages.push(err.message);
+        }
+        assert!(messages[0].contains("still in Drafts"), "{}", messages[0]);
+        assert!(messages[1].contains("refused"), "{}", messages[1]);
+        assert!(
+            messages[2].contains("may have been sent") && messages[2].contains("Sent"),
+            "{}",
+            messages[2]
+        );
+        assert!(messages[3].contains("refused"), "{}", messages[3]);
     }
 }
