@@ -23,12 +23,19 @@ import {
   planAttach,
 } from './compose/attachments';
 import { DraftAutosaver } from './compose/draft-autosaver';
-import type { ComposerEditor, FormatCommand, FormatState } from './compose/editor';
-import { DocNode, quotedDoc, textToDoc } from './compose/editor-doc';
+import type { ComposerEditor, EditorSignature, FormatCommand, FormatState } from './compose/editor';
+import { DocNode, quotedDoc, SignatureUse, textToDoc } from './compose/editor-doc';
 import { RecipientField } from './compose/recipient-field';
 import { formatRecipients, knownAddresses, parseRecipients, Recipient } from './compose/recipients';
 import { Draft, MailStore, ReplyRef, StagedAttachment } from './mail-store';
 import { MailboxView } from './mailbox-view';
+import {
+  defaultSignature,
+  EMPTY_SIGNATURES,
+  Signature,
+  SignatureSet,
+  signaturesOf,
+} from './signatures/signatures';
 
 /**
  * Window titles the shell and the reading pane pass in English (`ComposeRequest.title`); shown
@@ -137,6 +144,14 @@ export class Compose implements OnInit {
   protected readonly error = signal<string | null>(null);
   protected readonly saveState = signal<'idle' | 'saving' | 'saved'>('idle');
   protected readonly forwardOffered = signal(false);
+  /** The signature picker is open. */
+  protected readonly signatureOpen = signal(false);
+  /** The signature block's id in the message (`null`: none). */
+  protected readonly signatureId = signal<string | null>(null);
+  /** The From account's signatures (the picker's choices). */
+  protected readonly accountSignatures = computed(() =>
+    signaturesOf(this.store.signatures(), this.accountId()),
+  );
 
   protected readonly title = computed(() => {
     const title = this.request().title;
@@ -175,6 +190,14 @@ export class Compose implements OnInit {
   private initialHtml: string | null = null;
   /** A reply or forward: the original, so the message is sent in its thread. */
   private replyTo: ReplyRef | null = null;
+  /** Which default signature applies: a new message, or a reply or forward. */
+  private signatureUse: SignatureUse = 'new';
+  /**
+   * The signature block as it was inserted (automatically or from the picker). While the
+   * message still has exactly this, changing the From account swaps it for that account's
+   * default; once the user edited or removed it, it stays as it is.
+   */
+  private pristineSignature: EditorSignature | null = null;
 
   constructor() {
     afterNextRender(() => void this.loadEditor());
@@ -227,15 +250,32 @@ export class Compose implements OnInit {
     return textToDoc(r.text ?? '');
   }
 
+  private async loadSignatures(): Promise<SignatureSet> {
+    try {
+      return await this.store.loadSignatures();
+    } catch {
+      // Without its signatures the composer still works.
+      return EMPTY_SIGNATURES;
+    }
+  }
+
   private async loadEditor(): Promise<void> {
-    const [{ createComposerEditor }, content] = await Promise.all([
+    const [{ createComposerEditor }, content, signatures] = await Promise.all([
       import('./compose/editor'),
       this.startContent(),
+      this.loadSignatures(),
     ]);
     if (this.closed) return;
+    this.signatureUse = this.request().quote || this.replyTo ? 'reply' : 'new';
+    // A new message, reply or forward starts with the account's default; a draft keeps its own.
+    const start =
+      typeof content === 'string'
+        ? null
+        : defaultSignature(signatures, this.accountId(), this.signatureUse);
     this.editor = createComposerEditor({
       element: this.editorHost().nativeElement,
       content,
+      signature: start ? { value: start, use: this.signatureUse } : null,
       placeholder: this.i18n.t('mail.compose.placeholder'),
       label: this.i18n.t('mail.compose.message'),
       onChange: () => this.changed(),
@@ -251,6 +291,7 @@ export class Compose implements OnInit {
         this.notice.set(this.i18n.t('mail.compose.remoteImagesRemoved', { n })),
     });
     this.editorReady.set(true);
+    this.notePristineSignature();
     // Opening an existing draft is not a change.
     if (this.request().draftId) this.autosaver.markSaved(this.draft());
     if (this.to().length) this.editor.focus('start');
@@ -320,8 +361,44 @@ export class Compose implements OnInit {
   }
 
   protected setAccount(id: string): void {
+    const unedited = this.signatureUnedited();
     this.accountId.set(id);
+    if (unedited && this.editor) {
+      const next = defaultSignature(this.store.signatures(), id, this.signatureUse);
+      this.editor.setSignature(next, this.signatureUse);
+      this.notePristineSignature();
+    }
     this.changed();
+  }
+
+  // ---- signature ---------------------------------------------------------------------------
+
+  private notePristineSignature(): void {
+    this.pristineSignature = this.editor?.signature() ?? null;
+    this.signatureId.set(this.pristineSignature?.id ?? null);
+  }
+
+  /** The message still has the signature block exactly as it was inserted (or none). */
+  private signatureUnedited(): boolean {
+    const now = this.editor?.signature() ?? null;
+    const was = this.pristineSignature;
+    return now === null || was === null ? now === was : now.id === was.id && now.html === was.html;
+  }
+
+  /** The picker: inserts, replaces or (with `null`) removes the signature block. */
+  protected pickSignature(signature: Signature | null): void {
+    this.signatureOpen.set(false);
+    if (!this.editor) return;
+    this.editor.setSignature(signature, this.signatureUse);
+    this.notePristineSignature();
+    this.changed();
+  }
+
+  protected onSignatureMenuKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.signatureOpen.set(false);
   }
 
   private commitFields(): void {
@@ -350,12 +427,15 @@ export class Compose implements OnInit {
   }
 
   private isEmpty(draft: Draft): boolean {
+    // A signature inserted automatically and left alone is not something the user wrote.
+    const text =
+      this.editor && this.signatureUnedited() ? this.editor.textWithoutSignature() : draft.text;
     return (
       !draft.to &&
       !draft.cc &&
       !draft.bcc &&
       !draft.subject &&
-      !draft.text.trim() &&
+      !text.trim() &&
       !draft.attachments?.length
     );
   }
@@ -621,6 +701,7 @@ export class Compose implements OnInit {
       event.preventDefault();
       event.stopPropagation();
       if (this.colorOpen()) this.colorOpen.set(false);
+      else if (this.signatureOpen()) this.signatureOpen.set(false);
       else if (this.linkOpen()) this.linkOpen.set(false);
       else if (this.confirmClose()) this.confirmClose.set(false);
       else {

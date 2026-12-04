@@ -9,6 +9,16 @@ import {
   readOnlyReason,
   TrustedSender,
 } from './models';
+import {
+  EMPTY_SIGNATURES,
+  Signature,
+  SignatureDefaults,
+  SignatureInput,
+  SignatureSet,
+  withDefaults,
+  withoutSignature,
+  withSaved,
+} from './signatures/signatures';
 
 /** Reverts the change it was returned for. Calling it twice has no further effect. */
 export type Undo = () => void;
@@ -178,6 +188,42 @@ export abstract class MailStore {
   /** Stages the attachments of a message being forwarded (blocked ones are left out). */
   stageForwardAttachments(_messageId: string, _accountId: string): Promise<StagedAttachment[]> {
     return Promise.resolve([]);
+  }
+
+  // ---- signatures ----------------------------------------------------------------------------
+
+  /** Every signature and the accounts' defaults, as last loaded or changed. */
+  protected readonly signatureState = signal<SignatureSet>(EMPTY_SIGNATURES);
+  readonly signatures: Signal<SignatureSet> = this.signatureState.asReadonly();
+  private signatureSequence = 0;
+
+  /** Reads the signatures (kept in memory here; the desktop store reads them from disk). */
+  loadSignatures(): Promise<SignatureSet> {
+    return Promise.resolve(this.signatureState());
+  }
+
+  /** Creates or updates a signature; resolves with it as stored (sanitized on desktop). */
+  saveSignature(input: SignatureInput): Promise<Signature> {
+    const saved: Signature = {
+      id: input.id ?? `sig${++this.signatureSequence}`,
+      accountId: input.accountId,
+      name: input.name.trim(),
+      html: input.html,
+    };
+    this.signatureState.update((set) => withSaved(set, saved));
+    return Promise.resolve(saved);
+  }
+
+  /** Deletes a signature; a default that named it becomes none. */
+  deleteSignature(id: string): Promise<void> {
+    this.signatureState.update((set) => withoutSignature(set, id));
+    return Promise.resolve();
+  }
+
+  /** Sets an account's default signatures for new messages and for replies and forwards. */
+  setSignatureDefaults(defaults: SignatureDefaults): Promise<void> {
+    this.signatureState.update((set) => withDefaults(set, defaults));
+    return Promise.resolve();
   }
 
   /** Saves an attachment to the user's Downloads folder; resolves with the file name used. */

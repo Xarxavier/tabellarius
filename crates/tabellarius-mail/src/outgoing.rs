@@ -24,6 +24,12 @@ pub const GRAPH_REQUEST_BUDGET_BYTES: usize = 4_000_000 - 64 * 1024;
 pub const MAX_HTML_BYTES: usize = 48 * 1024 * 1024;
 /// Most bytes of composer files an account may keep staged (in drafts or not yet sent).
 pub const MAX_STAGED_BYTES_PER_ACCOUNT: u64 = 256 * 1024 * 1024;
+/// Largest signature HTML accepted (embedded images included, base64).
+pub const MAX_SIGNATURE_HTML_BYTES: usize = 2 * 1024 * 1024;
+/// Most signatures per account.
+pub const MAX_SIGNATURES_PER_ACCOUNT: usize = 50;
+/// Longest signature name (characters).
+pub const MAX_SIGNATURE_NAME_CHARS: usize = 64;
 /// Most attachments per message.
 pub const MAX_ATTACHMENTS: usize = 100;
 
@@ -159,7 +165,9 @@ fn inline_image(url: &str, domain: &str, index: usize) -> MailResult<OutgoingPar
 /// the attributes of the parsed tree) and drops every other risky attribute value.
 struct AttributeGuard {
     found: Arc<Mutex<InlineImages>>,
-    domain: String,
+    /// `Some`: images become `cid:` parts with ids in this domain (sending); `None`: they stay
+    /// embedded `data:` URLs, checked and normalized (stored signatures).
+    domain: Option<String>,
 }
 
 impl AttributeGuard {
@@ -169,11 +177,20 @@ impl AttributeGuard {
             return None;
         }
         let index = images.parts.len();
-        match inline_image(value, &self.domain, index) {
+        let domain = self.domain.as_deref().unwrap_or("localhost");
+        match inline_image(value, domain, index) {
             Ok(part) => {
-                let cid = format!("cid:{}", part.content_id.as_deref().unwrap_or_default());
+                let src = if self.domain.is_some() {
+                    format!("cid:{}", part.content_id.as_deref().unwrap_or_default())
+                } else {
+                    format!(
+                        "data:{};base64,{}",
+                        part.content_type,
+                        base64::engine::general_purpose::STANDARD.encode(&part.data)
+                    )
+                };
                 images.parts.push(part);
-                Some(cid)
+                Some(src)
             }
             Err(e) => {
                 images.error = Some(e);
@@ -212,6 +229,17 @@ impl AttributeGuard {
 /// `data:` URL are removed; the `data:` images of real `<img>` elements become `cid:` parts
 /// (text that merely looks like an image tag stays text).
 pub fn prepare_html(fragment: &str, domain: &str) -> MailResult<(String, Vec<OutgoingPart>)> {
+    clean_html(fragment, Some(domain))
+}
+
+/// A signature's HTML as it is stored: the same allowlist as [`prepare_html`], its embedded
+/// images checked (PNG, JPEG, GIF or WebP `data:` URLs; never remote) and kept embedded. They
+/// become `cid:` parts when a message that contains the signature is sent.
+pub fn sanitize_signature_html(fragment: &str) -> MailResult<String> {
+    clean_html(fragment, None).map(|(html, _)| html)
+}
+
+fn clean_html(fragment: &str, domain: Option<&str>) -> MailResult<(String, Vec<OutgoingPart>)> {
     let found = Arc::new(Mutex::new(InlineImages::default()));
     let html = ammonia::Builder::empty()
         .add_tags(ALLOWED_TAGS)
@@ -228,7 +256,7 @@ pub fn prepare_html(fragment: &str, domain: &str) -> MailResult<(String, Vec<Out
         .attribute_filter({
             let guard = AttributeGuard {
                 found: Arc::clone(&found),
-                domain: domain.to_string(),
+                domain: domain.map(str::to_string),
             };
             move |element, attribute, value| guard.filter(element, attribute, value)
         })
@@ -362,6 +390,32 @@ mod tests {
         let (same, parts) = prepare_html("<p>no images</p>", "example.com").unwrap();
         assert_eq!(same, "<p>no images</p>");
         assert!(parts.is_empty());
+    }
+
+    #[test]
+    fn signatures_keep_their_images_embedded_through_the_same_allowlist() {
+        let png = b64(b"\x89PNG-logo");
+        let html = format!(
+            "<p onclick=\"x()\">Ana <b>Example</b><script>alert(1)</script></p>             <p><img src=\"data:image/png;base64,{png}\" alt=\"logo\">              <img src=\"https://tracker.example.com/p.gif\">              <a href=\"javascript:alert(1)\">js</a> <a href=\"https://example.com\">site</a></p>"
+        );
+        let clean = sanitize_signature_html(&html).unwrap();
+        assert!(
+            clean.contains(&format!("src=\"data:image/png;base64,{png}\"")),
+            "{clean}"
+        );
+        for absent in ["onclick", "script", "tracker", "javascript", "cid:"] {
+            assert!(!clean.contains(absent), "{absent} in {clean}");
+        }
+        assert!(clean.contains("href=\"https://example.com\""));
+        // Only image types the composer can send.
+        assert!(
+            sanitize_signature_html("<img src=\"data:image/svg+xml;base64,PHN2Zz4=\">").is_err()
+        );
+        // Sending a message that contains it turns the image into a cid part.
+        let (sent, parts) = prepare_html(&clean, "example.com").unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].data.as_ref(), b"\x89PNG-logo");
+        assert!(sent.contains("src=\"cid:"));
     }
 
     #[test]

@@ -118,3 +118,25 @@ export function docToText(doc: DocNode): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+
+/** Which default signature a composer starts with: a new message, or a reply or forward. */
+export type SignatureUse = 'new' | 'reply';
+
+/**
+ * The document with a signature block: at the end of a new message, or (Outlook style) right
+ * under the line the reply is written on, above the quoted original. An existing signature block
+ * is replaced in place.
+ */
+export function withSignatureNode(doc: DocNode, signature: DocNode, use: SignatureUse): DocNode {
+  const content = [...(doc.content ?? [])];
+  const existing = content.findIndex((n) => n.type === 'signature');
+  if (existing >= 0) content[existing] = signature;
+  else if (use === 'reply' && content.length > 1) content.splice(1, 0, signature);
+  else content.push(signature);
+  return { ...doc, content };
+}
+
+/** The document without its signature block(s). */
+export function withoutSignatureNodes(doc: DocNode): DocNode {
+  return { ...doc, content: (doc.content ?? []).filter((n) => n.type !== 'signature') };
+}

@@ -2477,6 +2477,94 @@ impl Engine {
         self.cache.delete(&[m.id])
     }
 
+    // ---- signatures -------------------------------------------------------------------------
+
+    /// Every signature and every account's defaults.
+    pub fn signatures(&self) -> MailResult<SignaturesDto> {
+        let signatures = self
+            .cache
+            .signatures()?
+            .into_iter()
+            .map(|s| SignatureDto {
+                id: s.id.to_string(),
+                account_id: s.account_id,
+                name: s.name,
+                html: s.html,
+            })
+            .collect();
+        let defaults = self
+            .cache
+            .signature_defaults()?
+            .into_iter()
+            .map(|d| SignatureDefaultsDto {
+                account_id: d.account_id,
+                new_id: d.new_message.map(|id| id.to_string()),
+                reply_id: d.reply.map(|id| id.to_string()),
+            })
+            .collect();
+        Ok(SignaturesDto {
+            signatures,
+            defaults,
+        })
+    }
+
+    /// Creates or updates a signature. Its HTML goes through the same allowlist as sent mail
+    /// (embedded images checked and kept; nothing remote) before it is stored.
+    pub fn save_signature(&self, input: &SignatureInput) -> MailResult<SignatureDto> {
+        let account = self.account(&input.account_id)?;
+        let name = crate::headers::clean(&input.name, outgoing::MAX_SIGNATURE_NAME_CHARS);
+        if name.is_empty() {
+            return Err(MailError::invalid("The signature needs a name."));
+        }
+        if input.html.len() > outgoing::MAX_SIGNATURE_HTML_BYTES {
+            return Err(MailError::new(
+                codes::TOO_LARGE,
+                "The signature is too large (its images take too much space).",
+            ));
+        }
+        let html = outgoing::sanitize_signature_html(&input.html)?;
+        let existing = input.id.as_deref().map(parse_id).transpose()?;
+        if existing.is_none()
+            && self.cache.signature_count(&account.id)? >= outgoing::MAX_SIGNATURES_PER_ACCOUNT
+        {
+            return Err(MailError::invalid("This account has too many signatures."));
+        }
+        let id = self
+            .cache
+            .save_signature(existing, &account.id, &name, &html, now_secs())?
+            .ok_or_else(|| MailError::not_found("The signature"))?;
+        Ok(SignatureDto {
+            id: id.to_string(),
+            account_id: account.id,
+            name,
+            html,
+        })
+    }
+
+    pub fn delete_signature(&self, id: &str) -> MailResult<()> {
+        if self.cache.delete_signature(parse_id(id)?)? {
+            Ok(())
+        } else {
+            Err(MailError::not_found("The signature"))
+        }
+    }
+
+    /// Sets an account's default signature for new messages and for replies and forwards.
+    pub fn set_signature_defaults(&self, defaults: &SignatureDefaultsDto) -> MailResult<()> {
+        let account = self.account(&defaults.account_id)?;
+        let id = |value: &Option<String>| value.as_deref().map(parse_id).transpose();
+        let stored = crate::cache::SignatureDefaults {
+            account_id: account.id,
+            new_message: id(&defaults.new_id)?,
+            reply: id(&defaults.reply_id)?,
+        };
+        if self.cache.set_signature_defaults(&stored)? {
+            Ok(())
+        } else {
+            Err(MailError::not_found("The signature"))
+        }
+    }
+
     /// The body to send: the composer's HTML with its images as `cid:` parts, and the files.
     fn outgoing_body(
         &self,

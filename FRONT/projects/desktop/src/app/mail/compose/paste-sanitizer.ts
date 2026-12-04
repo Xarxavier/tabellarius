@@ -166,14 +166,33 @@ function unwrap(el: Element): void {
   el.replaceWith(...Array.from(el.childNodes));
 }
 
-function cleanElement(el: Element, counts: Counts): void {
+/** The marker of the composer's signature block (`<div data-signature="id">`). */
+export const SIGNATURE_ATTRIBUTE = 'data-signature';
+const SIGNATURE_ID = /^[A-Za-z0-9_-]{1,40}$/;
+
+function isSignatureBlock(el: Element, keepSignatures: boolean): boolean {
+  return (
+    keepSignatures &&
+    el.localName.toLowerCase() === 'div' &&
+    SIGNATURE_ID.test(el.getAttribute(SIGNATURE_ATTRIBUTE) ?? '')
+  );
+}
+
+function cleanElement(el: Element, counts: Counts, keepSignatures = false): void {
   const tag = el.localName.toLowerCase();
   if (DROP.has(tag) || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') {
     el.remove();
     return;
   }
   // Children first: a removed or unwrapped child must not be skipped.
-  for (const child of Array.from(el.children)) cleanElement(child, counts);
+  for (const child of Array.from(el.children)) cleanElement(child, counts, keepSignatures);
+
+  if (isSignatureBlock(el, keepSignatures)) {
+    const id = el.getAttribute(SIGNATURE_ATTRIBUTE)!;
+    for (const name of el.getAttributeNames()) el.removeAttribute(name);
+    el.setAttribute(SIGNATURE_ATTRIBUTE, id);
+    return;
+  }
 
   if (tag === 'img') {
     const src = (el.getAttribute('src') ?? '').trim();
@@ -233,12 +252,14 @@ function removeComments(root: Node): void {
 export function sanitizePastedHtml(
   html: string,
   parser: DOMParser = new DOMParser(),
+  options: { readonly keepSignatureBlocks?: boolean } = {},
 ): SanitizedPaste {
   const doc = parser.parseFromString(html, 'text/html');
   const body = doc.body;
   const counts: Counts = { removedImages: 0, removedTrackers: 0 };
   if (!body) return { html: '', ...counts };
   removeComments(body);
-  for (const child of Array.from(body.children)) cleanElement(child, counts);
+  for (const child of Array.from(body.children))
+    cleanElement(child, counts, options.keepSignatureBlocks === true);
   return { html: body.innerHTML, ...counts };
 }

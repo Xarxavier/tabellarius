@@ -29,6 +29,9 @@ pub const MAX_RAW_BYTES: usize = 4 * 1024 * 1024;
 /// Total raw bytes kept; the oldest bodies are dropped beyond it (headers and results stay).
 pub const MAX_TOTAL_RAW_BYTES: i64 = 512 * 1024 * 1024;
 
+/// Tables added since (composer drafts and files, signatures) are created by `SCHEMA` with
+/// `if not exists` and leave the version at 3, so a 0.3 build (an update rolled back) still opens
+/// the store and ignores them.
 /// 3: every server folder (`mail_folders`, messages reference it by `folder_id`); migrated from 2
 /// in place by [`migrate_v2_to_v3`] (message ids, results and sync state kept).
 /// 2: the encrypted store (account list, trusted senders, `meta`). 1 was the unencrypted cache,
@@ -150,6 +153,19 @@ create table if not exists draft_attachments (
     created_at integer not null
 );
 create index if not exists draft_attachments_message on draft_attachments (message_id);
+create table if not exists signatures (
+    id integer primary key autoincrement,
+    account_id text not null,
+    name text not null,
+    html text not null,
+    created_at integer not null
+);
+create index if not exists signatures_account on signatures (account_id);
+create table if not exists signature_defaults (
+    account_id text primary key,
+    new_message integer references signatures (id) on delete set null,
+    reply integer references signatures (id) on delete set null
+);
 "
 );
 
@@ -1367,6 +1383,14 @@ impl Cache {
                 "delete from draft_attachments where account_id = ?1",
                 params![account],
             )?;
+            c.execute(
+                "delete from signature_defaults where account_id = ?1",
+                params![account],
+            )?;
+            c.execute(
+                "delete from signatures where account_id = ?1",
+                params![account],
+            )?;
             // Remove the account's data from the WAL and free pages too, not only from the tables.
             c.execute_batch("pragma wal_checkpoint(TRUNCATE); vacuum;")
         })
@@ -1608,6 +1632,136 @@ impl Cache {
                 "delete from draft_attachments where message_id is null and created_at < ?1",
                 params![before],
             )
+        })
+    }
+}
+
+/// A signature as stored: its HTML is sanitized before it is saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSignature {
+    pub id: i64,
+    pub account_id: String,
+    pub name: String,
+    pub html: String,
+}
+
+/// An account's default signatures (each may be none).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignatureDefaults {
+    pub account_id: String,
+    pub new_message: Option<i64>,
+    pub reply: Option<i64>,
+}
+
+/// Email signatures: several named ones per account, and per account a default for new messages
+/// and one for replies and forwards.
+impl Cache {
+    /// Every signature, by account and creation.
+    pub fn signatures(&self) -> MailResult<Vec<StoredSignature>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "select id, account_id, name, html from signatures order by account_id, id",
+            )?;
+            stmt.query_map([], |r| {
+                Ok(StoredSignature {
+                    id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    name: r.get(2)?,
+                    html: r.get(3)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    pub fn signature(&self, id: i64) -> MailResult<Option<StoredSignature>> {
+        Ok(self.signatures()?.into_iter().find(|s| s.id == id))
+    }
+
+    pub fn signature_count(&self, account: &str) -> MailResult<usize> {
+        self.with(|c| {
+            c.query_row(
+                "select count(*) from signatures where account_id = ?1",
+                params![account],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .map(|n| n.max(0) as usize)
+    }
+
+    /// Creates a signature (`id` `None`) or updates one of the same account; returns its id, or
+    /// `None` when `id` names no signature of that account.
+    pub fn save_signature(
+        &self,
+        id: Option<i64>,
+        account: &str,
+        name: &str,
+        html: &str,
+        now: i64,
+    ) -> MailResult<Option<i64>> {
+        self.with(|c| match id {
+            None => {
+                c.execute(
+                    "insert into signatures (account_id, name, html, created_at) values (?1, ?2, ?3, ?4)",
+                    params![account, name, html, now],
+                )?;
+                Ok(Some(c.last_insert_rowid()))
+            }
+            Some(id) => {
+                let changed = c.execute(
+                    "update signatures set name = ?3, html = ?4 where id = ?1 and account_id = ?2",
+                    params![id, account, name, html],
+                )?;
+                Ok((changed > 0).then_some(id))
+            }
+        })
+    }
+
+    /// Deletes a signature; a default that named it becomes none.
+    pub fn delete_signature(&self, id: i64) -> MailResult<bool> {
+        self.with(|c| {
+            c.execute("delete from signatures where id = ?1", params![id])
+                .map(|n| n > 0)
+        })
+    }
+
+    /// Every account's defaults (accounts without any are left out).
+    pub fn signature_defaults(&self) -> MailResult<Vec<SignatureDefaults>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "select account_id, new_message, reply from signature_defaults order by account_id",
+            )?;
+            stmt.query_map([], |r| {
+                Ok(SignatureDefaults {
+                    account_id: r.get(0)?,
+                    new_message: r.get(1)?,
+                    reply: r.get(2)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    /// Sets an account's defaults. Returns false (and changes nothing) when one of them is not a
+    /// signature of that account.
+    pub fn set_signature_defaults(&self, defaults: &SignatureDefaults) -> MailResult<bool> {
+        self.with(|c| {
+            for id in [defaults.new_message, defaults.reply].into_iter().flatten() {
+                let owned: bool = c.query_row(
+                    "select exists (select 1 from signatures where id = ?1 and account_id = ?2)",
+                    params![id, defaults.account_id],
+                    |r| r.get(0),
+                )?;
+                if !owned {
+                    return Ok(false);
+                }
+            }
+            c.execute(
+                "insert into signature_defaults (account_id, new_message, reply) values (?1, ?2, ?3)
+                 on conflict (account_id) do update set new_message = excluded.new_message, reply = excluded.reply",
+                params![defaults.account_id, defaults.new_message, defaults.reply],
+            )?;
+            Ok(true)
         })
     }
 }
@@ -2697,6 +2851,146 @@ mod tests {
         // Idempotent on the next open.
         let cache = Cache::from_connection(cache.conn.into_inner().unwrap()).unwrap();
         assert_eq!(cache.missing_count(inbox.id), 0);
+    }
+
+    /// The tables of a 0.3.0 store (schema version 3, before the composer and signatures).
+    const V0_3_0_TABLES: &str = "
+        create table mail_folders (id integer primary key autoincrement, account_id text not null, role text,
+            remote_id text, parent_id integer, name text not null default '', delimiter text,
+            selectable integer not null default 1, subscribed integer not null default 1,
+            uid_validity integer, highest_modseq integer, delta_link text, unread integer,
+            total integer, last_synced_at integer, missing_since integer, missing_count integer not null default 0);
+        create table messages (id integer primary key autoincrement, account_id text not null,
+            folder text not null default '', folder_id integer references mail_folders (id) on delete cascade,
+            uid integer, remote_id text, message_id text, date integer not null,
+            from_name text not null default '', from_email text not null default '',
+            to_text text not null default '', cc_text text not null default '',
+            subject text not null default '', size integer not null default 0,
+            unread integer not null default 0, flagged integer not null default 0,
+            local_only integer not null default 0, pending integer not null default 0,
+            preview text not null default '', inspection text, draft_text text, raw blob,
+            raw_size integer not null default 0);
+        create table meta (key text primary key, value integer not null);
+        create table accounts (id text primary key, position integer not null, config text not null);
+        create table trusted_senders (account_id text not null, address text not null,
+            added_at integer not null, primary key (account_id, address));
+        insert into mail_folders (account_id, role, remote_id, name) values ('acc', 'drafts', 'Drafts', 'Drafts');
+        insert into messages (account_id, folder_id, date, subject, local_only, draft_text)
+            values ('acc', 1, 1700000000, 'Old draft', 1, 'Kept text');
+        insert into trusted_senders values ('acc', 'ana@example.org', 1700000000);
+        insert into meta values ('inspector', 2);
+        pragma user_version = 3;";
+
+    #[test]
+    fn a_0_3_0_store_opens_with_the_composer_and_signature_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(V0_3_0_TABLES).unwrap();
+        let cache = Cache::from_connection(conn).unwrap();
+        // Its data is kept.
+        let list = cache.list().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].subject, "Old draft");
+        let draft = list[0].id;
+        assert_eq!(cache.trusted_senders().unwrap().len(), 1);
+        // The new tables work.
+        let file = cache
+            .stage_file("acc", "a.txt", "text/plain", b"hi", 1)
+            .unwrap();
+        cache
+            .set_draft_content(draft, "acc", "", Some("<p>x</p>"), None, &[file])
+            .unwrap();
+        assert_eq!(cache.draft_content(draft).unwrap().attachments, vec![file]);
+        let sig = cache
+            .save_signature(None, "acc", "Work", "<p>Ana</p>", 1)
+            .unwrap()
+            .unwrap();
+        assert!(
+            cache
+                .set_signature_defaults(&SignatureDefaults {
+                    account_id: "acc".into(),
+                    new_message: Some(sig),
+                    reply: None,
+                })
+                .unwrap()
+        );
+        // The version stays 3, so a 0.3 build (an update rolled back) still opens the store.
+        let version: i32 = cache
+            .with(|c| c.pragma_query_value(None, "user_version", |r| r.get(0)))
+            .unwrap();
+        assert_eq!(version, 3);
+        // Reopening is idempotent and keeps everything.
+        let cache = Cache::from_connection(cache.conn.into_inner().unwrap()).unwrap();
+        assert_eq!(cache.signatures().unwrap().len(), 1);
+        assert_eq!(
+            cache.draft_content(draft).unwrap().html.as_deref(),
+            Some("<p>x</p>")
+        );
+    }
+
+    #[test]
+    fn signatures_belong_to_their_account_and_defaults_follow_deletes() {
+        let cache = Cache::in_memory().unwrap();
+        let work = cache
+            .save_signature(None, "acc", "Work", "<p>Ana, work</p>", 1)
+            .unwrap()
+            .unwrap();
+        let short = cache
+            .save_signature(None, "acc", "Short", "<p>A.</p>", 2)
+            .unwrap()
+            .unwrap();
+        let other = cache
+            .save_signature(None, "other", "Home", "<p>Ana</p>", 3)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cache.signature_count("acc").unwrap(), 2);
+
+        // Renaming keeps the id; another account's id is not touched.
+        assert_eq!(
+            cache
+                .save_signature(Some(work), "acc", "Office", "<p>Ana, office</p>", 4)
+                .unwrap(),
+            Some(work)
+        );
+        assert_eq!(
+            cache
+                .save_signature(Some(other), "acc", "Stolen", "<p>x</p>", 5)
+                .unwrap(),
+            None
+        );
+        assert_eq!(cache.signature(other).unwrap().unwrap().name, "Home");
+        assert_eq!(cache.signature(work).unwrap().unwrap().name, "Office");
+
+        let defaults = SignatureDefaults {
+            account_id: "acc".into(),
+            new_message: Some(work),
+            reply: Some(short),
+        };
+        assert!(cache.set_signature_defaults(&defaults).unwrap());
+        // A default must be one of the account's own signatures.
+        assert!(
+            !cache
+                .set_signature_defaults(&SignatureDefaults {
+                    reply: Some(other),
+                    ..defaults.clone()
+                })
+                .unwrap()
+        );
+        assert_eq!(cache.signature_defaults().unwrap(), vec![defaults]);
+
+        // Deleting a signature clears the default that named it.
+        assert!(cache.delete_signature(short).unwrap());
+        assert_eq!(
+            cache.signature_defaults().unwrap()[0],
+            SignatureDefaults {
+                account_id: "acc".into(),
+                new_message: Some(work),
+                reply: None,
+            }
+        );
+        // Removing the account removes its signatures and defaults.
+        cache.delete_account("acc").unwrap();
+        assert_eq!(cache.signatures().unwrap().len(), 1);
+        assert!(cache.signature_defaults().unwrap().is_empty());
     }
 
     #[test]

@@ -307,6 +307,60 @@
     <tab-icon name="redo" size="ico-sm" />
   </button>
   <span class="tb-sep" aria-hidden="true"></span>
+  <span class="tb-color">
+    <button
+      id="c-sig"
+      class="tb"
+      type="button"
+      aria-haspopup="menu"
+      aria-controls="c-sig-menu"
+      [class.on]="!!signatureId()"
+      [attr.aria-expanded]="signatureOpen()"
+      [attr.aria-label]="'mail.compose.signature' | t"
+      [attr.data-tip]="'mail.compose.signature' | t"
+      (mousedown)="$event.preventDefault()"
+      (click)="signatureOpen.set(!signatureOpen())"
+    >
+      <tab-icon name="pen" size="ico-sm" />
+    </button>
+    @if (signatureOpen()) {
+      <span
+        id="c-sig-menu"
+        class="sig-menu"
+        role="menu"
+        [attr.aria-label]="'mail.compose.signature' | t"
+        (keydown)="onSignatureMenuKeydown($event)"
+      >
+        @for (sig of accountSignatures(); track sig.id) {
+          <button
+            class="sig-item"
+            type="button"
+            role="menuitemradio"
+            [attr.aria-checked]="signatureId() === sig.id"
+            (mousedown)="$event.preventDefault()"
+            (click)="pickSignature(sig)"
+          >
+            {{ sig.name }}
+          </button>
+        } @empty {
+          <span class="sig-empty muted small" role="none">{{
+            'mail.compose.signatureEmpty' | t
+          }}</span>
+        }
+        <button
+          class="sig-item"
+          type="button"
+          role="menuitemradio"
+          [attr.aria-checked]="!signatureId()"
+          (mousedown)="$event.preventDefault()"
+          (click)="pickSignature(null)"
+        >
+          {{ 'mail.compose.signatureNone' | t }}
+        </button>
+      </span>
+    }
+  </span>
+  <span class="tb-sep" aria-hidden="true"></span>
   <button
     class="tb"
     type="button"

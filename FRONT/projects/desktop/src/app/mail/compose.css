@@ -440,3 +440,49 @@
   pointer-events: none;
   color: var(--hud-text-3);
 }
+
+.sig-menu {
+  position: absolute;
+  z-index: 6;
+  top: 34px;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--hud-radius-m);
+  background: var(--hud-popover);
+  border: 1px solid var(--hud-line-2);
+  box-shadow: var(--hud-shadow-pop);
+}
+
+.sig-item {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--hud-radius-m);
+  background: transparent;
+  color: var(--hud-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sig-item:hover,
+.sig-item:focus-visible {
+  background: var(--hud-tint-hover);
+}
+
+.sig-item[aria-checked='true'] {
+  color: var(--hud-accent-1);
+}
+
+.sig-empty {
+  padding: 6px 10px;
+}
+
+:host ::ng-deep .c-editor .c-signature {
+  margin-top: 0.6em;
+  color: var(--hud-text-2);
+}

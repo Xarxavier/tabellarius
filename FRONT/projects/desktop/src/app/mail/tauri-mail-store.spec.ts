@@ -273,6 +273,34 @@ describe('TauriMailStore', () => {
     expect(sent.map((m) => m.id)).toEqual(['s1']);
   });
 
+  it('reads and changes signatures through the desktop commands', async () => {
+    const stored = { id: '7', accountId: 'a1', name: 'Work', html: '<p>Ana</p>' };
+    bridge.handlers['mail_signatures'] = () => ({
+      signatures: [stored],
+      defaults: [{ accountId: 'a1', newId: '7', replyId: null }],
+    });
+    bridge.handlers['mail_save_signature'] = () => ({ ...stored, id: '8', name: 'Short' });
+    bridge.handlers['mail_delete_signature'] = () => null;
+    bridge.handlers['mail_set_signature_defaults'] = () => null;
+    const store = await setUp();
+    await store.loadSignatures();
+    expect(store.signatures().signatures).toEqual([stored]);
+
+    await store.saveSignature({ accountId: 'a1', name: 'Short', html: '<p>A.</p>' });
+    expect(bridge.callsOf('mail_save_signature')).toEqual([
+      { signature: { accountId: 'a1', name: 'Short', html: '<p>A.</p>' } },
+    ]);
+    expect(store.signatures().signatures.map((s) => s.id)).toEqual(['7', '8']);
+
+    await store.setSignatureDefaults({ accountId: 'a1', newId: '8', replyId: '7' });
+    expect(bridge.callsOf('mail_set_signature_defaults')).toEqual([
+      { defaults: { accountId: 'a1', newId: '8', replyId: '7' } },
+    ]);
+    await store.deleteSignature('7');
+    expect(bridge.callsOf('mail_delete_signature')).toEqual([{ id: '7' }]);
+    expect(store.signatures().defaults).toEqual([{ accountId: 'a1', newId: '8', replyId: null }]);
+  });
+
   it('treats a send whose local copy could not be kept as sent', async () => {
     messages = [
       ...messages,

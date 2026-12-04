@@ -26,6 +26,7 @@ import { accountBadge } from '../mail/account-status';
 import { MailAccounts } from '../mail/mail-accounts';
 import { MailActions } from '../mail/mail-actions';
 import { MailStore } from '../mail/mail-store';
+import { SignatureSettings } from '../mail/signatures/signature-settings';
 import { Account, isFlaggedBySecurity, TrustedSender } from '../mail/models';
 import { Vault } from '../vault/vault';
 import { Accent, ACCENTS, Appearance, Density } from './appearance';
@@ -42,7 +43,7 @@ interface TrustedRow {
 @Component({
   selector: 'tab-settings',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [Badge, Icon, TPipe],
+  imports: [Badge, Icon, SignatureSettings, TPipe],
   host: { class: 'glass', role: 'region', '[attr.aria-label]': 'regionLabel()' },
   templateUrl: './settings.html',
   styleUrl: './settings.css',

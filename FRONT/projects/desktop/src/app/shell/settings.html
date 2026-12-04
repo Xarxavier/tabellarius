@@ -164,6 +164,15 @@
     <p class="muted small">{{ 'settings.languageNote' | t }}</p>
   </section>
 
+  <section class="set-sec" aria-labelledby="s-mail">
+    <h2 id="s-mail">{{ 'settings.mail' | t }}</h2>
+    <h3 id="s-signatures">{{ 'settings.signatures' | t }}</h3>
+    <p class="muted small">{{ 'settings.signatures.intro' | t }}</p>
+    @defer (on idle) {
+      <tab-signature-settings />
+    }
+  </section>
+
   <section class="set-sec" aria-labelledby="s-notify">
     <h2 id="s-notify">{{ 'settings.notifications' | t }}</h2>
     @if (notifications.settings(); as n) {

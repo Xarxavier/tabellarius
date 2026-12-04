@@ -1,0 +1,178 @@
+@for (row of rows(); track row.account.id) {
+  <div class="sig-acct" role="group" [attr.aria-labelledby]="'sig-a-' + row.account.id">
+    <h4 [id]="'sig-a-' + row.account.id">{{ row.account.label }} · {{ row.account.email }}</h4>
+    @if (row.signatures.length) {
+      <ul class="sig-list">
+        @for (sig of row.signatures; track sig.id) {
+          <li class="sig-row">
+            <span class="grow">{{ sig.name }}</span>
+            <button
+              class="btn btn-quiet"
+              type="button"
+              [attr.aria-label]="'settings.signatures.edit' | t: { name: sig.name }"
+              (click)="edit(sig)"
+            >
+              <tab-icon name="pen" size="ico-sm" />{{ 'settings.signatures.editShort' | t }}
+            </button>
+            @if (confirmDelete() === sig.id) {
+              <button
+                class="btn btn-quiet confirm"
+                type="button"
+                (click)="remove(sig)"
+                (blur)="cancelDelete(sig.id)"
+              >
+                {{ 'settings.signatures.deleteConfirm' | t }}
+              </button>
+            } @else {
+              <button
+                class="icon-btn"
+                type="button"
+                [attr.aria-label]="'settings.signatures.delete' | t: { name: sig.name }"
+                (click)="remove(sig)"
+              >
+                <tab-icon name="trash" size="ico-sm" />
+              </button>
+            }
+          </li>
+        }
+      </ul>
+      <div class="sig-defaults">
+        <label>
+          <span>{{ 'settings.signatures.defaultNew' | t }}</span>
+          <select class="sig-select" (change)="setDefault(row, 'new', $event)">
+            <option value="" [selected]="!row.defaults.newId">
+              {{ 'mail.compose.signatureNone' | t }}
+            </option>
+            @for (sig of row.signatures; track sig.id) {
+              <option [value]="sig.id" [selected]="row.defaults.newId === sig.id">
+                {{ sig.name }}
+              </option>
+            }
+          </select>
+        </label>
+        <label>
+          <span>{{ 'settings.signatures.defaultReply' | t }}</span>
+          <select class="sig-select" (change)="setDefault(row, 'reply', $event)">
+            <option value="" [selected]="!row.defaults.replyId">
+              {{ 'mail.compose.signatureNone' | t }}
+            </option>
+            @for (sig of row.signatures; track sig.id) {
+              <option [value]="sig.id" [selected]="row.defaults.replyId === sig.id">
+                {{ sig.name }}
+              </option>
+            }
+          </select>
+        </label>
+      </div>
+    } @else {
+      <p class="muted small">{{ 'settings.signatures.none' | t }}</p>
+    }
+    @if (editing()?.accountId === row.account.id) {
+      <div
+        class="sig-panel"
+        role="group"
+        [attr.aria-label]="
+          (editing()!.id ? 'settings.signatures.editTitle' : 'settings.signatures.newTitle') | t
+        "
+        (keydown)="onPanelKeydown($event)"
+      >
+        <label class="sig-name">
+          <span>{{ 'settings.signatures.name' | t }}</span>
+          <input
+            #sigName
+            type="text"
+            maxlength="64"
+            [value]="name()"
+            (input)="name.set(value($event))"
+          />
+        </label>
+        <div class="sig-tools" role="toolbar" [attr.aria-label]="'mail.compose.toolbar' | t">
+          <button
+            class="tb"
+            type="button"
+            [attr.aria-label]="'mail.compose.bold' | t"
+            (mousedown)="$event.preventDefault()"
+            (click)="run('bold')"
+          >
+            <b>B</b>
+          </button>
+          <button
+            class="tb"
+            type="button"
+            [attr.aria-label]="'mail.compose.italic' | t"
+            (mousedown)="$event.preventDefault()"
+            (click)="run('italic')"
+          >
+            <i>I</i>
+          </button>
+          <button
+            class="tb"
+            type="button"
+            [attr.aria-label]="'mail.compose.underline' | t"
+            (mousedown)="$event.preventDefault()"
+            (click)="run('underline')"
+          >
+            <u>U</u>
+          </button>
+          <button
+            class="tb"
+            type="button"
+            [attr.aria-label]="'mail.compose.link' | t"
+            (mousedown)="$event.preventDefault()"
+            (click)="addLink()"
+          >
+            <tab-icon name="link" size="ico-sm" />
+          </button>
+          <button
+            class="tb"
+            type="button"
+            [attr.aria-label]="'settings.signatures.image' | t"
+            (click)="pickImage()"
+          >
+            <tab-icon name="image" size="ico-sm" />
+          </button>
+          <input
+            #sigImage
+            class="sr-only"
+            type="file"
+            multiple
+            tabindex="-1"
+            aria-hidden="true"
+            [attr.accept]="imageTypes"
+            (change)="onImagePicked($event)"
+          />
+        </div>
+        @if (linkOpen()) {
+          <label class="sig-name">
+            <span>{{ 'settings.signatures.linkPrompt' | t }}</span>
+            <input
+              #sigLink
+              type="url"
+              [value]="linkText()"
+              (input)="linkText.set(value($event))"
+              (keydown)="onLinkKeydown($event)"
+            />
+          </label>
+        }
+        <div #sigEditor class="sig-editor"></div>
+        @if (error(); as message) {
+          <p class="sig-error" role="alert">{{ message }}</p>
+        }
+        <div class="sig-actions">
+          <button class="btn btn-primary" type="button" [disabled]="saving()" (click)="save()">
+            {{ 'settings.signatures.save' | t }}
+          </button>
+          <button class="btn btn-quiet" type="button" (click)="cancel()">
+            {{ 'settings.signatures.cancel' | t }}
+          </button>
+        </div>
+      </div>
+    } @else {
+      <button class="btn btn-ghost start" type="button" (click)="startNew(row.account.id)">
+        <tab-icon name="plus" />{{ 'settings.signatures.add' | t }}
+      </button>
+    }
+  </div>
+} @empty {
+  <p class="muted small">{{ 'settings.signatures.noAccounts' | t }}</p>
+}

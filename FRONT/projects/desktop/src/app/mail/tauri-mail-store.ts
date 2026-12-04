@@ -27,6 +27,15 @@ import {
   Undo,
 } from './mail-store';
 import {
+  Signature,
+  SignatureDefaults,
+  SignatureInput,
+  SignatureSet,
+  withDefaults,
+  withoutSignature,
+  withSaved,
+} from './signatures/signatures';
+import {
   Account,
   Attachment,
   bodyFromText,
@@ -507,6 +516,30 @@ export class TauriMailStore extends MailStore {
 
   override draftContent(id: string): Promise<DraftContent> {
     return this.bridge.invoke<DraftContent>('mail_draft', { id });
+  }
+
+  override async loadSignatures(): Promise<SignatureSet> {
+    const set = await this.bridge.invoke<SignatureSet>('mail_signatures');
+    this.signatureState.set(set);
+    return set;
+  }
+
+  override async saveSignature(input: SignatureInput): Promise<Signature> {
+    const saved = await this.bridge.invoke<Signature>('mail_save_signature', {
+      signature: input,
+    });
+    this.signatureState.update((set) => withSaved(set, saved));
+    return saved;
+  }
+
+  override async deleteSignature(id: string): Promise<void> {
+    await this.bridge.invoke('mail_delete_signature', { id });
+    this.signatureState.update((set) => withoutSignature(set, id));
+  }
+
+  override async setSignatureDefaults(defaults: SignatureDefaults): Promise<void> {
+    await this.bridge.invoke('mail_set_signature_defaults', { defaults });
+    this.signatureState.update((set) => withDefaults(set, defaults));
   }
 
   override async stageAttachment(accountId: string, file: File): Promise<StagedAttachment> {

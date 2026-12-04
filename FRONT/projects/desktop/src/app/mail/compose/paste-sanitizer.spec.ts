@@ -8,6 +8,16 @@ function clean(html: string): string {
 }
 
 describe('sanitizePastedHtml', () => {
+  it('keeps the signature marker only for the composer’s own drafts, never for a paste', () => {
+    const html =
+      '<p>Hi</p><div data-signature="12" onclick="x()" class="c"><p><b>Ana</b></p></div>' +
+      '<div data-signature="bad id!"><p>Fake</p></div>';
+    expect(sanitizePastedHtml(html, new DOMParser(), { keepSignatureBlocks: true }).html).toBe(
+      '<p>Hi</p><div data-signature="12"><p><b>Ana</b></p></div><p><p>Fake</p></p>',
+    );
+    expect(clean(html)).not.toContain('data-signature');
+  });
+
   it('keeps basic formatting from Word, web pages and other mail', () => {
     const word =
       '<html xmlns:o="urn:schemas-microsoft-com:office:office"><head><style>p.MsoNormal{margin:0}</style></head><body>' +

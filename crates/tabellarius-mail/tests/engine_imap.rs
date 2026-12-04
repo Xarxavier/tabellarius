@@ -9,7 +9,7 @@ use support::fake_smtp::FakeSmtp;
 use tabellarius_mail::credentials::{MemorySecretStore, SecretStore, password_key};
 use tabellarius_mail::model::{
     AccountSyncProgress, DraftInput, FolderKey, FolderRole, ImapAccountInput, ReplyKind, ReplyRef,
-    Security, ServerSettings, SyncStage,
+    Security, ServerSettings, SignatureDefaultsDto, SignatureInput, SyncStage,
 };
 use tabellarius_mail::{Engine, EngineConfig, EngineEvents, codes};
 
@@ -115,6 +115,85 @@ async fn remote_plaintext_servers_are_refused() {
     assert_eq!(
         s.engine.add_imap_account(i).await.unwrap_err().code,
         codes::INVALID_INPUT
+    );
+}
+
+#[tokio::test]
+async fn signatures_are_sanitized_per_account_with_defaults() {
+    let s = setup().await;
+    let account = s
+        .engine
+        .add_imap_account(input(&s, "app-password"))
+        .await
+        .unwrap();
+    let saved = s
+        .engine
+        .save_signature(&SignatureInput {
+            id: None,
+            account_id: account.id.clone(),
+            name: "  Work\u{0007} ".into(),
+            html: "<p onclick=\"x()\">Ana<script>alert(1)</script> <img src=\"https://tracker.example.com/p.gif\"></p>".into(),
+        })
+        .unwrap();
+    assert_eq!(saved.name, "Work");
+    // The remote image loses its source (an empty element, which the editor drops).
+    assert_eq!(saved.html, "<p>Ana <img></p>");
+    let renamed = s
+        .engine
+        .save_signature(&SignatureInput {
+            id: Some(saved.id.clone()),
+            account_id: account.id.clone(),
+            name: "Office".into(),
+            html: saved.html.clone(),
+        })
+        .unwrap();
+    assert_eq!(renamed.id, saved.id);
+
+    let defaults = SignatureDefaultsDto {
+        account_id: account.id.clone(),
+        new_id: Some(saved.id.clone()),
+        reply_id: None,
+    };
+    s.engine.set_signature_defaults(&defaults).unwrap();
+    let all = s.engine.signatures().unwrap();
+    assert_eq!(all.signatures.len(), 1);
+    assert_eq!(all.signatures[0].name, "Office");
+    assert_eq!(all.defaults, vec![defaults]);
+
+    // Refused: no name, an unknown account, a default that is not one of the account's.
+    let refused = |input: SignatureInput| s.engine.save_signature(&input).unwrap_err().code;
+    assert_eq!(
+        refused(SignatureInput {
+            account_id: account.id.clone(),
+            name: " ".into(),
+            ..SignatureInput::default()
+        }),
+        codes::INVALID_INPUT
+    );
+    assert_eq!(
+        refused(SignatureInput {
+            account_id: "nobody".into(),
+            name: "x".into(),
+            ..SignatureInput::default()
+        }),
+        codes::NOT_FOUND
+    );
+    assert!(
+        s.engine
+            .set_signature_defaults(&SignatureDefaultsDto {
+                account_id: account.id.clone(),
+                new_id: Some("999".into()),
+                reply_id: None,
+            })
+            .is_err()
+    );
+
+    s.engine.delete_signature(&saved.id).unwrap();
+    let all = s.engine.signatures().unwrap();
+    assert!(all.signatures.is_empty());
+    assert_eq!(
+        all.defaults[0].new_id, None,
+        "the default follows the delete"
     );
 }
 

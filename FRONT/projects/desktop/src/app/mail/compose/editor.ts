@@ -7,15 +7,29 @@
  * JPEG, GIF or WebP). Pasted HTML is sanitized first (`paste-sanitizer.ts`) and then parsed
  * through this schema; the HTML that is sent is serialized from the editor model.
  */
-import { Editor, Extension, JSONContent } from '@tiptap/core';
+import {
+  Editor,
+  Extension,
+  generateJSON,
+  getHTMLFromFragment,
+  JSONContent,
+  mergeAttributes,
+  Node,
+} from '@tiptap/core';
 import Image from '@tiptap/extension-image';
 import { Color, FontSize, TextStyle } from '@tiptap/extension-text-style';
 import { Placeholder } from '@tiptap/extensions';
 import StarterKit from '@tiptap/starter-kit';
 
 import { INLINE_IMAGE_TYPES, MAX_INLINE_IMAGE_BYTES, readAsDataUrl } from './attachments';
-import { DocNode, docToText } from './editor-doc';
-import { safeHref, sanitizePastedHtml } from './paste-sanitizer';
+import {
+  DocNode,
+  docToText,
+  SignatureUse,
+  withoutSignatureNodes,
+  withSignatureNode,
+} from './editor-doc';
+import { safeHref, sanitizePastedHtml, SIGNATURE_ATTRIBUTE } from './paste-sanitizer';
 
 const EMBEDDED_IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,/i;
 
@@ -48,10 +62,21 @@ export type FormatCommand =
   | 'undo'
   | 'redo';
 
+/** A signature as the editor shows it (`html` sanitized by the desktop side). */
+export interface EditorSignature {
+  readonly id: string;
+  readonly html: string;
+}
+
 export interface ComposerEditorOptions {
   readonly element: HTMLElement;
   /** A document (new message, reply, forward) or HTML (a draft saved by this editor). */
   readonly content: DocNode | string;
+  /**
+   * A signature to start a new document with (ignored for HTML content): at the end of a new
+   * message, above the quoted original of a reply or forward.
+   */
+  readonly signature?: { readonly value: EditorSignature; readonly use: SignatureUse } | null;
   readonly placeholder: string;
   /** Accessible name of the editable area. */
   readonly label: string;
@@ -80,12 +105,45 @@ const SafeImage = Image.extend({
   },
 });
 
+/**
+ * The signature block: `<div data-signature="id">` around the signature's own blocks. Only the
+ * composer's own drafts keep the marker when reopened; pasted HTML never has it.
+ */
+const SignatureBlock = Node.create({
+  name: 'signature',
+  group: 'block',
+  content: 'block+',
+  defining: true,
+  addAttributes() {
+    return {
+      id: {
+        default: null,
+        parseHTML: (el) => el.getAttribute(SIGNATURE_ATTRIBUTE),
+        renderHTML: (attrs) => ({ [SIGNATURE_ATTRIBUTE]: attrs['id'] }),
+      },
+    };
+  },
+  parseHTML() {
+    return [{ tag: `div[${SIGNATURE_ATTRIBUTE}]` }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['div', mergeAttributes(HTMLAttributes, { class: 'c-signature' }), 0];
+  },
+});
+
+/** The signature's HTML wrapped in its block, sanitized again on the way in. */
+function signatureHtml(signature: EditorSignature): string {
+  const id = signature.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  return `<div ${SIGNATURE_ATTRIBUTE}="${id}">${sanitizePastedHtml(signature.html).html || '<p></p>'}</div>`;
+}
+
 function isImage(file: File): boolean {
   return INLINE_IMAGE_TYPES.has(file.type);
 }
 
 export class ComposerEditor {
   private readonly editor: Editor;
+  private readonly extensions: Parameters<typeof generateJSON>[1];
 
   constructor(private readonly options: ComposerEditorOptions) {
     const shortcuts = Extension.create({
@@ -103,35 +161,46 @@ export class ComposerEditor {
         'Mod-Space': () => this.run('clear'),
       }),
     });
-    const content =
-      typeof options.content === 'string'
-        ? sanitizePastedHtml(options.content).html
-        : (options.content as JSONContent);
+    const extensions = [
+      StarterKit.configure({
+        code: false,
+        codeBlock: false,
+        heading: { levels: [1, 2, 3] },
+        link: {
+          openOnClick: false,
+          autolink: true,
+          linkOnPaste: true,
+          defaultProtocol: 'https',
+          protocols: ['mailto'],
+          isAllowedUri: (url) => safeHref(url) !== null,
+          HTMLAttributes: { rel: 'noopener noreferrer nofollow', target: null, class: null },
+        },
+      }),
+      TextStyle,
+      Color,
+      FontSize,
+      SafeImage.configure({ inline: true, allowBase64: true }),
+      SignatureBlock,
+      Placeholder.configure({ placeholder: options.placeholder }),
+      shortcuts,
+    ];
+    this.extensions = extensions;
+    let content: JSONContent | string;
+    if (typeof options.content === 'string') {
+      content = sanitizePastedHtml(options.content, undefined, { keepSignatureBlocks: true }).html;
+    } else if (options.signature) {
+      content = withSignatureNode(
+        options.content,
+        this.signatureNode(options.signature.value),
+        options.signature.use,
+      ) as JSONContent;
+    } else {
+      content = options.content as JSONContent;
+    }
     this.editor = new Editor({
       element: options.element,
       content,
-      extensions: [
-        StarterKit.configure({
-          code: false,
-          codeBlock: false,
-          heading: { levels: [1, 2, 3] },
-          link: {
-            openOnClick: false,
-            autolink: true,
-            linkOnPaste: true,
-            defaultProtocol: 'https',
-            protocols: ['mailto'],
-            isAllowedUri: (url) => safeHref(url) !== null,
-            HTMLAttributes: { rel: 'noopener noreferrer nofollow', target: null, class: null },
-          },
-        }),
-        TextStyle,
-        Color,
-        FontSize,
-        SafeImage.configure({ inline: true, allowBase64: true }),
-        Placeholder.configure({ placeholder: options.placeholder }),
-        shortcuts,
-      ],
+      extensions,
       editorProps: {
         attributes: {
           'aria-label': options.label,
@@ -253,6 +322,57 @@ export class ComposerEditor {
       if (!EMBEDDED_IMAGE.test(src)) continue;
       this.editor.chain().focus().setImage({ src, alt: file.name }).run();
     }
+  }
+
+  /** A signature as a block node of this schema. */
+  private signatureNode(signature: EditorSignature): DocNode {
+    const doc = generateJSON(signatureHtml(signature), this.extensions) as DocNode;
+    return doc.content?.find((n) => n.type === 'signature') ?? { type: 'paragraph' };
+  }
+
+  /** The signature block in the message, or `null` (its HTML as the editor serializes it). */
+  signature(): EditorSignature | null {
+    let found: EditorSignature | null = null;
+    this.editor.state.doc.descendants((node) => {
+      if (found) return false;
+      if (node.type.name !== 'signature') return true;
+      found = {
+        id: String(node.attrs['id'] ?? ''),
+        html: getHTMLFromFragment(node.content, this.editor.schema),
+      };
+      return false;
+    });
+    return found;
+  }
+
+  /**
+   * Inserts, replaces or (with `null`) removes the signature block: a new one goes at the end
+   * of a new message, or above the quoted original of a reply or forward.
+   */
+  setSignature(signature: EditorSignature | null, use: SignatureUse): void {
+    const { doc } = this.editor.state;
+    let range: { from: number; to: number } | null = null;
+    doc.forEach((node, offset) => {
+      if (!range && node.type.name === 'signature')
+        range = { from: offset, to: offset + node.nodeSize };
+    });
+    const chain = this.editor.chain();
+    if (range) {
+      const { from, to } = range;
+      if (signature)
+        chain.insertContentAt({ from, to }, this.signatureNode(signature) as JSONContent);
+      else chain.deleteRange({ from, to });
+    } else if (signature) {
+      const first = doc.firstChild;
+      const at = use === 'reply' && first && doc.childCount > 1 ? first.nodeSize : doc.content.size;
+      chain.insertContentAt(at, this.signatureNode(signature) as JSONContent);
+    }
+    chain.run();
+  }
+
+  /** The plain text without the signature block (is anything written besides it?). */
+  textWithoutSignature(): string {
+    return docToText(withoutSignatureNodes(this.editor.getJSON() as DocNode));
   }
 
   /** HTML serialized from the editor model (what is saved and sent). */

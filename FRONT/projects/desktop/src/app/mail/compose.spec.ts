@@ -98,6 +98,169 @@ describe('Compose', () => {
     return event;
   }
 
+  describe('signatures', () => {
+    async function seed(): Promise<{ work: string; workReply: string; home: string }> {
+      const work = await store.saveSignature({
+        accountId: 'work',
+        name: 'Work',
+        html: '<p><b>Ana</b> · Work</p>',
+      });
+      const workReply = await store.saveSignature({
+        accountId: 'work',
+        name: 'Short',
+        html: '<p>A.</p>',
+      });
+      const home = await store.saveSignature({
+        accountId: 'personal',
+        name: 'Home',
+        html: '<p>Ana at home</p>',
+      });
+      await store.setSignatureDefaults({
+        accountId: 'work',
+        newId: work.id,
+        replyId: workReply.id,
+      });
+      await store.setSignatureDefaults({ accountId: 'personal', newId: home.id, replyId: null });
+      return { work: work.id, workReply: workReply.id, home: home.id };
+    }
+
+    function signatureBlocks(fixture: ComponentFixture<Compose>): HTMLElement[] {
+      return Array.from(el(fixture).querySelectorAll<HTMLElement>('.c-editor [data-signature]'));
+    }
+
+    function chooseFrom(fixture: ComponentFixture<Compose>, id: string): void {
+      const select = el(fixture).querySelector('#c-from') as HTMLSelectElement;
+      select.value = id;
+      select.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+    }
+
+    it('starts a new message with the account’s default for new mail, at the end', async () => {
+      const ids = await seed();
+      const fixture = await open({ title: 'New message', accountId: 'work', text: 'Hello' });
+      const blocks = signatureBlocks(fixture);
+      expect(blocks.map((b) => b.getAttribute('data-signature'))).toEqual([ids.work]);
+      expect(blocks[0].textContent).toBe('Ana · Work');
+      const doc = editorOf(fixture).getJSON();
+      expect(doc.content?.map((n) => n.type)).toEqual(['paragraph', 'signature']);
+      // The plain-text alternative carries the signature too.
+      expect(editorOf(fixture).getText()).toContain('Ana · Work');
+    });
+
+    it('puts the reply default above the quoted original', async () => {
+      const ids = await seed();
+      const fixture = await open({
+        title: 'Reply',
+        accountId: 'work',
+        to: 'bo@example.org',
+        subject: 'Re: Plan',
+        quote: { header: ['— Bo wrote:'], body: [{ inlines: [{ kind: 'text', text: 'Old' }] }] },
+        replyTo: { messageId: 'm1', kind: 'reply' },
+      });
+      const types = editorOf(fixture)
+        .getJSON()
+        .content?.map((n) => n.type);
+      // Room to write, the signature, then the quoted original.
+      expect(types?.slice(0, 2)).toEqual(['paragraph', 'signature']);
+      expect(types!.indexOf('signature')).toBeLessThan(types!.indexOf('blockquote'));
+      expect(signatureBlocks(fixture)[0].getAttribute('data-signature')).toBe(ids.workReply);
+    });
+
+    it('swaps an untouched signature when the From account changes, but keeps an edited one', async () => {
+      const ids = await seed();
+      const fixture = await open({ title: 'New message', accountId: 'work' });
+      chooseFrom(fixture, 'personal');
+      expect(signatureBlocks(fixture).map((b) => b.getAttribute('data-signature'))).toEqual([
+        ids.home,
+      ]);
+
+      // Edited: typed into the signature, then the account changes back.
+      const editor = editorOf(fixture);
+      let inside = 0;
+      editor.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'signature') inside = pos + 2;
+        return !inside;
+      });
+      editor.chain().insertContentAt(inside, 'PS ').run();
+      chooseFrom(fixture, 'work');
+      const blocks = signatureBlocks(fixture);
+      expect(blocks.map((b) => b.getAttribute('data-signature'))).toEqual([ids.home]);
+      expect(blocks[0].textContent).toContain('PS');
+    });
+
+    it('a removed signature is not brought back by an account change', async () => {
+      await seed();
+      const fixture = await open({ title: 'New message', accountId: 'work' });
+      const editor = editorOf(fixture);
+      editor.state.doc.forEach((node, offset) => {
+        if (node.type.name === 'signature')
+          editor
+            .chain()
+            .deleteRange({ from: offset, to: offset + node.nodeSize })
+            .run();
+      });
+      chooseFrom(fixture, 'personal');
+      expect(signatureBlocks(fixture)).toEqual([]);
+    });
+
+    it('the picker inserts, replaces and removes the signature', async () => {
+      const ids = await seed();
+      const fixture = await open({ title: 'New message', accountId: 'work' });
+      (el(fixture).querySelector('#c-sig') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      const items = () =>
+        Array.from(el(fixture).querySelectorAll<HTMLButtonElement>('#c-sig-menu .sig-item'));
+      expect(items().map((b) => b.textContent?.trim())).toEqual(['Work', 'Short', 'No signature']);
+      expect(items()[0].getAttribute('aria-checked')).toBe('true');
+      items()[1].click();
+      fixture.detectChanges();
+      expect(signatureBlocks(fixture).map((b) => b.getAttribute('data-signature'))).toEqual([
+        ids.workReply,
+      ]);
+      expect(el(fixture).querySelector('#c-sig-menu')).toBeNull();
+
+      (el(fixture).querySelector('#c-sig') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      items()[2].click();
+      fixture.detectChanges();
+      expect(signatureBlocks(fixture)).toEqual([]);
+    });
+
+    it('an untouched signature alone is not a draft to keep', async () => {
+      await seed();
+      const saved = vi.spyOn(store, 'persistDraft');
+      const fixture = await open({ title: 'New message', accountId: 'work' });
+      key(el(fixture), 'Escape');
+      await settle();
+      expect(shell.compose()).toBeNull();
+      expect(saved).not.toHaveBeenCalled();
+    });
+
+    it('a reopened draft keeps its signature block and the sent HTML has no marker inside text', async () => {
+      const ids = await seed();
+      const fixture = await open({ title: 'New message', accountId: 'work' });
+      typeInto(fixture, '#c-subj', 'With signature');
+      await (
+        fixture.componentInstance as unknown as { saveAndClose(): Promise<void> }
+      ).saveAndClose();
+      fixture.destroy();
+      const draft = store
+        .messages()
+        .find((m) => m.folder === 'drafts' && m.subject === 'With signature')!;
+      const content = await store.draftContent(draft.id);
+      expect(content.html).toContain(`data-signature="${ids.work}"`);
+      const reopened = await open({
+        title: 'Draft',
+        accountId: 'work',
+        subject: 'With signature',
+        draftId: draft.id,
+      });
+      expect(signatureBlocks(reopened).map((b) => b.getAttribute('data-signature'))).toEqual([
+        ids.work,
+      ]);
+    });
+  });
+
   it('replies under the quoted original, rendered from the sanitized body', async () => {
     const fixture = await open({
       title: 'Reply',

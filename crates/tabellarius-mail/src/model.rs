@@ -551,6 +551,47 @@ pub struct DraftContentDto {
     pub reply_to: Option<ReplyRef>,
 }
 
+/// A signature (`mail_signatures`, `mail_save_signature`): sanitized HTML, inline images kept
+/// as embedded `data:` URLs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignatureDto {
+    pub id: String,
+    pub account_id: String,
+    pub name: String,
+    pub html: String,
+}
+
+/// An account's default signatures (`None`: no signature).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignatureDefaultsDto {
+    pub account_id: String,
+    #[serde(default)]
+    pub new_id: Option<String>,
+    #[serde(default)]
+    pub reply_id: Option<String>,
+}
+
+/// `mail_signatures`: every signature and every account's defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignaturesDto {
+    pub signatures: Vec<SignatureDto>,
+    pub defaults: Vec<SignatureDefaultsDto>,
+}
+
+/// Input of `mail_save_signature` (no `id`: a new signature).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignatureInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub account_id: String,
+    pub name: String,
+    pub html: String,
+}
+
 /// Input of `mail_add_imap_account`. The password is used once and goes to the credential store.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -1,6 +1,48 @@
-import { bodyToNodes, docToText, quotedDoc, textToDoc } from './editor-doc';
+import {
+  bodyToNodes,
+  docToText,
+  quotedDoc,
+  textToDoc,
+  withoutSignatureNodes,
+  withSignatureNode,
+} from './editor-doc';
 
 describe('editor documents', () => {
+  const signature = {
+    type: 'signature',
+    attrs: { id: 's1' },
+    content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Ana Example' }] }],
+  };
+
+  it('puts the signature at the end of a new message', () => {
+    const doc = withSignatureNode(textToDoc('Hello'), signature, 'new');
+    expect(doc.content?.map((n) => n.type)).toEqual(['paragraph', 'signature']);
+    expect(docToText(doc)).toBe('Hello\n\nAna Example');
+  });
+
+  it('puts the signature of a reply or forward above the quoted original', () => {
+    const quoted = quotedDoc(['From: Bo'], [{ inlines: [{ kind: 'text', text: 'Original' }] }]);
+    const doc = withSignatureNode(quoted, signature, 'reply');
+    expect(doc.content?.map((n) => n.type)).toEqual([
+      'paragraph',
+      'signature',
+      'paragraph',
+      'paragraph',
+      'blockquote',
+    ]);
+    // The plain-text alternative carries the signature text too.
+    expect(docToText(doc)).toBe('Ana Example\n\nFrom: Bo\n\n> Original');
+  });
+
+  it('replaces an existing signature in place and can leave it out', () => {
+    const doc = withSignatureNode(textToDoc('Hi'), signature, 'new');
+    const other = { ...signature, attrs: { id: 's2' } };
+    const swapped = withSignatureNode(doc, other, 'reply');
+    expect(swapped.content?.filter((n) => n.type === 'signature')).toEqual([other]);
+    expect(swapped.content?.[1]).toBe(other);
+    expect(docToText(withoutSignatureNodes(swapped))).toBe('Hi');
+  });
+
   it('turns plain text into paragraphs and line breaks', () => {
     expect(textToDoc('Hi\nthere\n\nBye')).toEqual({
       type: 'doc',

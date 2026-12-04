@@ -7,7 +7,8 @@ use serde_json::Value;
 use tabellarius_mail::calendar::EventDraftInput;
 use tabellarius_mail::model::{
     AccountDto, AccountSyncProgress, DraftContentDto, DraftInput, FolderDto, FolderKey,
-    ImapAccountInput, MessageBodyDto, MessageDto, StagedAttachmentDto, TrustedSenderDto,
+    ImapAccountInput, MessageBodyDto, MessageDto, SignatureDefaultsDto, SignatureDto,
+    SignatureInput, SignaturesDto, StagedAttachmentDto, TrustedSenderDto,
 };
 use tabellarius_mail::{
     BrokerAccount, CalendarData, CapabilitiesDto, Engine, EngineEvents, MailError, MailResult,
@@ -327,6 +328,34 @@ pub fn mail_trusted_senders(state: State<'_, MailState>) -> MailResult<Vec<Trust
 #[tauri::command]
 pub fn mail_save_draft(draft: DraftInput, state: State<'_, MailState>) -> MailResult<MessageDto> {
     state.engine()?.save_draft(&draft)
+}
+
+/// Every signature and every account's defaults.
+#[tauri::command]
+pub fn mail_signatures(state: State<'_, MailState>) -> MailResult<SignaturesDto> {
+    state.engine()?.signatures()
+}
+
+/// Creates or updates a signature; answers it as stored (sanitized).
+#[tauri::command]
+pub fn mail_save_signature(
+    signature: SignatureInput,
+    state: State<'_, MailState>,
+) -> MailResult<SignatureDto> {
+    state.engine()?.save_signature(&signature)
+}
+
+#[tauri::command]
+pub fn mail_delete_signature(id: String, state: State<'_, MailState>) -> MailResult<()> {
+    state.engine()?.delete_signature(&id)
+}
+
+#[tauri::command]
+pub fn mail_set_signature_defaults(
+    defaults: SignatureDefaultsDto,
+    state: State<'_, MailState>,
+) -> MailResult<()> {
+    state.engine()?.set_signature_defaults(&defaults)
 }
 
 #[tauri::command]
