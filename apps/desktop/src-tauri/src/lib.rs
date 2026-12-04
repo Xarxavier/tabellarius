@@ -150,6 +150,11 @@ pub fn run() {
             app.manage(update::init(app.handle(), dir.clone(), updated_tag.clone()));
             let spanish = sys_locale::get_locale()
                 .is_some_and(|tag| tag.to_ascii_lowercase().starts_with("es"));
+            // Windows sends no focus event for the state the window starts in.
+            let focused = app
+                .get_webview_window("main")
+                .and_then(|window| window.is_focused().ok())
+                .unwrap_or(false);
             app.manage(notify::NotifyCenter::new(
                 dir.clone(),
                 Arc::new(notify::WindowsToaster {
@@ -157,6 +162,7 @@ pub fn run() {
                     app_id: app.config().identifier.clone(),
                 }),
                 spanish,
+                focused,
             ));
             app.manage(mail::MailState::starting());
             open_mail_when_free(app.handle(), dir, after_update);

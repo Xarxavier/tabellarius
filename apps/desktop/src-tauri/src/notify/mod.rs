@@ -60,14 +60,16 @@ pub struct SettingsDto {
 
 impl NotifyCenter {
     /// Loads the settings; notification text starts in the OS language until the UI reports its
-    /// own.
-    pub fn new(data_dir: PathBuf, toaster: Arc<dyn Toaster>, spanish: bool) -> Self {
+    /// own. `focused` is the window's focus at start-up: Windows sends no focus event for the
+    /// state the window starts in.
+    pub fn new(data_dir: PathBuf, toaster: Arc<dyn Toaster>, spanish: bool, focused: bool) -> Self {
         let settings = NotifySettings::load(&data_dir);
         Self {
             data_dir,
             settings: Mutex::new(settings),
             view: Mutex::new(View {
                 spanish,
+                focused,
                 ..View::default()
             }),
             toaster,
@@ -302,7 +304,7 @@ mod tests {
     fn center() -> (tempfile::TempDir, Arc<Recorder>, NotifyCenter) {
         let dir = tempfile::tempdir().unwrap();
         let recorder = Arc::new(Recorder::default());
-        let center = NotifyCenter::new(dir.path().to_owned(), recorder.clone(), false);
+        let center = NotifyCenter::new(dir.path().to_owned(), recorder.clone(), false, false);
         (dir, recorder, center)
     }
 
@@ -316,6 +318,35 @@ mod tests {
         center.set_focused(false);
         assert_eq!(center.new_mail(&[arrival("3", "a1")]), 1);
         assert_eq!(recorder.0.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_window_focused_at_start_up_keeps_its_inbox_quiet() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let center = NotifyCenter::new(dir.path().to_owned(), recorder.clone(), false, true);
+        center.set_view(&["a1".to_owned()], false);
+        assert_eq!(center.new_mail(&[arrival("1", "a1")]), 0);
+        center.set_focused(false);
+        assert_eq!(center.new_mail(&[arrival("2", "a1")]), 1);
+    }
+
+    #[test]
+    fn a_large_batch_after_a_restart_is_one_summary() {
+        let (dir, _recorder, center) = center();
+        center.set_do_not_disturb(false);
+        drop(center);
+        let recorder = Arc::new(Recorder::default());
+        let restarted = NotifyCenter::new(dir.path().to_owned(), recorder.clone(), false, false);
+        let batch: Vec<NewMessage> = (0..50).map(|i| arrival(&i.to_string(), "a1")).collect();
+        assert_eq!(restarted.new_mail(&batch), 1);
+        let shown = recorder.0.lock().unwrap();
+        assert_eq!(shown.len(), 1);
+        assert!(
+            matches!(&shown[0], Toast::Summary { account_id, .. } if account_id == "a1"),
+            "{:?}",
+            shown[0]
+        );
     }
 
     #[test]
@@ -334,7 +365,7 @@ mod tests {
         assert_eq!(center.new_mail(&[arrival("2", "a2")]), 0);
         assert!(recorder.0.lock().unwrap().is_empty());
 
-        let restarted = NotifyCenter::new(dir.path().to_owned(), recorder.clone(), false);
+        let restarted = NotifyCenter::new(dir.path().to_owned(), recorder.clone(), false, false);
         assert_eq!(restarted.dto(), dto);
         restarted.set_do_not_disturb(false);
         assert_eq!(restarted.new_mail(&[arrival("3", "a2")]), 1);
