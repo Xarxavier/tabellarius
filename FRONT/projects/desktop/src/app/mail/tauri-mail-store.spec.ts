@@ -723,6 +723,52 @@ describe('TauriMailStore', () => {
       expect(byId(store, 'm1')!.security).toEqual(caution);
     });
 
+    it('a local draft always shows its latest text: it never keeps a body from before', async () => {
+      messages = [message({ id: 'd1', folder: 'drafts', bodyLoaded: true, draftText: 'First' })];
+      const store = await setUp();
+      expect(byId(store, 'd1')!.bodyLoaded).toBe(true);
+      messages = [message({ id: 'd1', folder: 'drafts', bodyLoaded: true, draftText: 'Second' })];
+      bridge.emit('mail://changed', undefined);
+      await settle();
+      expect(byId(store, 'd1')!.draftText).toBe('Second');
+      expect(byId(store, 'd1')!.body).toEqual([{ inlines: [{ kind: 'text', text: 'Second' }] }]);
+    });
+
+    it('without `inspected` (an older desktop side) bodyLoaded tells whether the verdict is fresh', async () => {
+      const caution: SecurityAssessment = {
+        verdict: 'caution',
+        headline: 'Link mismatch',
+        summary: 'A link goes somewhere else than it says.',
+        findings: [],
+        hiddenLayers: [],
+      };
+      const old = (partial: Partial<MessageDto>): MessageDto => {
+        const { inspected: _inspected, ...dto } = message(partial);
+        return dto;
+      };
+      messages = [old({ bodyLoaded: false, security: null })];
+      bridge.handlers['mail_message_body'] = (): MessageBodyDto => ({
+        body: [{ inlines: [{ kind: 'text', text: 'Full text' }] }],
+        security: caution,
+        attachments: [],
+        images: [],
+        invite: null,
+        verified: true,
+        trustedSender: false,
+      });
+      const store = await setUp();
+      await store.loadBody('m1');
+      // No inspection behind the list item: the known verdict stays.
+      bridge.emit('mail://changed', undefined);
+      await settle();
+      expect(byId(store, 'm1')!.security).toEqual(caution);
+      // An inspection behind it (bodyLoaded): the list's verdict wins.
+      messages = [old({ bodyLoaded: true, security: null })];
+      bridge.emit('mail://changed', undefined);
+      await settle();
+      expect(byId(store, 'm1')!.security).toBeNull();
+    });
+
     it('keeps the verdict of an opened local message the store never inspected', async () => {
       const caution: SecurityAssessment = {
         verdict: 'caution',
