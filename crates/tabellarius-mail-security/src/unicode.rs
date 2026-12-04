@@ -194,7 +194,13 @@ pub(crate) fn lookalike_words(text: &str, max: usize) -> Vec<String> {
 /// A host name that is punycode or non-ASCII: in practice it imitates another one.
 pub(crate) fn is_lookalike_domain(host: &str) -> bool {
     host.split('.')
-        .any(|label| label.len() >= 4 && label[..4].eq_ignore_ascii_case("xn--"))
+        // Bytes, not `&label[..4]`: a non-ASCII letter near the start would split a character.
+        .any(|label| {
+            label
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"xn--"))
+        })
         || !host.is_ascii()
 }
 
@@ -301,10 +307,14 @@ pub(crate) fn skeleton(text: &str) -> (String, Vec<CharacterSubstitution>) {
 pub(crate) fn decode_host(host: &str) -> String {
     host.split('.')
         .map(|label| {
-            if label.len() > 4 && label[..4].eq_ignore_ascii_case("xn--") {
-                punycode_decode(&label[4..].to_ascii_lowercase()).unwrap_or_else(|| label.into())
-            } else {
-                label.to_string()
+            // `get`, not `&label[..4]`: a non-ASCII letter near the start would split a character.
+            match (label.get(..4), label.get(4..)) {
+                (Some(prefix), Some(rest))
+                    if !rest.is_empty() && prefix.eq_ignore_ascii_case("xn--") =>
+                {
+                    punycode_decode(&rest.to_ascii_lowercase()).unwrap_or_else(|| label.into())
+                }
+                _ => label.to_string(),
             }
         })
         .collect::<Vec<_>>()
@@ -383,6 +393,17 @@ fn punycode_decode(input: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_non_ascii_letter_near_the_start_of_a_label_does_not_panic() {
+        assert!(super::is_lookalike_domain("pañales.example"));
+        assert!(super::is_lookalike_domain("ñu.example"));
+        assert!(super::is_lookalike_domain("abéc.example"));
+        assert!(super::is_lookalike_domain("XN--pple-43d.com"));
+        assert!(!super::is_lookalike_domain("example.com"));
+        assert_eq!(super::decode_host("pañales.example"), "pañales.example");
+        assert_eq!(super::decode_host("abéc.example"), "abéc.example");
+    }
+
     use super::*;
 
     #[test]

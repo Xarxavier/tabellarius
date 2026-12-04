@@ -1626,6 +1626,19 @@ impl Cache {
     }
 
     /// Deletes files staged before `before` (Unix seconds) that no draft kept.
+    /// Clears the results the inspector failed on (`inspectionFailed`), so those messages are
+    /// checked again by the next scan: after an update that fixed the fault they get a real
+    /// verdict. Run once per start, so a fault that persists costs one retry per start, not one
+    /// per sync. Returns how many were cleared.
+    pub fn forget_failed_inspections(&self) -> MailResult<usize> {
+        self.with(|c| {
+            c.execute(
+                "update messages set inspection = null where inspection like '%\"inspectionFailed\"%'",
+                [],
+            )
+        })
+    }
+
     pub fn purge_staged(&self, before: i64) -> MailResult<usize> {
         self.with(|c| {
             c.execute(
@@ -2096,6 +2109,29 @@ mod tests {
             .unwrap();
         let ids: Vec<_> = cache.list().unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, vec![local]);
+    }
+
+    #[test]
+    fn failed_inspections_are_forgotten_so_they_are_checked_again() {
+        let cache = Cache::in_memory().unwrap();
+        let inbox = rf(&cache, "acc", FolderRole::Inbox);
+        let (failed, _) = cache
+            .upsert_header("acc", inbox, &header(1, "<1@example.com>"))
+            .unwrap();
+        let (fine, _) = cache
+            .upsert_header("acc", inbox, &header(2, "<2@example.com>"))
+            .unwrap();
+        let failure =
+            serde_json::to_string(&tabellarius_mail_security::Inspection::unchecked_failure())
+                .unwrap();
+        cache.store_body(failed, b"x", &failure, "").unwrap();
+        cache.store_body(fine, b"y", "{}", "").unwrap();
+        assert_eq!(cache.forget_failed_inspections().unwrap(), 1);
+        assert_eq!(cache.get(failed).unwrap().unwrap().inspection, None);
+        assert_eq!(
+            cache.get(fine).unwrap().unwrap().inspection.as_deref(),
+            Some("{}")
+        );
     }
 
     #[test]

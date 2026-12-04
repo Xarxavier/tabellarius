@@ -500,6 +500,12 @@ impl Engine {
         if let Err(e) = cache.purge_staged(now_secs() - 24 * 60 * 60) {
             tracing::info!("could not purge staged attachments: {}", e.message);
         }
+        // Messages the inspector failed on are checked again (a newer version may have fixed it).
+        match cache.forget_failed_inspections() {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(count = n, "failed inspections queued to be checked again"),
+            Err(e) => tracing::info!("could not requeue failed inspections: {}", e.code),
+        }
         let accounts = cache.load_accounts()?;
         let http = reqwest::Client::builder()
             .user_agent(concat!("tabellarius/", env!("CARGO_PKG_VERSION")))
