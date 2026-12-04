@@ -236,6 +236,37 @@ describe('Compose', () => {
       expect(saved).not.toHaveBeenCalled();
     });
 
+    it('never adds the default signature to a reopened draft, even without its saved HTML', async () => {
+      await seed();
+      const draft = store.saveDraft({
+        accountId: 'work',
+        to: '',
+        cc: '',
+        subject: 'Plain draft',
+        text: 'Written before',
+      });
+      // Saved without HTML.
+      const plain = await open({
+        title: 'Draft',
+        accountId: 'work',
+        draftId: draft.id,
+        text: 'Written before',
+      });
+      expect(signatureBlocks(plain)).toEqual([]);
+      plain.destroy();
+
+      // Its saved content cannot be read.
+      vi.spyOn(store, 'draftContent').mockRejectedValue(new Error('locked'));
+      const failed = await open({
+        title: 'Draft',
+        accountId: 'work',
+        draftId: draft.id,
+        text: 'Written before',
+        quote: { header: ['— Bo wrote:'], body: [{ inlines: [{ kind: 'text', text: 'Old' }] }] },
+      });
+      expect(signatureBlocks(failed)).toEqual([]);
+    });
+
     it('a reopened draft keeps its signature block and the sent HTML has no marker inside text', async () => {
       const ids = await seed();
       const fixture = await open({ title: 'New message', accountId: 'work' });

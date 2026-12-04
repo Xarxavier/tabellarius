@@ -267,9 +267,10 @@ export class Compose implements OnInit {
     ]);
     if (this.closed) return;
     this.signatureUse = this.request().quote || this.replyTo ? 'reply' : 'new';
-    // A new message, reply or forward starts with the account's default; a draft keeps its own.
+    // A new message, reply or forward starts with the account's default; a draft keeps its own
+    // (also when its saved HTML is missing or cannot be read).
     const start =
-      typeof content === 'string'
+      typeof content === 'string' || this.request().draftId
         ? null
         : defaultSignature(signatures, this.accountId(), this.signatureUse);
     this.editor = createComposerEditor({
