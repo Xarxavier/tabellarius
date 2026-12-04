@@ -9,7 +9,9 @@
 //! tabellarius-sign check                fails when TABELLARIUS_UPDATE_PUBLIC_KEY is set but
 //!                                       TABELLARIUS_UPDATE_SIGNING_KEY is missing or belongs to
 //!                                       none of its keys (one, or several separated by commas
-//!                                       during a key rotation)
+//!                                       during a key rotation); with
+//!                                       TABELLARIUS_REQUIRE_SIGNED=1 it also fails whenever
+//!                                       the public key is missing
 //! tabellarius-sign sign <desktop.json>  writes <desktop.json>.sig with
 //!                                       TABELLARIUS_UPDATE_SIGNING_KEY (does nothing when it is
 //!                                       unset) and verifies it with the public key when set
@@ -21,8 +23,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use tabellarius_update_signing::{
-    PUBLIC_KEY_VAR, PublicKey, SIGNATURE_SUFFIX, SIGNING_KEY_VAR, SecretKey, generate, is_unset,
-    keys_match_any, parse_public_keys, parse_secret_key, public_key_text, sign, verify_any,
+    PUBLIC_KEY_VAR, PublicKey, REQUIRE_SIGNED_VAR, SIGNATURE_SUFFIX, SIGNING_KEY_VAR, SecretKey,
+    generate, is_unset, keys_match_any, parse_public_keys, parse_require_signed, parse_secret_key,
+    public_key_text, sign, verify_any,
 };
 use zeroize::Zeroizing;
 
@@ -82,7 +85,11 @@ fn keygen() -> Result<(), String> {
 }
 
 fn check() -> Result<(), String> {
+    let required = parse_require_signed(var(REQUIRE_SIGNED_VAR).as_deref().map(String::as_str))?;
     match (public_keys()?, secret_key()?) {
+        (None, _) if required => Err(format!(
+            "{REQUIRE_SIGNED_VAR} is set but {PUBLIC_KEY_VAR} is not: this build would accept              unsigned manifests"
+        )),
         (None, None) => {
             println!("No update signing keys: the build accepts unsigned manifests (development).");
             Ok(())

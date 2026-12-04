@@ -6,10 +6,15 @@ use std::process::{Command, Output};
 const BIN: &str = env!("CARGO_BIN_EXE_tabellarius-sign");
 const PUBLIC: &str = "TABELLARIUS_UPDATE_PUBLIC_KEY";
 const SECRET: &str = "TABELLARIUS_UPDATE_SIGNING_KEY";
+const REQUIRE: &str = "TABELLARIUS_REQUIRE_SIGNED";
 
 fn run(args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut command = Command::new(BIN);
-    command.args(args).env_remove(PUBLIC).env_remove(SECRET);
+    command
+        .args(args)
+        .env_remove(PUBLIC)
+        .env_remove(SECRET)
+        .env_remove(REQUIRE);
     for (name, value) in env {
         command.env(name, value);
     }
@@ -136,6 +141,61 @@ fn the_ci_guard_requires_a_matching_signing_key_when_a_public_key_is_set() {
         run(&["check"], &[(PUBLIC, &public), (SECRET, &secret)])
             .status
             .success()
+    );
+}
+
+#[test]
+fn a_build_that_requires_signing_fails_without_the_public_key() {
+    let (secret, public) = keygen();
+    let unset_public = (PUBLIC, "$(TABELLARIUS_UPDATE_PUBLIC_KEY)");
+    for require in ["1", "true", "TRUE", " 1 "] {
+        let required = (REQUIRE, require);
+        // Signing key alone: the manifest would be signed but never checked by this build.
+        let only_secret = run(&["check"], &[(SECRET, &secret), required]);
+        assert!(!only_secret.status.success(), "{require}");
+        assert!(
+            text(&only_secret.stderr).contains(PUBLIC),
+            "{}",
+            text(&only_secret.stderr)
+        );
+        assert!(
+            !run(&["check"], &[(SECRET, &secret), unset_public, required])
+                .status
+                .success()
+        );
+        // Nothing at all: fails too.
+        assert!(!run(&["check"], &[required]).status.success());
+        // The pair: passes.
+        assert!(
+            run(
+                &["check"],
+                &[(PUBLIC, &public), (SECRET, &secret), required]
+            )
+            .status
+            .success()
+        );
+    }
+    // Not required (unset, undefined in the pipeline, or 0): the signing key alone passes.
+    for require in ["0", "", "$(TABELLARIUS_REQUIRE_SIGNED)", "false"] {
+        assert!(
+            run(&["check"], &[(SECRET, &secret), (REQUIRE, require)])
+                .status
+                .success(),
+            "{require}"
+        );
+    }
+    // A value that is neither: refused rather than guessed.
+    assert!(
+        !run(
+            &["check"],
+            &[
+                (PUBLIC, &public),
+                (SECRET, &secret),
+                (REQUIRE, "yes please")
+            ]
+        )
+        .status
+        .success()
     );
 }
 

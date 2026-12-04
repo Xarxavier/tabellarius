@@ -37,3 +37,15 @@ The CI's Windows job (`scripts/package-desktop.ps1`) puts the desktop build into
 ```
 
 `desktop.json` is read by the download page and by `/install.ps1` (served by the app, so nginx must pass `/install.ps1` to it, as the example's catch-all `location /` does), which downloads `/downloads/<file>` and checks its size and SHA-256. Signed builds also publish `desktop.json.sig` (the app's update check refuses the manifest without it when the build has a public key compiled in); deploy it with the rest of `wwwroot/downloads/`. Without the manifest the page says no build is published yet and the installer explains it. Set `PUBLIC_BASE_URL` (or `OIDC_REDIRECT_URI`) so the installer is rendered with the public `https` URL.
+
+### Update signing keys
+
+Signed builds need three pipeline variables, kept **in the same variable group** (or the same pipeline) so a release can never pick up one without the others:
+
+| Variable | Kind | Value |
+|---|---|---|
+| `TABELLARIUS_UPDATE_SIGNING_KEY` | secret (lock icon) | base64 of the 32-byte Ed25519 seed, from `scripts/new-update-key.ps1`; never in a file or the repository |
+| `TABELLARIUS_UPDATE_PUBLIC_KEY` | plain | the matching public key; up to 4 comma-separated during a rotation |
+| `TABELLARIUS_REQUIRE_SIGNED` | plain | `1` on the release pipeline: the CI guard (`tabellarius-sign check`) then fails whenever the public key is missing, instead of building a copy that accepts unsigned manifests |
+
+The guard also fails when the public key is set without a matching signing key, and refuses any `TABELLARIUS_REQUIRE_SIGNED` value other than `1`, `true`, `0` or `false`. Rotation (old and new key listed together for one release, then signing with the new one) is described in docs/ARCHITECTURE.md, "Desktop updates". The manifest carries no expiry: someone who controls the server can serve an older signed manifest again, which at worst keeps installs on that older version (it cannot install anything unsigned, and the app never moves to an older version than it runs).

@@ -337,8 +337,10 @@ jobs:
       # Fails fast, before the long build, when TABELLARIUS_UPDATE_PUBLIC_KEY is set but the
       # secret TABELLARIUS_UPDATE_SIGNING_KEY is missing or does not belong to it (the tool signs
       # and verifies a test message): such a build would refuse every update it is offered.
-      # Neither set (forks, development): an unsigned build, as before. Secret variables reach a
-      # step only through `env`; an undefined one arrives as the literal "$(NAME)" = unset.
+      # Neither set (forks, development): an unsigned build, as before, unless the plain variable
+      # TABELLARIUS_REQUIRE_SIGNED is 1, which makes a missing public key fail too (a release
+      # pipeline must never publish a build that accepts unsigned manifests). Secret variables
+      # reach a step only through `env`; an undefined one arrives as the literal "$(NAME)" = unset.
       - powershell: |
           (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
           cargo run -q --locked -p tabellarius-update-signing --bin tabellarius-sign -- check
@@ -347,6 +349,7 @@ jobs:
         env:
           TABELLARIUS_UPDATE_PUBLIC_KEY: $(TABELLARIUS_UPDATE_PUBLIC_KEY)
           TABELLARIUS_UPDATE_SIGNING_KEY: $(TABELLARIUS_UPDATE_SIGNING_KEY)
+          TABELLARIUS_REQUIRE_SIGNED: $(TABELLARIUS_REQUIRE_SIGNED)
 
       - powershell: |
           (Get-Process -Id $PID).PriorityClass = 'BelowNormal'

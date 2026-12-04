@@ -31,6 +31,9 @@ pub const MAX_PUBLIC_KEYS: usize = 4;
 pub const PUBLIC_KEY_VAR: &str = "TABELLARIUS_UPDATE_PUBLIC_KEY";
 /// Secret pipeline variable holding the secret key (never committed, never on a command line).
 pub const SIGNING_KEY_VAR: &str = "TABELLARIUS_UPDATE_SIGNING_KEY";
+/// Pipeline variable that makes signed updates mandatory: `1`/`true` turns every configuration
+/// without the public key into a failure of the CI guard (`0`/`false`/unset: optional).
+pub const REQUIRE_SIGNED_VAR: &str = "TABELLARIUS_REQUIRE_SIGNED";
 
 /// Why a key could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +81,24 @@ pub fn is_unset(value: Option<&str>) -> bool {
     match value.map(str::trim) {
         None | Some("") => true,
         Some(v) => v.starts_with("$(") && v.ends_with(')'),
+    }
+}
+
+/// Reads [`REQUIRE_SIGNED_VAR`]: `Ok(true)` for `1`/`true`, `Ok(false)` for `0`/`false` or an
+/// unset value, `Err` for anything else (a typo must not silently turn the requirement off).
+pub fn parse_require_signed(value: Option<&str>) -> Result<bool, String> {
+    if is_unset(value) {
+        return Ok(false);
+    }
+    match value
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "1" | "true" => Ok(true),
+        "0" | "false" => Ok(false),
+        _ => Err(format!("{REQUIRE_SIGNED_VAR} must be 1, true, 0 or false")),
     }
 }
 
