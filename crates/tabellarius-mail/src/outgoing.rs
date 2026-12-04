@@ -3,21 +3,27 @@
 //! `multipart/related` parts referenced by `cid:`), the attached files and the size limits per
 //! account type.
 
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex};
+
 use base64::Engine as _;
+use bytes::Bytes;
 
 use crate::error::{MailError, MailResult, codes};
 
-/// Largest message (attachments and inline images, decoded) an IMAP/SMTP account may send. Most
-/// providers refuse more than 25 MB.
+/// Largest message an IMAP/SMTP account may send, measured on the encoded MIME bytes (base64
+/// included). Most providers refuse more than 25 MB.
 pub const IMAP_MAX_MESSAGE_BYTES: usize = 25 * 1024 * 1024;
-/// Largest message a Microsoft account may send (Exchange Online's default limit, 35 MB). Above
-/// [`GRAPH_INLINE_REQUEST_BYTES`] the attachments go through upload sessions.
+/// Largest message a Microsoft account may send (Exchange Online's default limit, 35 MB). Files
+/// that do not fit in one Graph request go through a draft and upload sessions.
 pub const GRAPH_MAX_MESSAGE_BYTES: usize = 35 * 1024 * 1024;
-/// Graph's `sendMail` request must stay under 4 MB; attachments up to this total (decoded, i.e.
-/// before base64) are sent in the request itself.
-pub const GRAPH_INLINE_REQUEST_BYTES: usize = 3 * 1024 * 1024;
+/// Graph refuses requests over 4 MB; JSON bodies (files as base64 included) are kept under this,
+/// with room left for the request line and headers.
+pub const GRAPH_REQUEST_BUDGET_BYTES: usize = 4_000_000 - 64 * 1024;
 /// Largest composer HTML accepted (inline images included, base64).
 pub const MAX_HTML_BYTES: usize = 48 * 1024 * 1024;
+/// Most bytes of composer files an account may keep staged (in drafts or not yet sent).
+pub const MAX_STAGED_BYTES_PER_ACCOUNT: u64 = 256 * 1024 * 1024;
 /// Most attachments per message.
 pub const MAX_ATTACHMENTS: usize = 100;
 
@@ -26,7 +32,8 @@ pub const MAX_ATTACHMENTS: usize = 100;
 pub struct OutgoingPart {
     pub name: String,
     pub content_type: String,
-    pub data: Vec<u8>,
+    /// Shared, so Graph upload chunks and the MIME body need no copies.
+    pub data: Bytes,
     /// Set for inline images (`<img src="cid:…">`), without angle brackets.
     pub content_id: Option<String>,
 }
@@ -53,55 +60,185 @@ impl OutgoingBody {
     }
 }
 
+/// What a reply or forward answers: the original's Message-ID and its `References` (ids without
+/// angle brackets), so the new message stays in the original's thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Thread {
+    pub in_reply_to: String,
+    pub references: Vec<String>,
+}
+
 /// Image types the composer may embed (the editor shows them as `data:` URLs).
 const INLINE_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
-/// Replaces every `src="data:image/…;base64,…"` of the composer's HTML by a `cid:` reference
-/// and returns the images as inline parts. Anything else that looks like a `data:` URL is
-/// refused: the composer never produces one.
-pub fn extract_inline_images(html: &str, domain: &str) -> MailResult<(String, Vec<OutgoingPart>)> {
-    const MARKER: &str = "src=\"data:";
-    let mut out = String::with_capacity(html.len().min(64 * 1024));
-    let mut parts = Vec::new();
-    let mut rest = html;
-    while let Some(at) = rest.find(MARKER) {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + MARKER.len()..];
-        let end = after
-            .find('"')
-            .ok_or_else(|| MailError::invalid("The message has a damaged image."))?;
-        let url = &after[..end];
-        let (meta, payload) = url
-            .split_once(',')
-            .ok_or_else(|| MailError::invalid("The message has a damaged image."))?;
-        let content_type = meta
-            .strip_suffix(";base64")
-            .map(str::to_ascii_lowercase)
-            .filter(|t| INLINE_IMAGE_TYPES.contains(&t.as_str()))
-            .ok_or_else(|| {
-                MailError::invalid("The message has an image of a type that cannot be sent.")
-            })?;
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(payload.trim())
-            .map_err(|_| MailError::invalid("The message has a damaged image."))?;
-        let content_id = format!("{}@{}", uuid::Uuid::new_v4().simple(), domain);
-        let extension = content_type.rsplit('/').next().unwrap_or("png");
-        let extension = if extension == "jpeg" {
-            "jpg"
-        } else {
-            extension
-        };
-        out.push_str(&format!("src=\"cid:{content_id}\""));
-        parts.push(OutgoingPart {
-            name: format!("image{:03}.{extension}", parts.len() + 1),
-            content_type,
-            data,
-            content_id: Some(content_id),
-        });
-        rest = &after[end + 1..];
+/// Elements the composer's editor produces; everything else is dropped (scripts and styles with
+/// their content).
+const ALLOWED_TAGS: [&str; 30] = [
+    "a",
+    "b",
+    "blockquote",
+    "br",
+    "code",
+    "del",
+    "div",
+    "em",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "i",
+    "img",
+    "li",
+    "mark",
+    "ol",
+    "p",
+    "pre",
+    "s",
+    "span",
+    "strike",
+    "strong",
+    "sub",
+    "sup",
+    "u",
+    "ul",
+];
+/// Elements removed together with their content.
+const DROPPED_WITH_CONTENT: [&str; 9] = [
+    "script", "style", "template", "noscript", "iframe", "object", "embed", "svg", "math",
+];
+/// CSS properties the editor writes (`<span style>` for text color and size).
+const ALLOWED_STYLE_PROPERTIES: [&str; 2] = ["color", "font-size"];
+
+#[derive(Default)]
+struct InlineImages {
+    parts: Vec<OutgoingPart>,
+    error: Option<MailError>,
+}
+
+fn damaged() -> MailError {
+    MailError::invalid("The message has a damaged image.")
+}
+
+/// Decodes `data:image/…;base64,…` into an inline part referenced as `cid:`.
+fn inline_image(url: &str, domain: &str, index: usize) -> MailResult<OutgoingPart> {
+    let (meta, payload) = url
+        .trim()
+        .get("data:".len()..)
+        .and_then(|rest| rest.split_once(','))
+        .ok_or_else(damaged)?;
+    let content_type = meta
+        .strip_suffix(";base64")
+        .map(str::to_ascii_lowercase)
+        .filter(|t| INLINE_IMAGE_TYPES.contains(&t.as_str()))
+        .ok_or_else(|| {
+            MailError::invalid("The message has an image of a type that cannot be sent.")
+        })?;
+    let compact: String = payload
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(compact)
+        .map_err(|_| damaged())?;
+    let extension = match content_type.rsplit('/').next().unwrap_or("png") {
+        "jpeg" => "jpg",
+        other => other,
+    };
+    Ok(OutgoingPart {
+        name: format!("image{:03}.{extension}", index + 1),
+        content_type,
+        data: data.into(),
+        content_id: Some(format!("{}@{}", uuid::Uuid::new_v4().simple(), domain)),
+    })
+}
+
+/// Rewrites the `src` of `<img>` elements (only real elements reach it: ammonia calls it with
+/// the attributes of the parsed tree) and drops every other risky attribute value.
+struct AttributeGuard {
+    found: Arc<Mutex<InlineImages>>,
+    domain: String,
+}
+
+impl AttributeGuard {
+    fn image(&self, value: &str) -> Option<String> {
+        let mut images = self.found.lock().unwrap_or_else(|e| e.into_inner());
+        if images.error.is_some() {
+            return None;
+        }
+        let index = images.parts.len();
+        match inline_image(value, &self.domain, index) {
+            Ok(part) => {
+                let cid = format!("cid:{}", part.content_id.as_deref().unwrap_or_default());
+                images.parts.push(part);
+                Some(cid)
+            }
+            Err(e) => {
+                images.error = Some(e);
+                None
+            }
+        }
     }
-    out.push_str(rest);
-    Ok((out, parts))
+}
+
+impl AttributeGuard {
+    fn filter<'a>(&self, element: &str, attribute: &str, value: &'a str) -> Option<Cow<'a, str>> {
+        let is_data = value
+            .trim_start()
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+        match (element, attribute) {
+            ("img", "src") if is_data => self.image(value).map(Cow::Owned),
+            // Only embedded images: no remote images (tracking pixels), no other references.
+            ("img", "src") => None,
+            _ if is_data => None,
+            (_, "style") => {
+                let lower = value.to_ascii_lowercase();
+                let risky = ["url(", "\\", "expression", "@import", "image-set"]
+                    .iter()
+                    .any(|p| lower.contains(p));
+                (!risky).then_some(Cow::Borrowed(value))
+            }
+            _ => Some(Cow::Borrowed(value)),
+        }
+    }
+}
+
+/// The composer's HTML as it is sent: parsed as HTML and rebuilt from an allowlist (the
+/// composer's own elements, `http`/`https`/`mailto` links, text color and size), whatever the
+/// webview handed over. Scripts, event handlers, remote images, CSS `url()` and every other
+/// `data:` URL are removed; the `data:` images of real `<img>` elements become `cid:` parts
+/// (text that merely looks like an image tag stays text).
+pub fn prepare_html(fragment: &str, domain: &str) -> MailResult<(String, Vec<OutgoingPart>)> {
+    let found = Arc::new(Mutex::new(InlineImages::default()));
+    let html = ammonia::Builder::empty()
+        .add_tags(ALLOWED_TAGS)
+        .clean_content_tags(DROPPED_WITH_CONTENT.into_iter().collect())
+        .add_tag_attributes("a", ["href", "title"])
+        .add_tag_attributes("img", ["src", "alt", "width", "height"])
+        .add_tag_attributes("ol", ["start"])
+        .add_tag_attributes("span", ["style"])
+        .filter_style_properties(ALLOWED_STYLE_PROPERTIES.into_iter().collect())
+        .url_schemes(["http", "https", "mailto", "data"].into_iter().collect())
+        .url_relative(ammonia::UrlRelative::Deny)
+        .link_rel(Some("noopener noreferrer"))
+        .strip_comments(true)
+        .attribute_filter({
+            let guard = AttributeGuard {
+                found: Arc::clone(&found),
+                domain: domain.to_string(),
+            };
+            move |element, attribute, value| guard.filter(element, attribute, value)
+        })
+        .clean(fragment)
+        .to_string();
+    let mut images = found.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(error) = images.error.take() {
+        return Err(error);
+    }
+    Ok((html, std::mem::take(&mut images.parts)))
 }
 
 /// Wraps the composer's HTML fragment in a minimal document.
@@ -127,6 +264,34 @@ pub fn clean_content_type(content_type: &str) -> String {
     }
 }
 
+/// Characters of `n` bytes as base64.
+pub fn base64_len(n: usize) -> usize {
+    n.div_ceil(3) * 4
+}
+
+/// Bytes of `n` bytes as a base64 MIME body (lines of 76 characters and CRLF).
+pub fn mime_base64_len(n: usize) -> usize {
+    let encoded = base64_len(n);
+    encoded + encoded.div_ceil(76) * 2
+}
+
+/// Whether a Graph JSON body of this many bytes may be sent in one request.
+pub fn fits_graph_request(json_bytes: usize) -> bool {
+    json_bytes <= GRAPH_REQUEST_BUDGET_BYTES
+}
+
+/// Refuses a file that would take the account's staged files past
+/// [`MAX_STAGED_BYTES_PER_ACCOUNT`].
+pub fn check_staged_total(already_staged: u64, adding: usize) -> MailResult<()> {
+    if already_staged.saturating_add(adding as u64) > MAX_STAGED_BYTES_PER_ACCOUNT {
+        return Err(MailError::new(
+            codes::TOO_LARGE,
+            "Too many attached files are waiting in drafts of this account. Send or discard some drafts first.",
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses a message whose files exceed the account's limit.
 pub fn check_size(total: usize, limit: usize) -> MailResult<()> {
     if total > limit {
@@ -145,41 +310,114 @@ pub fn check_size(total: usize, limit: usize) -> MailResult<()> {
 mod tests {
     use super::*;
 
+    fn b64(data: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(data)
+    }
+
     #[test]
     fn data_images_become_cid_parts() {
-        let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG-bytes");
+        let png = b64(b"\x89PNG-bytes");
         let html = format!(
             "<p>Hi <img src=\"data:image/png;base64,{png}\" alt=\"x\"> and <img src=\"data:image/jpeg;base64,{png}\"></p>"
         );
-        let (out, parts) = extract_inline_images(&html, "example.com").unwrap();
+        let (out, parts) = prepare_html(&html, "example.com").unwrap();
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].content_type, "image/png");
-        assert_eq!(parts[0].data, b"\x89PNG-bytes");
+        assert_eq!(parts[0].data.as_ref(), b"\x89PNG-bytes");
         assert_eq!(parts[1].name, "image002.jpg");
         let cid = parts[0].content_id.as_deref().unwrap();
         assert!(cid.ends_with("@example.com"));
-        assert!(out.contains(&format!("src=\"cid:{cid}\"")));
+        assert!(out.contains(&format!("src=\"cid:{cid}\"")), "{out}");
         assert!(!out.contains("data:"));
         assert!(out.ends_with("</p>"));
     }
 
     #[test]
-    fn other_data_urls_are_refused() {
+    fn text_that_looks_like_an_image_tag_stays_text() {
+        let png = b64(b"\x89PNG");
+        // What the editor serializes when someone types an image tag as text.
+        let html = format!(
+            "<p>&lt;img src=\"data:image/png;base64,{png}\"&gt; and &lt;img src=\"data:text/html,x\"&gt;</p>"
+        );
+        let (out, parts) = prepare_html(&html, "example.com").unwrap();
+        assert!(parts.is_empty());
+        assert!(
+            out.contains("&lt;img src=\"data:image/png;base64,"),
+            "{out}"
+        );
+        assert!(out.contains("data:text/html,x"), "{out}");
+        assert!(!out.contains("cid:"));
+    }
+
+    #[test]
+    fn other_data_urls_in_images_are_refused() {
         for html in [
             "<img src=\"data:text/html;base64,PHNjcmlwdD4=\">",
             "<img src=\"data:image/svg+xml;base64,PHN2Zz4=\">",
             "<img src=\"data:image/png,raw\">",
             "<img src=\"data:image/png;base64,***\">",
-            "<img src=\"data:image/png;base64,AAAA",
         ] {
-            assert!(
-                extract_inline_images(html, "example.com").is_err(),
-                "{html}"
-            );
+            assert!(prepare_html(html, "example.com").is_err(), "{html}");
         }
-        let (same, parts) = extract_inline_images("<p>no images</p>", "example.com").unwrap();
+        let (same, parts) = prepare_html("<p>no images</p>", "example.com").unwrap();
         assert_eq!(same, "<p>no images</p>");
         assert!(parts.is_empty());
+    }
+
+    #[test]
+    fn the_html_is_rebuilt_from_an_allowlist() {
+        let html = concat!(
+            "<p onclick=\"steal()\">Hi<script>alert(1)</script><style>p{color:red}</style></p>",
+            "<img src=\"https://tracker.example.com/pixel.gif\" alt=\"t\">",
+            "<img src=\"cid:other@example.com\">",
+            "<a href=\"javascript:alert(1)\">js</a>",
+            "<a href=\"data:text/html,x\">data</a>",
+            "<a href=\"https://example.com/a\">ok</a>",
+            "<a href=\"mailto:a@example.com\">mail</a>",
+            "<span style=\"color: #ff0000; font-size: 18px; position: fixed\">red</span>",
+            "<span style=\"color: red; background-image: url(https://tracker.example.com/x)\">bg</span>",
+            "<span style=\"color: u\\72l(https://tracker.example.com/y)\">esc</span>",
+            "<iframe src=\"https://example.com\"></iframe><form><input value=\"x\"></form>",
+            "<!-- comment --><ul><li>one</li></ul><ol start=\"3\"><li>three</li></ol>",
+            "<blockquote>quoted</blockquote><s>gone</s><u>under</u>",
+        );
+        let (out, parts) = prepare_html(html, "example.com").unwrap();
+        assert!(parts.is_empty());
+        for absent in [
+            "onclick",
+            "script",
+            "alert",
+            "style>",
+            "tracker",
+            "javascript",
+            "data:",
+            "cid:",
+            "position",
+            "iframe",
+            "form",
+            "input",
+            "comment",
+            "url(",
+            "\\72",
+        ] {
+            assert!(!out.contains(absent), "{absent} in {out}");
+        }
+        for present in [
+            "<p>Hi</p>",
+            "href=\"https://example.com/a\"",
+            "rel=\"noopener noreferrer\"",
+            "href=\"mailto:a@example.com\"",
+            "color:#ff0000",
+            "font-size:18px",
+            "<ol start=\"3\">",
+            "<blockquote>quoted</blockquote>",
+            "<u>under</u>",
+        ] {
+            assert!(
+                out.replace(": ", ":").contains(present),
+                "{present} not in {out}"
+            );
+        }
     }
 
     #[test]
@@ -205,5 +443,40 @@ mod tests {
                 .code,
             codes::TOO_LARGE
         );
+    }
+
+    #[test]
+    fn staged_files_are_capped_per_account() {
+        let cap = MAX_STAGED_BYTES_PER_ACCOUNT;
+        assert!(check_staged_total(0, 1024).is_ok());
+        assert!(check_staged_total(cap - 10, 10).is_ok());
+        assert_eq!(
+            check_staged_total(cap - 10, 11).unwrap_err().code,
+            codes::TOO_LARGE
+        );
+        assert!(check_staged_total(u64::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn encoded_sizes() {
+        assert_eq!(base64_len(0), 0);
+        assert_eq!(base64_len(1), 4);
+        assert_eq!(base64_len(3), 4);
+        assert_eq!(base64_len(4), 8);
+        // 57 bytes fill one 76-character line.
+        assert_eq!(mime_base64_len(57), 78);
+        assert_eq!(mime_base64_len(58), 78 + 6);
+        let encoded = b64(&vec![7u8; 1000]);
+        assert_eq!(base64_len(1000), encoded.len());
+    }
+
+    #[test]
+    fn three_mib_of_files_no_longer_fit_one_graph_request() {
+        // Before: up to 3 MiB (decoded) went in one sendMail, i.e. 4 MiB of base64.
+        assert!(!fits_graph_request(base64_len(3 * 1024 * 1024)));
+        assert!(fits_graph_request(base64_len(2 * 1024 * 1024 + 512 * 1024)));
+        assert!(fits_graph_request(GRAPH_REQUEST_BUDGET_BYTES));
+        assert!(!fits_graph_request(GRAPH_REQUEST_BUDGET_BYTES + 1));
+        const { assert!(GRAPH_REQUEST_BUDGET_BYTES < 4_000_000) };
     }
 }

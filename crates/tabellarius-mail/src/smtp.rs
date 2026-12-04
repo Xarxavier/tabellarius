@@ -11,7 +11,7 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
 use crate::error::{MailError, MailResult, codes};
 use crate::model::{Security, ServerSettings};
-use crate::outgoing::OutgoingBody;
+use crate::outgoing::{OutgoingBody, Thread};
 
 /// A message ready to submit, with its RFC 5322 bytes (for the Sent copy and the local cache).
 pub struct Outgoing {
@@ -74,6 +74,8 @@ pub struct Addressing<'a> {
     /// Delivered to, never written in the message (lettre leaves `Bcc` out of the bytes).
     pub bcc: &'a str,
     pub subject: &'a str,
+    /// A reply or forward: `In-Reply-To` and `References` of the original.
+    pub thread: Option<&'a Thread>,
 }
 
 /// The domain of an address (for Message-ID and Content-ID values).
@@ -98,7 +100,8 @@ fn content_type(value: &str) -> ContentType {
 /// The body as MIME: `text/plain` alone; `multipart/alternative` (text + HTML), inside
 /// `multipart/related` when the HTML embeds images; all of it inside `multipart/mixed` when
 /// files are attached.
-fn mime_body(body: &OutgoingBody) -> MultiPartOrSingle {
+/// The body is consumed: file bytes move into the message without copies.
+fn mime_body(body: OutgoingBody) -> MultiPartOrSingle {
     let text = SinglePart::plain(crlf(&body.text));
     let main = match &body.html {
         None => MultiPartOrSingle::Single(text),
@@ -110,13 +113,14 @@ fn mime_body(body: &OutgoingBody) -> MultiPartOrSingle {
                 MultiPartOrSingle::Multi(alternative)
             } else {
                 let mut related = MultiPart::related().multipart(alternative);
-                for part in &body.inline {
+                for part in body.inline {
+                    let mime_type = content_type(&part.content_type);
                     related = related.singlepart(
                         Attachment::new_inline_with_name(
-                            part.content_id.clone().unwrap_or_default(),
-                            part.name.clone(),
+                            part.content_id.unwrap_or_default(),
+                            part.name,
                         )
-                        .body(part.data.clone(), content_type(&part.content_type)),
+                        .body(Vec::from(part.data), mime_type),
                     );
                 }
                 MultiPartOrSingle::Multi(related)
@@ -130,11 +134,9 @@ fn mime_body(body: &OutgoingBody) -> MultiPartOrSingle {
         MultiPartOrSingle::Single(single) => MultiPart::mixed().singlepart(single),
         MultiPartOrSingle::Multi(multi) => MultiPart::mixed().multipart(multi),
     };
-    for part in &body.attachments {
-        mixed = mixed.singlepart(
-            Attachment::new(part.name.clone())
-                .body(part.data.clone(), content_type(&part.content_type)),
-        );
+    for part in body.attachments {
+        let mime_type = content_type(&part.content_type);
+        mixed = mixed.singlepart(Attachment::new(part.name).body(Vec::from(part.data), mime_type));
     }
     MultiPartOrSingle::Multi(mixed)
 }
@@ -144,8 +146,47 @@ enum MultiPartOrSingle {
     Multi(MultiPart),
 }
 
-/// Builds the message. The Message-ID uses the sender's domain.
-pub fn build(addressing: &Addressing<'_>, body: &OutgoingBody) -> MailResult<Outgoing> {
+/// A Message-ID as written in `In-Reply-To`/`References` (without angle brackets): printable
+/// ASCII, no spaces or brackets.
+fn valid_message_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 300
+        && id.contains('@')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"<>\"\\".contains(&b))
+}
+
+/// `In-Reply-To` and `References` values for a reply or forward: the original's references
+/// (the last 20) followed by its own Message-ID. Invalid ids are left out.
+fn thread_headers(thread: &Thread) -> Option<(String, String)> {
+    if !valid_message_id(&thread.in_reply_to) {
+        return None;
+    }
+    let mut references: Vec<&str> = thread
+        .references
+        .iter()
+        .map(String::as_str)
+        .filter(|r| valid_message_id(r) && *r != thread.in_reply_to)
+        .collect();
+    let keep = references.len().saturating_sub(19);
+    references.drain(..keep);
+    references.push(&thread.in_reply_to);
+    let references = references
+        .iter()
+        .map(|r| format!("<{r}>"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some((format!("<{}>", thread.in_reply_to), references))
+}
+
+/// Checks the sender and recipients as [`build`] does, without building the body.
+pub fn check_addressing(addressing: &Addressing<'_>) -> MailResult<()> {
+    headers(addressing).map(drop)
+}
+
+/// The message headers and its Message-ID (which uses the sender's domain).
+fn headers(addressing: &Addressing<'_>) -> MailResult<(lettre::message::MessageBuilder, String)> {
     let from: Mailbox = Mailbox::new(
         (!addressing.from_name.trim().is_empty()).then(|| addressing.from_name.trim().to_string()),
         addressing
@@ -172,6 +213,9 @@ pub fn build(addressing: &Addressing<'_>, body: &OutgoingBody) -> MailResult<Out
         .subject(crate::headers::clean(addressing.subject, 998))
         .message_id(Some(format!("<{message_id}>")))
         .date_now();
+    if let Some((in_reply_to, references)) = addressing.thread.and_then(thread_headers) {
+        builder = builder.in_reply_to(in_reply_to).references(references);
+    }
     let to_list: Mailboxes = to.into_iter().collect();
     for m in to_list {
         builder = builder.to(m);
@@ -182,6 +226,12 @@ pub fn build(addressing: &Addressing<'_>, body: &OutgoingBody) -> MailResult<Out
     for m in bcc {
         builder = builder.bcc(m);
     }
+    Ok((builder, message_id))
+}
+
+/// Builds the message (consuming the body, whose file bytes move into it).
+pub fn build(addressing: &Addressing<'_>, body: OutgoingBody) -> MailResult<Outgoing> {
+    let (builder, message_id) = headers(addressing)?;
     let built = match mime_body(body) {
         MultiPartOrSingle::Single(single) => builder.singlepart(single),
         MultiPartOrSingle::Multi(multi) => builder.multipart(multi),
@@ -270,7 +320,7 @@ mod tests {
         OutgoingPart {
             name: name.into(),
             content_type: content_type.into(),
-            data: data.to_vec(),
+            data: data.to_vec().into(),
             content_id: cid.map(str::to_string),
         }
     }
@@ -282,7 +332,7 @@ mod tests {
                 cc: "c@example.com",
                 ..to("a@example.org; B <b@example.net>")
             },
-            &text("Line 1\nLine 2"),
+            text("Line 1\nLine 2"),
         )
         .unwrap();
         let text = raw(&out);
@@ -296,15 +346,15 @@ mod tests {
 
     #[test]
     fn refuses_bad_recipients() {
-        assert!(build(&to(""), &text("")).is_err());
-        assert!(build(&to("not an address"), &text("")).is_err());
+        assert!(build(&to(""), text("")).is_err());
+        assert!(build(&to("not an address"), text("")).is_err());
         assert!(
             build(
                 &Addressing {
                     from_email: "bad",
                     ..to("a@example.org")
                 },
-                &text("")
+                text("")
             )
             .is_err()
         );
@@ -318,7 +368,7 @@ mod tests {
                     cc: &many,
                     ..to(&many)
                 },
-                &text("")
+                text("")
             )
             .is_err(),
             "100 recipients at most over To, Cc and Bcc"
@@ -341,7 +391,7 @@ mod tests {
                 bcc: "hidden@example.net",
                 ..to("")
             },
-            &text("x"),
+            text("x"),
         )
         .unwrap();
         assert!(!raw(&out).contains("hidden@example.net"));
@@ -359,7 +409,7 @@ mod tests {
     fn html_is_sent_as_an_alternative_to_text() {
         let out = build(
             &to("a@example.org"),
-            &OutgoingBody {
+            OutgoingBody {
                 text: "Hello world".into(),
                 html: Some("<p>Hello <strong>world</strong></p>".into()),
                 ..OutgoingBody::default()
@@ -383,7 +433,7 @@ mod tests {
     fn inline_images_are_related_and_attachments_mixed() {
         let out = build(
             &to("a@example.org"),
-            &OutgoingBody {
+            OutgoingBody {
                 text: "See".into(),
                 html: Some("<p>See <img src=\"cid:img1@example.com\"></p>".into()),
                 inline: vec![file(
@@ -448,7 +498,7 @@ mod tests {
     fn plain_text_with_attachments_is_mixed() {
         let out = build(
             &to("a@example.org"),
-            &OutgoingBody {
+            OutgoingBody {
                 text: "Attached".into(),
                 attachments: vec![file("a.txt", "text/plain", b"hello", None)],
                 ..OutgoingBody::default()
@@ -460,9 +510,73 @@ mod tests {
         assert!(!text.contains("multipart/alternative"));
     }
 
+    #[test]
+    fn replies_and_forwards_carry_the_thread_headers() {
+        let thread = Thread {
+            in_reply_to: "orig@example.org".into(),
+            references: (0..25)
+                .map(|i| format!("r{i}@example.org"))
+                .chain(["bad id@example.org".to_string(), "orig@example.org".into()])
+                .collect(),
+        };
+        let out = build(
+            &Addressing {
+                thread: Some(&thread),
+                ..to("a@example.org")
+            },
+            text("x"),
+        )
+        .unwrap();
+        let mail = mail_parser::MessageParser::default()
+            .parse(&out.raw)
+            .unwrap();
+        let in_reply_to: Vec<&str> = mail.in_reply_to().unwrap().iter().collect();
+        assert_eq!(in_reply_to, ["orig@example.org"]);
+        let references: Vec<&str> = mail.references().unwrap().iter().collect();
+        assert_eq!(references.len(), 20, "{references:?}");
+        assert_eq!(references[0], "r6@example.org");
+        assert_eq!(references[18], "r24@example.org");
+        assert_eq!(references[19], "orig@example.org");
+        assert!(!raw(&out).contains("bad id"));
+
+        // Without a valid original Message-ID nothing is written.
+        let broken = Thread {
+            in_reply_to: "no-at-sign".into(),
+            references: vec![],
+        };
+        let out = build(
+            &Addressing {
+                thread: Some(&broken),
+                ..to("a@example.org")
+            },
+            text("x"),
+        )
+        .unwrap();
+        assert!(!raw(&out).contains("In-Reply-To"));
+        assert!(!raw(&out).contains("References"));
+        let new = build(&to("a@example.org"), text("x")).unwrap();
+        assert!(!raw(&new).contains("In-Reply-To"));
+    }
+
+    #[test]
+    fn the_message_is_measured_encoded() {
+        let data = vec![0xA5u8; 300 * 1024];
+        let out = build(
+            &to("a@example.org"),
+            OutgoingBody {
+                text: "x".into(),
+                attachments: vec![file("a.bin", "application/octet-stream", &data, None)],
+                ..OutgoingBody::default()
+            },
+        )
+        .unwrap();
+        assert!(out.raw.len() >= crate::outgoing::mime_base64_len(data.len()));
+        assert!(out.raw.len() > data.len() * 4 / 3);
+    }
+
     #[tokio::test]
     async fn plaintext_smtp_is_refused_for_remote_hosts() {
-        let out = build(&to("a@example.org"), &text("x")).unwrap();
+        let out = build(&to("a@example.org"), text("x")).unwrap();
         let server = ServerSettings {
             host: "smtp.example.com".into(),
             port: 25,

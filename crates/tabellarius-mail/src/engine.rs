@@ -26,7 +26,7 @@ use crate::graph::{FIRST_SYNC_DAYS, GraphClient, OutgoingGraphMessage};
 use crate::imap::{ImapClient, MAX_HEADERS_INBOX, MAX_HEADERS_OTHER};
 use crate::model::*;
 use crate::oauth::{self, Loopback, OAuthConfig};
-use crate::outgoing::{self, OutgoingBody, OutgoingPart};
+use crate::outgoing::{self, OutgoingBody, OutgoingPart, Thread};
 use crate::trust::normalize_address;
 use crate::watch::{self, ChangeFeed, ChangeSource, SyncTick, WatchTiming};
 use crate::{presets, smtp};
@@ -335,7 +335,7 @@ impl Engine {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(20))
             .build()
-            .map_err(MailError::connect)?;
+            .map_err(MailError::http_connect)?;
         Ok(Arc::new(Self {
             cache,
             secrets,
@@ -2167,7 +2167,8 @@ impl Engine {
         Ok(())
     }
 
-    /// The largest message (files, decoded) this account may send.
+    /// The largest message this account may send: encoded MIME bytes for IMAP/SMTP, decoded
+    /// files for Microsoft.
     fn message_limit(account: &AccountConfig) -> usize {
         match account.kind {
             AccountKind::Imap(_) => outgoing::IMAP_MAX_MESSAGE_BYTES,
@@ -2175,9 +2176,18 @@ impl Engine {
         }
     }
 
+    /// What `decoded` bytes of files count against [`Self::message_limit`] (an estimate of the
+    /// encoded size for IMAP/SMTP; the built message is measured before it is submitted).
+    fn counted_size(account: &AccountConfig, decoded: usize) -> usize {
+        match account.kind {
+            AccountKind::Imap(_) => outgoing::mime_base64_len(decoded),
+            AccountKind::Microsoft { .. } => decoded,
+        }
+    }
+
     /// Keeps a file attached in the composer in the local store until the draft is sent or
     /// discarded. Risky files (the detector's list) are refused, as are files over the account's
-    /// message limit.
+    /// message limit and files past the account's total of staged bytes.
     pub fn stage_attachment(
         &self,
         account_id: &str,
@@ -2199,7 +2209,11 @@ impl Engine {
                 format!("This file cannot be attached: {reason}"),
             ));
         }
-        outgoing::check_size(data.len(), Self::message_limit(&account))?;
+        outgoing::check_size(
+            Self::counted_size(&account, data.len()),
+            Self::message_limit(&account),
+        )?;
+        outgoing::check_staged_total(self.cache.staged_bytes(&account.id)?, data.len())?;
         let id = self
             .cache
             .stage_file(&account.id, &safe, &content_type, data, now_secs())?;
@@ -2240,7 +2254,10 @@ impl Engine {
                 continue;
             };
             total += bytes.len();
-            outgoing::check_size(total, Self::message_limit(&account))?;
+            outgoing::check_size(
+                Self::counted_size(&account, total),
+                Self::message_limit(&account),
+            )?;
             staged.push(self.stage_attachment(
                 &account.id,
                 &info.name,
@@ -2257,17 +2274,18 @@ impl Engine {
         if !m.local_only {
             return Err(MailError::not_found("The draft"));
         }
-        let (bcc, html, ids) = self.cache.draft_content(m.id)?;
+        let stored = self.cache.draft_content(m.id)?;
         let attachments = self
             .cache
-            .staged_files(&m.account_id, Some(m.id), &ids, false)?
+            .staged_files(&m.account_id, Some(m.id), &stored.attachments, false)?
             .into_iter()
             .map(staged_dto)
             .collect();
         Ok(DraftContentDto {
-            bcc,
-            html,
+            bcc: stored.bcc,
+            html: stored.html,
             attachments,
+            reply_to: stored.reply_to,
         })
     }
 
@@ -2335,6 +2353,7 @@ impl Engine {
             &account.id,
             draft.bcc.trim(),
             draft.html.as_deref(),
+            draft.reply_to.as_ref(),
             &attachments,
         )?;
         let trusted = self.trusted_set()?;
@@ -2369,8 +2388,7 @@ impl Engine {
         }
         let (html, inline) = match draft.html.as_deref() {
             Some(html) => {
-                let (html, inline) =
-                    outgoing::extract_inline_images(html, smtp::domain_of(&account.email))?;
+                let (html, inline) = outgoing::prepare_html(html, smtp::domain_of(&account.email))?;
                 (Some(outgoing::html_document(&html)), inline)
             }
             None => (None, Vec::new()),
@@ -2384,17 +2402,49 @@ impl Engine {
                 .map(|f| OutgoingPart {
                     name: f.name,
                     content_type: f.content_type,
-                    data: f.data,
+                    data: f.data.into(),
                     content_id: None,
                 })
                 .collect(),
         };
-        outgoing::check_size(body.file_bytes(), Self::message_limit(account))?;
+        outgoing::check_size(
+            Self::counted_size(account, body.file_bytes()),
+            Self::message_limit(account),
+        )?;
         Ok((body, ids))
     }
 
-    /// Sends now (the UI waits out its undo window first) and files a copy in Sent.
-    pub async fn send(&self, draft: &DraftInput) -> MailResult<MessageDto> {
+    /// The original a reply or forward answers, when it is still in the store: its row and the
+    /// thread headers (its Message-ID, and its References when its raw message is cached).
+    fn original(&self, reply: Option<&ReplyRef>) -> Option<(CachedMessage, Thread)> {
+        let reply = reply?;
+        let m = self.message(&reply.message_id).ok()?;
+        let in_reply_to = m.message_id.clone().filter(|id| !id.is_empty())?;
+        let references = self
+            .cache
+            .raw(m.id)
+            .ok()
+            .flatten()
+            .and_then(|raw| {
+                let parsed = mail_parser::MessageParser::default().parse(&raw)?;
+                parsed
+                    .references()
+                    .map(|list| list.iter().map(str::to_string).collect())
+            })
+            .unwrap_or_default();
+        Some((
+            m,
+            Thread {
+                in_reply_to,
+                references,
+            },
+        ))
+    }
+
+    /// Sends now (the UI waits out its undo window first) and files a copy in Sent. Once the
+    /// server took the message, local bookkeeping (draft removal, the Sent copy in the store)
+    /// can only log: `None` is returned instead of an error, so nobody sends it again.
+    pub async fn send(&self, draft: &DraftInput) -> MailResult<Option<MessageDto>> {
         let account = self.account(&draft.account_id)?;
         if !account.can_send() {
             return Err(MailError::new(
@@ -2410,19 +2460,28 @@ impl Engine {
             .as_deref()
             .and_then(|d| d.parse::<i64>().ok());
         let (body, staged) = self.outgoing_body(&account, draft, draft_row)?;
-        let outgoing = smtp::build(
-            &smtp::Addressing {
-                from_name: &account.display_name,
-                from_email: &account.email,
-                to: &draft.to,
-                cc: &draft.cc,
-                bcc: &draft.bcc,
-                subject: &draft.subject,
-            },
-            &body,
-        )?;
-        match &account.kind {
+        let original = self.original(draft.reply_to.as_ref());
+        let addressing = smtp::Addressing {
+            from_name: &account.display_name,
+            from_email: &account.email,
+            to: &draft.to,
+            cc: &draft.cc,
+            bcc: &draft.bcc,
+            subject: &draft.subject,
+            thread: original.as_ref().map(|(_, thread)| thread),
+        };
+        let outgoing = match &account.kind {
             AccountKind::Imap(settings) => {
+                let outgoing = smtp::build(&addressing, body)?;
+                if outgoing.raw.len() > outgoing::IMAP_MAX_MESSAGE_BYTES {
+                    return Err(MailError::new(
+                        codes::TOO_LARGE,
+                        format!(
+                            "The message is too large to send from this account ({} MB at most, encoded).",
+                            outgoing::IMAP_MAX_MESSAGE_BYTES / (1024 * 1024)
+                        ),
+                    ));
+                }
                 let smtp_settings = settings.smtp.clone().expect("can_send checked");
                 let client = self.imap_client(&account).await?;
                 smtp::send(
@@ -2444,8 +2503,10 @@ impl Engine {
                         tracing::info!("could not file the sent copy: {}", e.message);
                     }
                 }
+                Some(outgoing)
             }
             AccountKind::Microsoft { .. } => {
+                smtp::check_addressing(&addressing)?;
                 let token = self.access_token(&account).await?;
                 let addresses = |field: &str| -> MailResult<Vec<String>> {
                     Ok(smtp::parse_recipients(field)?
@@ -2453,6 +2514,14 @@ impl Engine {
                         .map(|m| m.email.to_string())
                         .collect())
                 };
+                let reply = original.as_ref().and_then(|(m, _)| {
+                    let kind = draft.reply_to.as_ref()?.kind;
+                    let remote = m
+                        .remote_id
+                        .as_deref()
+                        .filter(|_| m.account_id == account.id)?;
+                    Some((kind, remote))
+                });
                 self.graph
                     .send_mail(
                         &token,
@@ -2462,16 +2531,48 @@ impl Engine {
                             bcc: &addresses(&draft.bcc)?,
                             subject: &draft.subject,
                             body: &body,
+                            reply,
                         },
                         account.can_modify(),
                     )
                     .await?;
+                // Sent: the local copy is built after the fact (moving the files, no copies).
+                match smtp::build(&addressing, body) {
+                    Ok(outgoing) => Some(outgoing),
+                    Err(e) => {
+                        tracing::warn!("sent, but the local copy could not be built: {}", e.code);
+                        None
+                    }
+                }
+            }
+        };
+        match self.file_sent(&account, draft, draft_row, &staged, outgoing.as_ref()) {
+            Ok(dto) => Ok(dto),
+            Err(e) => {
+                tracing::warn!("sent, but the local store could not be updated: {}", e.code);
+                self.events.mail_changed();
+                Ok(None)
             }
         }
+    }
+
+    /// After a send: drops the draft and its files and keeps the Sent copy in the store.
+    fn file_sent(
+        &self,
+        account: &AccountConfig,
+        draft: &DraftInput,
+        draft_row: Option<i64>,
+        staged: &[i64],
+        outgoing: Option<&smtp::Outgoing>,
+    ) -> MailResult<Option<MessageDto>> {
         if let Some(draft_id) = draft_row {
             self.cache.delete(&[draft_id])?;
         }
-        self.cache.delete_staged(&staged)?;
+        self.cache.delete_staged(staged)?;
+        let Some(outgoing) = outgoing else {
+            self.events.mail_changed();
+            return Ok(None);
+        };
         let sent = self
             .cache
             .ensure_role_folder(&account.id, FolderRole::Sent)?;
@@ -2499,6 +2600,7 @@ impl Engine {
         self.cache
             .get(id)?
             .map(|m| Self::to_dto(&m, &trusted))
+            .map(Some)
             .ok_or_else(|| MailError::not_found("The message"))
     }
 

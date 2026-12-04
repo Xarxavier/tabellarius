@@ -8,8 +8,8 @@ use support::fake_imap::FakeImap;
 use support::fake_smtp::FakeSmtp;
 use tabellarius_mail::credentials::{MemorySecretStore, SecretStore, password_key};
 use tabellarius_mail::model::{
-    AccountSyncProgress, DraftInput, FolderKey, FolderRole, ImapAccountInput, Security,
-    ServerSettings, SyncStage,
+    AccountSyncProgress, DraftInput, FolderKey, FolderRole, ImapAccountInput, ReplyKind, ReplyRef,
+    Security, ServerSettings, SyncStage,
 };
 use tabellarius_mail::{Engine, EngineConfig, EngineEvents, codes};
 
@@ -279,7 +279,8 @@ async fn add_sync_read_act_send_and_remove() {
             ..DraftInput::default()
         })
         .await
-        .unwrap();
+        .unwrap()
+        .expect("the sent copy");
     assert_eq!(sent.folder, FolderRole::Sent);
     let received = s.smtp.received.lock().unwrap().clone();
     assert_eq!(received.len(), 1);
@@ -809,6 +810,18 @@ async fn sends_html_with_inline_images_attachments_and_bcc() {
         .stage_attachment(&account.id, "big.bin", "application/octet-stream", &huge)
         .unwrap_err();
     assert_eq!(err.code, codes::TOO_LARGE);
+    // The limit is on the encoded message: 20 MiB of file is about 27 MB as base64.
+    let encoded_too_big = vec![0u8; 20 * 1024 * 1024];
+    let err = s
+        .engine
+        .stage_attachment(
+            &account.id,
+            "video.bin",
+            "application/octet-stream",
+            &encoded_too_big,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, codes::TOO_LARGE);
 
     let report = s
         .engine
@@ -847,6 +860,10 @@ async fn sends_html_with_inline_images_attachments_and_bcc() {
     let html = format!(
         "<p>Hello <strong>Ana</strong></p><p><img src=\"data:image/png;base64,{png}\"></p>"
     );
+    let reply_to = ReplyRef {
+        message_id: files.id.clone(),
+        kind: ReplyKind::Forward,
+    };
     let draft_input = DraftInput {
         account_id: account.id.clone(),
         to: "Ana <ana@example.org>".into(),
@@ -855,11 +872,13 @@ async fn sends_html_with_inline_images_attachments_and_bcc() {
         text: "Hello Ana".into(),
         html: Some(html.clone()),
         attachments: vec![report.id.clone(), forwarded[0].id.clone()],
+        reply_to: Some(reply_to.clone()),
         ..DraftInput::default()
     };
     let draft = s.engine.save_draft(&draft_input).unwrap();
     let content = s.engine.draft_content(&draft.id).unwrap();
     assert_eq!(content.bcc, "boss@example.net");
+    assert_eq!(content.reply_to, Some(reply_to));
     assert_eq!(content.html.as_deref(), Some(html.as_str()));
     assert_eq!(
         content.attachments,
@@ -893,6 +912,11 @@ async fn sends_html_with_inline_images_attachments_and_bcc() {
     assert!(names.contains(&"Informe año.pdf".to_string()), "{names:?}");
     assert!(names.contains(&"plan.pdf".to_string()));
     assert!(data.contains("multipart/related") && data.contains("multipart/mixed"));
+    // Sent in the original's thread.
+    let in_reply_to: Vec<&str> = mail.in_reply_to().unwrap().iter().collect();
+    assert_eq!(in_reply_to, ["files@example.org"]);
+    let references: Vec<&str> = mail.references().unwrap().iter().collect();
+    assert_eq!(references, ["files@example.org"]);
     assert_eq!(s.imap.state.lock().unwrap().uids("Sent").len(), 1);
 
     // Sent: the draft and its files are gone; the staged ids cannot be sent again.

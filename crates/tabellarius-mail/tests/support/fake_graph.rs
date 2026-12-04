@@ -36,11 +36,20 @@ pub struct GraphState {
     pub drafts: Vec<FakeDraft>,
     /// Upload-session chunks: (draft id, Content-Range, bytes, bearer header present).
     pub uploads: Vec<(String, String, usize, bool)>,
+    /// Status `sendMail` answers instead of 202 (and how many times it was called).
+    pub fail_send_mail: Option<u16>,
+    pub send_mail_calls: usize,
+    /// Status `POST …/send` answers instead of 202.
+    pub fail_send_draft: Option<u16>,
 }
 
 #[derive(Default, Clone, Debug)]
 pub struct FakeDraft {
     pub id: String,
+    /// `createReply`/`createReplyAll`/`createForward` and the original's id, when made so.
+    pub created_from: Option<(String, String)>,
+    /// PATCH bodies applied to the draft.
+    pub patches: Vec<Value>,
     pub message: Value,
     pub attachments: Vec<Value>,
     pub sessions: Vec<Value>,
@@ -313,12 +322,91 @@ async fn delete_event(
     StatusCode::NO_CONTENT.into_response()
 }
 
-async fn patch_message(State(state): State<Shared>, headers: HeaderMap) -> Response {
+async fn patch_message(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<axum::Json<Value>>,
+) -> Response {
     if !authorized(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    // The registration has Mail.Read only.
+    let mut s = state.lock().unwrap();
+    if let (Some(draft), Some(axum::Json(body))) = (s.drafts.iter_mut().find(|d| d.id == id), body)
+    {
+        draft.message = body.clone();
+        draft.patches.push(body);
+        return axum::Json(json!({ "id": id })).into_response();
+    }
+    // Messages other than our drafts: the registration has Mail.Read only.
     StatusCode::FORBIDDEN.into_response()
+}
+
+async fn create_reply(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path((id, action)): Path<(String, String)>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if !["createReply", "createReplyAll", "createForward"].contains(&action.as_str()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    let draft_id = format!("draft{}", s.drafts.len() + 1);
+    // Graph prefills a quote of the original; a forward also copies its files.
+    let attachments = if action == "createForward" {
+        vec![json!({ "id": "copied-1", "name": "original.pdf" })]
+    } else {
+        Vec::new()
+    };
+    s.drafts.push(FakeDraft {
+        id: draft_id.clone(),
+        created_from: Some((action, id)),
+        message: json!({ "body": { "contentType": "HTML", "content": "<div>graph quote</div>" } }),
+        attachments,
+        ..FakeDraft::default()
+    });
+    (StatusCode::CREATED, axum::Json(json!({ "id": draft_id }))).into_response()
+}
+
+async fn list_attachments(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let s = state.lock().unwrap();
+    let Some(draft) = s.drafts.iter().find(|d| d.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let value: Vec<Value> = draft
+        .attachments
+        .iter()
+        .filter_map(|a| a.get("id").map(|id| json!({ "id": id })))
+        .collect();
+    axum::Json(json!({ "value": value })).into_response()
+}
+
+async fn delete_attachment(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path((id, attachment)): Path<(String, String)>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut s = state.lock().unwrap();
+    let Some(draft) = s.drafts.iter_mut().find(|d| d.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    draft
+        .attachments
+        .retain(|a| a.get("id").and_then(Value::as_str) != Some(attachment.as_str()));
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn send_mail(
@@ -329,7 +417,12 @@ async fn send_mail(
     if !authorized(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    state.lock().unwrap().sent_mail.push(body);
+    let mut s = state.lock().unwrap();
+    s.send_mail_calls += 1;
+    if let Some(status) = s.fail_send_mail {
+        return StatusCode::from_u16(status).unwrap().into_response();
+    }
+    s.sent_mail.push(body);
     StatusCode::ACCEPTED.into_response()
 }
 
@@ -416,6 +509,9 @@ async fn send_draft(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let mut s = state.lock().unwrap();
+    if let Some(status) = s.fail_send_draft {
+        return StatusCode::from_u16(status).unwrap().into_response();
+    }
     let Some(draft) = s.drafts.iter_mut().find(|d| d.id == id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -471,7 +567,15 @@ impl FakeGraph {
             )
             .route("/v1.0/me/sendMail", post(send_mail))
             .route("/v1.0/me/messages", post(create_message))
-            .route("/v1.0/me/messages/{id}/attachments", post(add_attachment))
+            .route(
+                "/v1.0/me/messages/{id}/attachments",
+                post(add_attachment).get(list_attachments),
+            )
+            .route(
+                "/v1.0/me/messages/{id}/attachments/{attachment}",
+                axum::routing::delete(delete_attachment),
+            )
+            .route("/v1.0/me/messages/{id}/{action}", post(create_reply))
             .route(
                 "/v1.0/me/messages/{id}/attachments/createUploadSession",
                 post(upload_session),
