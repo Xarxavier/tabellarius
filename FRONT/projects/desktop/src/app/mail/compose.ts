@@ -27,7 +27,7 @@ import type { ComposerEditor, FormatCommand, FormatState } from './compose/edito
 import { DocNode, quotedDoc, textToDoc } from './compose/editor-doc';
 import { RecipientField } from './compose/recipient-field';
 import { formatRecipients, knownAddresses, parseRecipients, Recipient } from './compose/recipients';
-import { Draft, MailStore, StagedAttachment } from './mail-store';
+import { Draft, MailStore, ReplyRef, StagedAttachment } from './mail-store';
 import { MailboxView } from './mailbox-view';
 
 /**
@@ -173,6 +173,8 @@ export class Compose implements OnInit {
   private closed = false;
   /** HTML to start from, once known (request, saved draft content). */
   private initialHtml: string | null = null;
+  /** A reply or forward: the original, so the message is sent in its thread. */
+  private replyTo: ReplyRef | null = null;
 
   constructor() {
     afterNextRender(() => void this.loadEditor());
@@ -194,6 +196,7 @@ export class Compose implements OnInit {
     this.files.set((r.attachments ?? []).map((a) => this.listed(a)));
     this.forwardOffered.set(!!r.forwardOf);
     this.initialHtml = r.html ?? null;
+    this.replyTo = r.replyTo ?? null;
     this.autosaver = new DraftAutosaver((draft) => this.persist(draft), r.draftId);
   }
 
@@ -214,6 +217,7 @@ export class Compose implements OnInit {
           this.showBcc.set(true);
         }
         if (!this.files().length) this.files.set(saved.attachments.map((a) => this.listed(a)));
+        if (saved.replyTo && !this.replyTo) this.replyTo = saved.replyTo;
         if (saved.html) return saved.html;
       } catch {
         // The text the draft was listed with is used instead.
@@ -341,6 +345,7 @@ export class Compose implements OnInit {
       attachments: this.files()
         .filter((f) => !!f.id)
         .map((f) => f.id),
+      ...(this.replyTo ? { replyTo: this.replyTo } : {}),
     };
   }
 
@@ -379,6 +384,7 @@ export class Compose implements OnInit {
       attachments: this.files().filter((f) => !!f.id),
       draftId,
       forwardOf: this.forwardOffered() ? this.request().forwardOf : undefined,
+      replyTo: this.replyTo ?? undefined,
     });
   }
 
@@ -426,17 +432,25 @@ export class Compose implements OnInit {
     });
   }
 
-  /** Closes, keeping a draft (unless nothing was written). */
+  /**
+   * Closes, keeping a draft (unless nothing was written). When the draft cannot be saved the
+   * composer stays open with an error: nothing written is lost.
+   */
   protected async saveAndClose(): Promise<void> {
     this.commitFields();
     const draft = this.draft();
-    this.close();
     if (this.isEmpty(draft) && !this.autosaver.id) {
+      this.close();
       await this.autosaver.stop();
       return;
     }
     this.autosaver.schedule(draft);
-    await this.autosaver.flush();
+    const result = await this.autosaver.flush();
+    if (!result.saved) {
+      this.error.set(this.i18n.t('mail.compose.saveFailed'));
+      return;
+    }
+    this.close();
     await this.autosaver.stop();
     this.toasts.show(this.i18n.t('mail.toast.savedToDrafts'));
   }
@@ -461,7 +475,9 @@ export class Compose implements OnInit {
       const request = this.request();
       const draft = this.draft();
       this.autosaver.schedule(draft);
-      void this.autosaver.flush().then((draftId) => {
+      // Best effort: a failed save was reported by the store, and the request keeps the
+      // content so the composer reopens with it.
+      void this.autosaver.flush().then(({ id: draftId }) => {
         void this.autosaver.stop();
         if (this.shell.compose() === request) {
           this.shell.compose.set({

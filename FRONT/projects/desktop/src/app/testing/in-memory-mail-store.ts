@@ -240,6 +240,7 @@ export class InMemoryMailStore extends MailStore {
       bcc: draft.bcc ?? '',
       html: draft.html ?? null,
       attachments: (draft.attachments ?? []).flatMap((id) => this.staged.get(id) ?? []),
+      replyTo: draft.replyTo ?? null,
     });
     return saved;
   }

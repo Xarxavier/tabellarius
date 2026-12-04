@@ -565,10 +565,17 @@ export class TauriMailStore extends MailStore {
     let waiting = true;
     const timer = setTimeout(() => {
       waiting = false;
-      this.bridge.invoke<MessageDto>('mail_send', { draft: wire }).then(
+      this.bridge.invoke<MessageDto | null>('mail_send', { draft: wire }).then(
         (dto) => {
           if (draftId) this.hidden.delete(draftId);
-          this.settleLocal(sentId, dto, draftId);
+          if (dto) {
+            this.settleLocal(sentId, dto, draftId);
+            return;
+          }
+          // Sent, but the local store could not keep the copy: never offered for sending again.
+          this.local.delete(sentId);
+          this.all.update((list) => list.filter((m) => m.id !== sentId && m.id !== draftId));
+          void this.reload();
         },
         (error) => {
           takeBack();

@@ -160,6 +160,7 @@ export class ReadingSheet {
       cc: all ? formatRecipients(others(m.cc)) : '',
       subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
       quote: this.replyQuote(m),
+      replyTo: { messageId: m.id, kind: all ? 'replyAll' : 'reply' },
       flagged: isFlaggedBySecurity(m),
     });
   }
@@ -173,6 +174,7 @@ export class ReadingSheet {
       accountId: m.accountId,
       subject: /^fwd?:/i.test(m.subject) ? m.subject : `Fwd: ${m.subject}`,
       quote: this.forwardQuote(m),
+      replyTo: { messageId: m.id, kind: 'forward' },
       ...(attachments ? { forwardOf: { messageId: m.id, attachments } } : {}),
     });
   }

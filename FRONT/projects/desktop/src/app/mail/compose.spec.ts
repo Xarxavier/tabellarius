@@ -297,6 +297,55 @@ describe('Compose', () => {
     expect(editorOf(reopened).getHTML()).toBe('<p>Some <em>text</em></p>');
   });
 
+  it('keeps the composer open with an error when the draft cannot be saved', async () => {
+    vi.spyOn(store, 'persistDraft').mockRejectedValue(new Error('disk full'));
+    const fixture = await open({ title: 'New message', accountId: 'work' });
+    typeInto(fixture, '#c-subj', 'Keep me');
+    await (
+      fixture.componentInstance as unknown as { saveAndClose(): Promise<void> }
+    ).saveAndClose();
+    fixture.detectChanges();
+    expect(shell.compose()).not.toBeNull();
+    expect(el(fixture).querySelector('#c-err')?.textContent).toContain(
+      'The draft couldn’t be saved.',
+    );
+    expect(toasts.toasts().some((t) => t.message === 'Saved to Drafts')).toBe(false);
+  });
+
+  it('sends a reply in the original thread, also after reopening its draft', async () => {
+    const sent: Draft[] = [];
+    vi.spyOn(store, 'send').mockImplementation((d) => {
+      sent.push(d);
+      return () => undefined;
+    });
+    const replyTo = { messageId: 'm42', kind: 'replyAll' as const };
+    const fixture = await open({
+      title: 'Reply all',
+      accountId: 'work',
+      to: 'ana@example.org',
+      subject: 'Re: Plan',
+      replyTo,
+    });
+    await (
+      fixture.componentInstance as unknown as { saveAndClose(): Promise<void> }
+    ).saveAndClose();
+    fixture.destroy();
+    const draft = store.messages().find((m) => m.folder === 'drafts' && m.subject === 'Re: Plan')!;
+    expect((await store.draftContent(draft.id)).replyTo).toEqual(replyTo);
+
+    const reopened = await open({
+      title: 'Draft',
+      accountId: 'work',
+      to: 'ana@example.org',
+      subject: 'Re: Plan',
+      draftId: draft.id,
+    });
+    key(el(reopened).querySelector('.c-editor')!, 'Enter', { ctrlKey: true });
+    await settle();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].replyTo).toEqual(replyTo);
+  });
+
   it('asks before closing with Esc, and closes an empty message at once', async () => {
     const fixture = await open({ title: 'New message', accountId: 'work' });
     typeInto(fixture, '#c-subj', 'Hello');
