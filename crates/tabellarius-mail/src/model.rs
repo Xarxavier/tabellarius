@@ -379,7 +379,11 @@ pub struct MessageDto {
     pub cc: String,
     pub subject: String,
     pub preview: String,
+    /// The body is known: stored inspection, or a local message (its own text).
     pub body_loaded: bool,
+    /// A stored inspection backs the verdict, attachments and images (false for a local message
+    /// that was never inspected, whose list item says nothing about them).
+    pub inspected: bool,
     pub unread: bool,
     pub flagged: bool,
     pub verified: bool,

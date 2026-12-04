@@ -15,7 +15,15 @@ import {
   trustedSenderFromDto,
   withBody,
 } from './mail-dto';
-import { AccountSyncProgress, CLOCK, Draft, MailStore, MoveResult, SyncResult, Undo } from './mail-store';
+import {
+  AccountSyncProgress,
+  CLOCK,
+  Draft,
+  MailStore,
+  MoveResult,
+  SyncResult,
+  Undo,
+} from './mail-store';
 import {
   Account,
   Attachment,
@@ -56,10 +64,11 @@ function once(fn: () => void): Undo {
 /**
  * Keeps the full body already fetched when a reload brings the message back with its preview only.
  * The verdict is not kept: when the list item carries one derived from the stored inspection
- * (`inspected`, the DTO's `bodyLoaded`) it comes from the same result as the body, so the fresh
+ * (`inspected`, the DTO's `inspected`) it comes from the same result as the body, so the fresh
  * one wins (a rescan after a detector update, a change of sender trust; including none at all).
- * Without an inspection the list says nothing about the verdict, so the known one stays unless
- * sender trust changed.
+ * Without an inspection (`inspected` false: not scanned yet, or a local message whose own text
+ * makes `bodyLoaded` true without any inspection) the list says nothing about the verdict, so the
+ * known one stays unless sender trust changed.
  */
 function keepBody(fresh: Message, known: Message, inspected: boolean): Message {
   const { invite: _invite, ...rest } = fresh;
@@ -67,7 +76,8 @@ function keepBody(fresh: Message, known: Message, inspected: boolean): Message {
     ...rest,
     body: known.body,
     bodyLoaded: true,
-    security: inspected || fresh.trustedSender !== known.trustedSender ? fresh.security : known.security,
+    security:
+      inspected || fresh.trustedSender !== known.trustedSender ? fresh.security : known.security,
     attachments: known.attachments,
     images: known.images,
     verified: known.verified,
@@ -176,7 +186,9 @@ export class TauriMailStore extends MailStore {
         const m = messageFromDto(dto);
         const before = known.get(m.id);
         const withKnownBody =
-          before?.bodyLoaded !== false && m.bodyLoaded === false && before ? keepBody(m, before, dto.bodyLoaded) : m;
+          before?.bodyLoaded !== false && m.bodyLoaded === false && before
+            ? keepBody(m, before, dto.inspected ?? dto.bodyLoaded)
+            : m;
         return this.inFlight.get(m.id)?.(withKnownBody) ?? withKnownBody;
       });
     const present = new Set(merged.map((m) => m.id));
@@ -238,7 +250,11 @@ export class TauriMailStore extends MailStore {
    * Removes messages from the UI now and runs `command` when the undo window has passed. The
    * returned undo cancels it while it hasn't started.
    */
-  private deferRemoval(ids: readonly string[], command: () => Promise<unknown>, failure: MessageKey): Undo {
+  private deferRemoval(
+    ids: readonly string[],
+    command: () => Promise<unknown>,
+    failure: MessageKey,
+  ): Undo {
     const restore = this.snapshot(ids);
     const set = new Set(ids);
     for (const id of ids) this.hidden.add(id);
@@ -264,7 +280,10 @@ export class TauriMailStore extends MailStore {
 
   /** "Couldn’t move: <reason>" in the active language, worded when the failure happens. */
   private failureText(failure: MessageKey, error: unknown): string {
-    return this.i18n.t('mail.toast.failed', { failure: this.i18n.t(failure), error: this.i18n.error(error) });
+    return this.i18n.t('mail.toast.failed', {
+      failure: this.i18n.t(failure),
+      error: this.i18n.error(error),
+    });
   }
 
   /** Draft as sent over the bridge: ids of drafts not saved yet are not real ids. */
@@ -315,7 +334,9 @@ export class TauriMailStore extends MailStore {
     try {
       await this.bridge.invoke('mail_sync_folder', { key });
     } catch (error) {
-      this.toasts.show(this.i18n.t('mail.toast.folderSyncFailed', { error: this.i18n.error(error) }));
+      this.toasts.show(
+        this.i18n.t('mail.toast.folderSyncFailed', { error: this.i18n.error(error) }),
+      );
     }
   }
 
@@ -323,7 +344,8 @@ export class TauriMailStore extends MailStore {
     if (this.readOnlyReason(ids)) return { undo: NOTHING, deletedPermanently: 0 };
     const set = new Set(ids);
     const selected = this.all().filter((m) => set.has(m.id));
-    const purge = target === 'trash' ? selected.filter((m) => m.folder === 'trash').map((m) => m.id) : [];
+    const purge =
+      target === 'trash' ? selected.filter((m) => m.folder === 'trash').map((m) => m.id) : [];
     const moving = selected.filter((m) => m.folder !== target);
     let undoMove = NOTHING;
     if (moving.length) {
@@ -338,11 +360,16 @@ export class TauriMailStore extends MailStore {
       );
       undoMove = () => {
         restore();
-        for (const [folder, back] of from) this.follow('mail_move', { ids: back, target: folder }, 'mail.failure.undoMove');
+        for (const [folder, back] of from)
+          this.follow('mail_move', { ids: back, target: folder }, 'mail.failure.undoMove');
       };
     }
     const undoPurge = purge.length
-      ? this.deferRemoval(purge, () => this.bridge.invoke('mail_delete_permanently', { ids: purge }), 'mail.failure.delete')
+      ? this.deferRemoval(
+          purge,
+          () => this.bridge.invoke('mail_delete_permanently', { ids: purge }),
+          'mail.failure.delete',
+        )
       : NOTHING;
     return {
       undo: once(() => {
@@ -360,15 +387,25 @@ export class TauriMailStore extends MailStore {
   untrustSender(accountId: string, address: string): Undo {
     // The list shows the change at once; a failure puts the entry back.
     const before = this.trustedList();
-    this.trustedList.update((list) => list.filter((t) => !(t.accountId === accountId && t.address === address)));
-    return this.changeTrust('mail_untrust_sender', 'mail_trust_sender', accountId, address, () => this.trustedList.set(before));
+    this.trustedList.update((list) =>
+      list.filter((t) => !(t.accountId === accountId && t.address === address)),
+    );
+    return this.changeTrust('mail_untrust_sender', 'mail_trust_sender', accountId, address, () =>
+      this.trustedList.set(before),
+    );
   }
 
   /**
    * Runs a trust command, then reloads: the engine recomputes every message from that address.
    * The undo runs the opposite command once the first one has settled.
    */
-  private changeTrust(command: string, opposite: string, accountId: string, address: string, revert?: () => void): Undo {
+  private changeTrust(
+    command: string,
+    opposite: string,
+    accountId: string,
+    address: string,
+    revert?: () => void,
+  ): Undo {
     const args = { accountId, address };
     const done = this.bridge.invoke(command, args).then(
       () => this.reload(),
@@ -428,8 +465,13 @@ export class TauriMailStore extends MailStore {
   saveDraft(draft: Draft): Message {
     const existing = draft.draftId ? this.byId(draft.draftId) : undefined;
     const id = existing?.id ?? this.nextLocalId('draft');
-    const optimistic = { ...this.ownMessage(draft, 'drafts', id), ...(existing ? { date: this.now() } : {}) };
-    const restore = existing ? this.snapshot([id]) : () => this.all.update((list) => list.filter((m) => m.id !== id));
+    const optimistic = {
+      ...this.ownMessage(draft, 'drafts', id),
+      ...(existing ? { date: this.now() } : {}),
+    };
+    const restore = existing
+      ? this.snapshot([id])
+      : () => this.all.update((list) => list.filter((m) => m.id !== id));
     if (existing) {
       this.all.update((list) => list.map((m) => (m.id === id ? optimistic : m)));
     } else {
@@ -458,7 +500,11 @@ export class TauriMailStore extends MailStore {
         this.all.update((list) => [...list, saved]);
       });
     }
-    return this.deferRemoval([id], () => this.bridge.invoke('mail_discard_draft', { id }), 'mail.failure.discardDraft');
+    return this.deferRemoval(
+      [id],
+      () => this.bridge.invoke('mail_discard_draft', { id }),
+      'mail.failure.discardDraft',
+    );
   }
 
   send(draft: Draft): Undo {
@@ -478,7 +524,9 @@ export class TauriMailStore extends MailStore {
       if (draftId) this.hidden.delete(draftId);
       this.all.update((list) => {
         const without = list.filter((m) => m.id !== sentId);
-        return savedDraft && !without.some((m) => m.id === savedDraft.id) ? [...without, savedDraft] : without;
+        return savedDraft && !without.some((m) => m.id === savedDraft.id)
+          ? [...without, savedDraft]
+          : without;
       });
     };
     let waiting = true;
@@ -506,7 +554,10 @@ export class TauriMailStore extends MailStore {
   }
 
   async sync(onProgress: (progress: readonly AccountSyncProgress[]) => void): Promise<SyncResult> {
-    const unlisten = await this.bridge.listen<readonly AccountSyncProgress[]>('mail://sync-progress', onProgress);
+    const unlisten = await this.bridge.listen<readonly AccountSyncProgress[]>(
+      'mail://sync-progress',
+      onProgress,
+    );
     try {
       const result = await this.bridge.invoke<SyncResult>('mail_sync');
       await this.reload();

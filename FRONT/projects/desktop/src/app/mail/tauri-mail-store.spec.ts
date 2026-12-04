@@ -45,7 +45,15 @@ function message(partial: Partial<MessageDto> = {}): MessageDto {
     unread: true,
     flagged: false,
     verified: true,
-    attachments: [{ index: 0, name: 'policy.pdf', size: 1.2 * 1024 * 1024, contentType: 'application/pdf', blockedReason: null }],
+    attachments: [
+      {
+        index: 0,
+        name: 'policy.pdf',
+        size: 1.2 * 1024 * 1024,
+        contentType: 'application/pdf',
+        blockedReason: null,
+      },
+    ],
     images: [],
     security: null,
     invite: null,
@@ -55,7 +63,13 @@ function message(partial: Partial<MessageDto> = {}): MessageDto {
   };
 }
 
-const DRAFT: Draft = { accountId: 'a1', to: 'bo@example.com', cc: '', subject: 'Plan', text: 'See you.' };
+const DRAFT: Draft = {
+  accountId: 'a1',
+  to: 'bo@example.com',
+  cc: '',
+  subject: 'Plan',
+  text: 'See you.',
+};
 
 describe('TauriMailStore', () => {
   let bridge: FakeTauriBridge;
@@ -77,13 +91,20 @@ describe('TauriMailStore', () => {
     return store;
   }
 
-  const toastTexts = () => TestBed.inject(ToastService).toasts().map((t) => t.message);
-  const byId = (store: MailStore, id: string): Message | undefined => store.messages().find((m) => m.id === id);
+  const toastTexts = () =>
+    TestBed.inject(ToastService)
+      .toasts()
+      .map((t) => t.message);
+  const byId = (store: MailStore, id: string): Message | undefined =>
+    store.messages().find((m) => m.id === id);
 
   beforeEach(() => {
     bridge = new FakeTauriBridge();
     accounts = [account()];
-    messages = [message(), message({ id: 'm2', folder: 'trash', subject: 'Old', unread: false, attachments: [] })];
+    messages = [
+      message(),
+      message({ id: 'm2', folder: 'trash', subject: 'Old', unread: false, attachments: [] }),
+    ];
     bridge.handlers['mail_accounts'] = () => accounts;
     bridge.handlers['mail_messages'] = () => messages;
   });
@@ -235,8 +256,12 @@ describe('TauriMailStore', () => {
   });
 
   it('sends when the undo window has passed, replacing the draft with the Sent copy', async () => {
-    messages = [...messages, message({ id: 'd1', folder: 'drafts', draftText: 'See you.', unread: false })];
-    bridge.handlers['mail_send'] = () => message({ id: 's1', folder: 'sent', subject: 'Plan', unread: false });
+    messages = [
+      ...messages,
+      message({ id: 'd1', folder: 'drafts', draftText: 'See you.', unread: false }),
+    ];
+    bridge.handlers['mail_send'] = () =>
+      message({ id: 's1', folder: 'sent', subject: 'Plan', unread: false });
     const store = await setUp();
     store.send({ ...DRAFT, draftId: 'd1' });
     expect(byId(store, 'd1')).toBeUndefined();
@@ -249,7 +274,10 @@ describe('TauriMailStore', () => {
   });
 
   it('undo send cancels it and restores the draft', async () => {
-    messages = [...messages, message({ id: 'd1', folder: 'drafts', draftText: 'See you.', unread: false })];
+    messages = [
+      ...messages,
+      message({ id: 'd1', folder: 'drafts', draftText: 'See you.', unread: false }),
+    ];
     const store = await setUp();
     const undo = store.send({ ...DRAFT, draftId: 'd1' });
     undo();
@@ -261,7 +289,8 @@ describe('TauriMailStore', () => {
 
   it('keeps an unsent new message as a draft when sending fails', async () => {
     bridge.fail('mail_send', 'Authentication failed');
-    bridge.handlers['mail_save_draft'] = () => message({ id: 'd9', folder: 'drafts', draftText: 'See you.', unread: false });
+    bridge.handlers['mail_save_draft'] = () =>
+      message({ id: 'd9', folder: 'drafts', draftText: 'See you.', unread: false });
     const store = await setUp();
     store.send(DRAFT);
     await settle(UNDO_MS + 10);
@@ -277,10 +306,19 @@ describe('TauriMailStore', () => {
     store.move(['m1'], 'archive');
     store.toggleFlag('m1');
     expect(byId(store, 'm1')).toMatchObject({ unread: true, folder: 'inbox', flagged: false });
-    expect(bridge.calls.map((c) => c.command).filter((c) => !['mail_accounts', 'mail_messages', 'mail_trusted_senders', 'mail_folders'].includes(c))).toEqual([]);
+    expect(
+      bridge.calls
+        .map((c) => c.command)
+        .filter(
+          (c) =>
+            !['mail_accounts', 'mail_messages', 'mail_trusted_senders', 'mail_folders'].includes(c),
+        ),
+    ).toEqual([]);
 
     TestBed.inject(MailActions).archive(['m1']);
-    expect(toastTexts()).toEqual(['you@example.com is connected read-only: messages can’t be changed from Tabellarius']);
+    expect(toastTexts()).toEqual([
+      'you@example.com is connected read-only: messages can’t be changed from Tabellarius',
+    ]);
   });
 
   it('won’t send from an account that can’t send', async () => {
@@ -293,7 +331,9 @@ describe('TauriMailStore', () => {
   });
 
   it('forwards sync progress events and stops listening afterwards', async () => {
-    const progress = [{ accountId: 'a1', fraction: 0.5, stage: 'headers' as const, fetched: 10, total: 20 }];
+    const progress = [
+      { accountId: 'a1', fraction: 0.5, stage: 'headers' as const, fetched: 10, total: 20 },
+    ];
     bridge.handlers['mail_sync'] = async () => {
       bridge.emit('mail://sync-progress', progress);
       return { added: 3 };
@@ -308,9 +348,24 @@ describe('TauriMailStore', () => {
 
   it('loads the full body once, and keeps it over reloads', async () => {
     const body: MessageBodyDto = {
-      body: [{ inlines: [{ kind: 'text', text: 'Full text' }, { kind: 'blockedLink', text: 'example.com/x' }] }],
+      body: [
+        {
+          inlines: [
+            { kind: 'text', text: 'Full text' },
+            { kind: 'blockedLink', text: 'example.com/x' },
+          ],
+        },
+      ],
       security: null,
-      attachments: [{ index: 0, name: 'a.exe', size: 2048, contentType: 'application/octet-stream', blockedReason: 'Blocked · program' }],
+      attachments: [
+        {
+          index: 0,
+          name: 'a.exe',
+          size: 2048,
+          contentType: 'application/octet-stream',
+          blockedReason: 'Blocked · program',
+        },
+      ],
       images: [{ source: 'img.example.com' }],
       invite: null,
       verified: false,
@@ -323,7 +378,9 @@ describe('TauriMailStore', () => {
     const m1 = byId(store, 'm1')!;
     expect(m1.bodyLoaded).toBe(true);
     expect(m1.body).toEqual(body.body);
-    expect(m1.attachments).toEqual([{ index: 0, name: 'a.exe', size: '2 KB', blockedReason: 'Blocked · program' }]);
+    expect(m1.attachments).toEqual([
+      { index: 0, name: 'a.exe', size: '2 KB', blockedReason: 'Blocked · program' },
+    ]);
     expect(m1.verified).toBe(false);
 
     bridge.emit('mail://changed');
@@ -352,7 +409,8 @@ describe('TauriMailStore', () => {
   it('keeps the newest list when background reloads answer out of order', async () => {
     const store = await setUp();
     const answers: ((list: MessageDto[]) => void)[] = [];
-    bridge.handlers['mail_messages'] = () => new Promise<MessageDto[]>((resolve) => answers.push(resolve));
+    bridge.handlers['mail_messages'] = () =>
+      new Promise<MessageDto[]>((resolve) => answers.push(resolve));
     bridge.emit('mail://changed');
     bridge.emit('mail://changed');
     await settle();
@@ -372,7 +430,9 @@ describe('TauriMailStore', () => {
     expect(bridge.callsOf('mail_save_attachment')).toEqual([{ id: 'm1', index: 0 }]);
   });
   describe('trusted senders', () => {
-    const trusted = [{ accountId: 'a1', address: 'ana@example.com', addedAt: '2026-11-18T10:00:00Z' }];
+    const trusted = [
+      { accountId: 'a1', address: 'ana@example.com', addedAt: '2026-11-18T10:00:00Z' },
+    ];
 
     it('loads the list with the mailbox', async () => {
       bridge.handlers['mail_trusted_senders'] = () => trusted;
@@ -390,7 +450,9 @@ describe('TauriMailStore', () => {
       };
       const undo = store.trustSender('a1', 'ANA@example.com');
       await settle();
-      expect(bridge.callsOf('mail_trust_sender')).toEqual([{ accountId: 'a1', address: 'ANA@example.com' }]);
+      expect(bridge.callsOf('mail_trust_sender')).toEqual([
+        { accountId: 'a1', address: 'ANA@example.com' },
+      ]);
       expect(byId(store, 'm1')!.trustedSender).toBe(true);
 
       bridge.handlers['mail_untrust_sender'] = () => {
@@ -400,7 +462,9 @@ describe('TauriMailStore', () => {
       undo();
       undo();
       await settle();
-      expect(bridge.callsOf('mail_untrust_sender')).toEqual([{ accountId: 'a1', address: 'ANA@example.com' }]);
+      expect(bridge.callsOf('mail_untrust_sender')).toEqual([
+        { accountId: 'a1', address: 'ANA@example.com' },
+      ]);
       expect(byId(store, 'm1')!.trustedSender).toBe(false);
     });
 
@@ -412,7 +476,11 @@ describe('TauriMailStore', () => {
         findings: [],
         hiddenLayers: [],
       };
-      const informational: SecurityAssessment = { ...suspicious, verdict: 'informational', headline: 'Trusted sender' };
+      const informational: SecurityAssessment = {
+        ...suspicious,
+        verdict: 'informational',
+        headline: 'Trusted sender',
+      };
       messages = [message({ security: suspicious })];
       bridge.handlers['mail_message_body'] = (): MessageBodyDto => ({
         body: [{ inlines: [{ kind: 'text', text: 'Full text' }] }],
@@ -483,7 +551,11 @@ describe('TauriMailStore', () => {
         findings: [],
         hiddenLayers: [],
       };
-      const suspicious: SecurityAssessment = { ...caution, verdict: 'suspicious', headline: 'Lookalike domain' };
+      const suspicious: SecurityAssessment = {
+        ...caution,
+        verdict: 'suspicious',
+        headline: 'Lookalike domain',
+      };
       messages = [message({ bodyLoaded: true, security: caution })];
       bridge.handlers['mail_message_body'] = (): MessageBodyDto => ({
         body: [{ inlines: [{ kind: 'text', text: 'Full text' }] }],
@@ -538,12 +610,54 @@ describe('TauriMailStore', () => {
       expect(byId(store, 'm1')!.security).toEqual(caution);
     });
 
+    it('keeps the verdict of an opened local message the store never inspected', async () => {
+      const caution: SecurityAssessment = {
+        verdict: 'caution',
+        headline: 'Link mismatch',
+        summary: 'A link goes somewhere else than it says.',
+        findings: [],
+        hiddenLayers: [],
+      };
+      // A local copy: its body is known (bodyLoaded) but no inspection backs the list item.
+      const local = {
+        folder: 'sent' as const,
+        bodyLoaded: true,
+        inspected: false,
+        security: null,
+        attachments: [],
+      };
+      messages = [message(local)];
+      bridge.handlers['mail_message_body'] = (): MessageBodyDto => ({
+        body: [{ inlines: [{ kind: 'text', text: 'Full text' }] }],
+        security: caution,
+        attachments: [],
+        images: [],
+        invite: null,
+        verified: true,
+        trustedSender: false,
+      });
+      const store = await setUp();
+      await store.loadBody('m1');
+      bridge.emit('mail://changed', undefined);
+      await settle();
+      expect(byId(store, 'm1')!.security).toEqual(caution);
+      expect(byId(store, 'm1')!.body).toEqual([{ inlines: [{ kind: 'text', text: 'Full text' }] }]);
+
+      // Once inspected, the list's verdict wins again.
+      messages = [message({ ...local, inspected: true })];
+      bridge.emit('mail://changed', undefined);
+      await settle();
+      expect(byId(store, 'm1')!.security).toBeNull();
+    });
+
     it('says why trusting failed', async () => {
       const store = await setUp();
       bridge.fail('mail_trust_sender', 'That is not a single email address.');
       store.trustSender('a1', 'nobody');
       await settle();
-      expect(toastTexts()).toContain('Couldn’t change the sender’s trust: That is not a single email address.');
+      expect(toastTexts()).toContain(
+        'Couldn’t change the sender’s trust: That is not a single email address.',
+      );
     });
 
     it('removes an untrusted sender from the list at once and puts it back if that fails', async () => {

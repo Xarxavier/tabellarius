@@ -102,6 +102,11 @@ export interface MessageDto {
   readonly subject: string;
   readonly preview: string;
   readonly bodyLoaded: boolean;
+  /**
+   * A stored inspection backs `security`, `attachments` and `images`. False for a local message
+   * never inspected (its `bodyLoaded` is true: its own text). Older desktop builds omit it.
+   */
+  readonly inspected?: boolean;
   readonly unread: boolean;
   readonly flagged: boolean;
   readonly verified: boolean;

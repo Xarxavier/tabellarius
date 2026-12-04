@@ -266,6 +266,8 @@ async fn add_sync_read_act_send_and_remove() {
         })
         .unwrap();
     assert_eq!(draft.folder, FolderRole::Drafts);
+    // A local draft has its own text but was never inspected.
+    assert!(draft.body_loaded && !draft.inspected);
     let sent = s
         .engine
         .send(&DraftInput {
@@ -279,6 +281,10 @@ async fn add_sync_read_act_send_and_remove() {
         .await
         .unwrap();
     assert_eq!(sent.folder, FolderRole::Sent);
+    assert!(
+        sent.body_loaded && sent.inspected,
+        "the sent copy is inspected"
+    );
     let received = s.smtp.received.lock().unwrap().clone();
     assert_eq!(received.len(), 1);
     assert!(received[0].auth.is_some());

@@ -1720,6 +1720,7 @@ impl Engine {
             },
             preview: m.preview.clone(),
             body_loaded: inspection.is_some() || m.local_only,
+            inspected: inspection.is_some(),
             unread: m.unread,
             flagged: m.flagged,
             verified: inspection.as_ref().is_some_and(|i| i.verified),
