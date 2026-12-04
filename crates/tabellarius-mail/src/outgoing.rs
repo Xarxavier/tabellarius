@@ -202,11 +202,20 @@ impl AttributeGuard {
 
 impl AttributeGuard {
     fn filter<'a>(&self, element: &str, attribute: &str, value: &'a str) -> Option<Cow<'a, str>> {
-        let is_data = value
-            .trim_start()
-            .get(..5)
-            .is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+        // URL parsers drop ASCII whitespace and controls (`da	ta:`, a leading C0 control), so
+        // schemes are checked on the value without them.
+        let compact: String = value
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace() && !c.is_ascii_control())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let is_data = compact.starts_with("data:");
         match (element, attribute) {
+            // Links: only web and mail addresses (ammonia allows `data` for images).
+            ("a", "href") => ["http:", "https:", "mailto:"]
+                .iter()
+                .any(|scheme| compact.starts_with(scheme))
+                .then_some(Cow::Borrowed(value)),
             ("img", "src") if is_data => self.image(value).map(Cow::Owned),
             // Only embedded images: no remote images (tracking pixels), no other references.
             ("img", "src") => None,
@@ -416,6 +425,42 @@ mod tests {
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].data.as_ref(), b"\x89PNG-logo");
         assert!(sent.contains("src=\"cid:"));
+    }
+
+    #[test]
+    fn obfuscated_data_and_script_links_are_dropped() {
+        for href in [
+            "da\tta:text/html,<script>alert(1)</script>",
+            "\u{1}data:text/html,x",
+            " \u{7f}data:text/html,x",
+            "d\nata:text/html,x",
+            "java\tscript:alert(1)",
+            "\u{0}javascript:alert(1)",
+            "vbscript:x",
+            "file:///c:/x",
+        ] {
+            let html = format!("<a href=\"{href}\">x</a>");
+            for (out, kind) in [
+                (prepare_html(&html, "example.com").unwrap().0, "send"),
+                (sanitize_signature_html(&html).unwrap(), "signature"),
+            ] {
+                assert!(!out.contains("href"), "{kind}: {href:?} kept in {out}");
+            }
+        }
+        for href in [
+            "https://example.com/a",
+            "HTTP://example.com",
+            "mailto:a@example.com",
+        ] {
+            let html = format!("<a href=\"{href}\">x</a>");
+            assert!(
+                prepare_html(&html, "example.com")
+                    .unwrap()
+                    .0
+                    .contains("href="),
+                "{href}"
+            );
+        }
     }
 
     #[test]
