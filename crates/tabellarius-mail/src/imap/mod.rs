@@ -32,6 +32,42 @@ fn imap_err(e: async_imap::error::Error) -> MailError {
     }
 }
 
+/// Bound for reading a whole message (it may be large): slow but moving downloads finish, a
+/// server that stopped answering mid-message fails instead of stalling the sync.
+const RAW_FETCH_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Sends a command and reads its whole streamed answer within `limit`. `timed` alone bounds
+/// only the command being sent: a server that stops answering mid-response (the connection
+/// still alive, so TCP keepalive never fails it) would otherwise stall the caller forever.
+async fn collect_within<T, S>(
+    limit: Duration,
+    command: impl std::future::Future<Output = async_imap::error::Result<S>>,
+) -> MailResult<Vec<T>>
+where
+    S: futures::Stream<Item = async_imap::error::Result<T>>,
+{
+    tokio::time::timeout(limit, async {
+        command
+            .await
+            .map_err(imap_err)?
+            .try_collect()
+            .await
+            .map_err(imap_err)
+    })
+    .await
+    .map_err(|_| MailError::connect("the mail server stopped answering"))?
+}
+
+/// `collect_within` with the command timeout.
+async fn collect<T, S>(
+    command: impl std::future::Future<Output = async_imap::error::Result<S>>,
+) -> MailResult<Vec<T>>
+where
+    S: futures::Stream<Item = async_imap::error::Result<T>>,
+{
+    collect_within(conn::COMMAND_TIMEOUT, command).await
+}
+
 /// Compact UID set ("1:5,9,12:13").
 pub fn uid_set(uids: &[u32]) -> String {
     let mut sorted: Vec<u32> = uids.to_vec();
@@ -177,12 +213,7 @@ impl ImapClient {
     /// Every folder of the account (`LIST "" "*"`, subscriptions from `LSUB "" "*"`).
     pub async fn list_folders(&self) -> MailResult<FolderListing> {
         self.with_session(async |c| {
-            let names: Vec<_> = timed(c.session.list(Some(""), Some("*")))
-                .await?
-                .map_err(imap_err)?
-                .try_collect()
-                .await
-                .map_err(imap_err)?;
+            let names: Vec<_> = collect(c.session.list(Some(""), Some("*"))).await?;
             let entries: Vec<ListEntry> = names
                 .iter()
                 .map(|n| ListEntry {
@@ -198,16 +229,11 @@ impl ImapClient {
             }
             // Subscriptions are a display hint: a server that refuses LSUB (or answers it with
             // nothing, which is how a refusal reaches us) shows every folder.
-            let subscribed: Option<HashSet<String>> =
-                match timed(c.session.lsub(Some(""), Some("*"))).await? {
-                    Ok(stream) => stream
-                        .try_collect::<Vec<_>>()
-                        .await
-                        .ok()
-                        .map(|names| names.iter().map(|n| n.name().to_string()).collect())
-                        .filter(|names: &HashSet<String>| !names.is_empty()),
-                    Err(_) => None,
-                };
+            let subscribed: Option<HashSet<String>> = collect(c.session.lsub(Some(""), Some("*")))
+                .await
+                .ok()
+                .map(|names| names.iter().map(|n| n.name().to_string()).collect())
+                .filter(|names: &HashSet<String>| !names.is_empty());
             Ok(discover(&entries, subscribed.as_ref()))
         })
         .await
@@ -305,12 +331,8 @@ impl ImapClient {
             let mut added = 0;
             progress(0, total);
             for (i, chunk) in new.chunks(FETCH_CHUNK).enumerate() {
-                let fetches: Vec<Fetch> = timed(c.session.uid_fetch(uid_set(chunk), HEADER_QUERY))
-                    .await?
-                    .map_err(imap_err)?
-                    .try_collect()
-                    .await
-                    .map_err(imap_err)?;
+                let fetches: Vec<Fetch> =
+                    collect(c.session.uid_fetch(uid_set(chunk), HEADER_QUERY)).await?;
                 for fetch in &fetches {
                     let Some(uid) = fetch.uid else { continue };
                     let internal = fetch.internal_date().map(|d| d.timestamp()).unwrap_or(0);
@@ -336,12 +358,8 @@ impl ImapClient {
                 };
                 let known: Vec<u32> = local.intersection(&server).copied().collect();
                 for chunk in known.chunks(2000) {
-                    let fetches: Vec<Fetch> = timed(c.session.uid_fetch(uid_set(chunk), &query))
-                        .await?
-                        .map_err(imap_err)?
-                        .try_collect()
-                        .await
-                        .map_err(imap_err)?;
+                    let fetches: Vec<Fetch> =
+                        collect(c.session.uid_fetch(uid_set(chunk), &query)).await?;
                     for fetch in &fetches {
                         let Some(uid) = fetch.uid else { continue };
                         let flags: Vec<Flag<'_>> = fetch.flags().collect();
@@ -408,13 +426,11 @@ impl ImapClient {
     pub async fn fetch_raw(&self, name: &str, uid: u32) -> MailResult<Vec<u8>> {
         self.with_session(async |c| {
             Self::select(c, name).await?;
-            let fetches: Vec<Fetch> =
-                timed(c.session.uid_fetch(uid.to_string(), "(UID BODY.PEEK[])"))
-                    .await?
-                    .map_err(imap_err)?
-                    .try_collect()
-                    .await
-                    .map_err(imap_err)?;
+            let fetches: Vec<Fetch> = collect_within(
+                RAW_FETCH_TIMEOUT,
+                c.session.uid_fetch(uid.to_string(), "(UID BODY.PEEK[])"),
+            )
+            .await?;
             fetches
                 .iter()
                 .find(|f| f.uid == Some(uid))
@@ -431,12 +447,7 @@ impl ImapClient {
         }
         self.with_session(async |c| {
             Self::select(c, name).await?;
-            let _: Vec<Fetch> = timed(c.session.uid_store(uid_set(uids), query))
-                .await?
-                .map_err(imap_err)?
-                .try_collect()
-                .await
-                .map_err(imap_err)?;
+            let _: Vec<Fetch> = collect(c.session.uid_store(uid_set(uids), query)).await?;
             Ok(())
         })
         .await
@@ -484,26 +495,11 @@ impl ImapClient {
     }
 
     async fn expunge(c: &mut CommandSession, set: &str) -> MailResult<()> {
-        let _: Vec<Fetch> = timed(c.session.uid_store(set, "+FLAGS.SILENT (\\Deleted)"))
-            .await?
-            .map_err(imap_err)?
-            .try_collect()
-            .await
-            .map_err(imap_err)?;
+        let _: Vec<Fetch> = collect(c.session.uid_store(set, "+FLAGS.SILENT (\\Deleted)")).await?;
         if c.capabilities.contains("UIDPLUS") {
-            let _: Vec<u32> = timed(c.session.uid_expunge(set))
-                .await?
-                .map_err(imap_err)?
-                .try_collect()
-                .await
-                .map_err(imap_err)?;
+            let _: Vec<u32> = collect(c.session.uid_expunge(set)).await?;
         } else {
-            let _: Vec<u32> = timed(c.session.expunge())
-                .await?
-                .map_err(imap_err)?
-                .try_collect()
-                .await
-                .map_err(imap_err)?;
+            let _: Vec<u32> = collect(c.session.expunge()).await?;
         }
         Ok(())
     }

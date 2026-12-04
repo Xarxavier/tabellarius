@@ -1382,10 +1382,14 @@ impl Engine {
                 total,
                 total,
             ));
-            if let Some(uid) = message.uid
-                && let Ok(raw) = client.fetch_raw(inbox_name, uid).await
-            {
-                self.store_inspection(message.id, &raw)?;
+            let Some(uid) = message.uid else { continue };
+            match client.fetch_raw(inbox_name, uid).await {
+                Ok(raw) => {
+                    self.store_inspection(message.id, &raw)?;
+                }
+                // The server stopped answering: the rest waits for the next sync.
+                Err(e) if e.code == codes::CONNECT_FAILED => break,
+                Err(_) => {}
             }
         }
         Ok((added_inbox, total))
@@ -1493,10 +1497,16 @@ impl Engine {
                 fetched,
                 fetched,
             ));
-            if let Some(remote) = &message.remote_id
-                && let Ok(raw) = self.graph.mime(&token, remote).await
-            {
-                self.store_inspection(message.id, &raw)?;
+            let Some(remote) = &message.remote_id else {
+                continue;
+            };
+            match self.graph.mime(&token, remote).await {
+                Ok(raw) => {
+                    self.store_inspection(message.id, &raw)?;
+                }
+                // Microsoft stopped answering: the rest waits for the next sync.
+                Err(e) if e.code == codes::CONNECT_FAILED => break,
+                Err(_) => {}
             }
         }
         Ok((added_inbox, fetched))
