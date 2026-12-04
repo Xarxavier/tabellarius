@@ -121,7 +121,18 @@
       <tab-folder-tree />
     }
     <tab-message-list />
-    <tab-reading-sheet />
+    @if (shell.compose(); as request) {
+      @for (r of [request]; track r) {
+        <!-- The composer and its editor load on first use (kept out of the initial bundle). -->
+        @defer (on immediate) {
+          <tab-compose [request]="r" />
+        } @placeholder {
+          <div class="compose-slot"></div>
+        }
+      }
+    } @else {
+      <tab-reading-sheet />
+    }
   }
   @if (shell.assistantOpen()) {
     <tab-assistant-panel (collapse)="setAssistant(false)" />
@@ -143,12 +154,6 @@
 
 @if (sync.syncing()) {
   <tab-sync-overlay />
-}
-
-@if (shell.compose(); as request) {
-  @for (r of [request]; track r) {
-    <tab-compose [request]="r" />
-  }
 }
 
 @if (calendar.editor(); as editorRequest) {

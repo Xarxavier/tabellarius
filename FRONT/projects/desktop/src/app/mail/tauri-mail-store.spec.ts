@@ -273,6 +273,20 @@ describe('TauriMailStore', () => {
     expect(sent.map((m) => m.id)).toEqual(['s1']);
   });
 
+  it('treats a send whose local copy could not be kept as sent', async () => {
+    messages = [
+      ...messages,
+      message({ id: 'd1', folder: 'drafts', draftText: 'See you.', unread: false }),
+    ];
+    bridge.handlers['mail_send'] = () => null;
+    const store = await setUp();
+    store.send({ ...DRAFT, draftId: 'd1' });
+    await settle(UNDO_MS + 10);
+    expect(store.messages().some((m) => m.folder === 'sent')).toBe(false);
+    expect(bridge.callsOf('mail_save_draft')).toEqual([]);
+    expect(toastTexts().some((t) => t.startsWith('Not sent'))).toBe(false);
+  });
+
   it('undo send cancels it and restores the draft', async () => {
     messages = [
       ...messages,
@@ -429,6 +443,77 @@ describe('TauriMailStore', () => {
     expect(name).toBe('policy (1).pdf');
     expect(bridge.callsOf('mail_save_attachment')).toEqual([{ id: 'm1', index: 0 }]);
   });
+  it('autosaves drafts and resolves with the stored id, without duplicates', async () => {
+    let n = 0;
+    bridge.handlers['mail_save_draft'] = () =>
+      message({
+        id: 'd5',
+        folder: 'drafts',
+        subject: `Plan ${++n}`,
+        draftText: 'x',
+        unread: false,
+      });
+    const store = await setUp();
+    const rich: Draft = {
+      ...DRAFT,
+      bcc: 'boss@example.net',
+      html: '<p>See <b>you</b>.</p>',
+      attachments: ['7'],
+    };
+    expect(await store.persistDraft(rich)).toBe('d5');
+    expect(await store.persistDraft({ ...rich, draftId: 'd5' })).toBe('d5');
+    expect(bridge.callsOf('mail_save_draft')).toEqual([
+      { draft: rich },
+      { draft: { ...rich, draftId: 'd5' } },
+    ]);
+    expect(
+      store
+        .messages()
+        .filter((m) => m.id === 'd5')
+        .map((m) => m.subject),
+    ).toEqual(['Plan 2']);
+  });
+
+  it('reads a draft’s content and stages files as raw bytes with encoded headers', async () => {
+    bridge.handlers['mail_draft'] = () => ({
+      bcc: 'b@example.net',
+      html: '<p>x</p>',
+      attachments: [],
+    });
+    bridge.handlers['mail_stage_attachment'] = () => ({
+      id: '3',
+      name: 'año.pdf',
+      size: 3,
+      contentType: 'application/pdf',
+    });
+    bridge.handlers['mail_stage_forward_attachments'] = () => [];
+    const store = await setUp();
+    expect(await store.draftContent('d1')).toEqual({
+      bcc: 'b@example.net',
+      html: '<p>x</p>',
+      attachments: [],
+    });
+    const staged = await store.stageAttachment(
+      'a1',
+      new File(['abc'], 'año.pdf', { type: 'application/pdf' }),
+    );
+    expect(staged.id).toBe('3');
+    const [call] = bridge.callsOf('mail_stage_attachment') as {
+      bytes: Uint8Array;
+      headers: Record<string, string>;
+    }[];
+    expect(Array.from(call.bytes)).toEqual([97, 98, 99]);
+    expect(call.headers).toEqual({
+      'x-account-id': 'a1',
+      'x-file-name': 'a%C3%B1o.pdf',
+      'x-content-type': 'application%2Fpdf',
+    });
+    await store.stageForwardAttachments('m1', 'a1');
+    expect(bridge.callsOf('mail_stage_forward_attachments')).toEqual([
+      { messageId: 'm1', accountId: 'a1' },
+    ]);
+  });
+
   describe('trusted senders', () => {
     const trusted = [
       { accountId: 'a1', address: 'ana@example.com', addedAt: '2026-11-18T10:00:00Z' },

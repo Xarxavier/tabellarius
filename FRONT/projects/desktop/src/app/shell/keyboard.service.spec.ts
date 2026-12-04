@@ -31,6 +31,20 @@ describe('KeyboardService', () => {
     keyboard = TestBed.inject(KeyboardService);
   });
 
+  it('leaves a key a focused component already handled alone', () => {
+    let runs = 0;
+    keyboard.register({ key: 'k', ctrl: true }, () => runs++, { inInputs: true });
+    const editor = document.createElement('div');
+    editor.contentEditable = 'true';
+    document.body.appendChild(editor);
+    editor.addEventListener('keydown', (e) => e.preventDefault());
+    press('k', { ctrlKey: true }, editor);
+    expect(runs).toBe(0);
+    editor.remove();
+    press('k', { ctrlKey: true });
+    expect(runs).toBe(1);
+  });
+
   it('runs a registered shortcut and prevents the default action', () => {
     let runs = 0;
     keyboard.register({ key: 'k', ctrl: true }, () => runs++);

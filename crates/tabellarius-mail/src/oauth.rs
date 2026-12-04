@@ -304,12 +304,11 @@ async fn token_request(
         .form(form)
         .send()
         .await
-        .map_err(|e| sign_in_failed(format!("token endpoint: {e}")))?;
+        .map_err(|e| sign_in_failed(format!("token endpoint: {}", crate::error::http_detail(e))))?;
     if response.status().is_success() {
-        return response
-            .json()
-            .await
-            .map_err(|e| sign_in_failed(format!("token response: {e}")));
+        return response.json().await.map_err(|e| {
+            sign_in_failed(format!("token response: {}", crate::error::http_detail(e)))
+        });
     }
     let error = response
         .json::<TokenError>()

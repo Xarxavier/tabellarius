@@ -468,8 +468,41 @@ pub struct AccountSyncProgress {
     pub total: u64,
 }
 
+/// How a message answers another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReplyKind {
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+impl ReplyKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reply => "reply",
+            Self::ReplyAll => "replyAll",
+            Self::Forward => "forward",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Reply, Self::ReplyAll, Self::Forward]
+            .into_iter()
+            .find(|k| k.as_str() == value)
+    }
+}
+
+/// The message a reply or forward answers (its local id), so it is sent in the same thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyRef {
+    pub message_id: String,
+    pub kind: ReplyKind,
+}
+
 /// What the compose window produces (mirrors the TS `Draft`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftInput {
     #[serde(default)]
@@ -480,9 +513,42 @@ pub struct DraftInput {
     #[serde(default)]
     pub cc: String,
     #[serde(default)]
+    pub bcc: String,
+    #[serde(default)]
     pub subject: String,
+    /// The plain-text body, or the plain-text alternative of `html`.
     #[serde(default)]
     pub text: String,
+    /// HTML fragment serialized by the composer from its editor model (never pasted HTML);
+    /// inline images are `data:` URLs, sent as `cid:` parts. `None`: plain text only.
+    #[serde(default)]
+    pub html: Option<String>,
+    /// Staged attachments (`Engine::stage_attachment`) kept with the draft and sent with it.
+    #[serde(default)]
+    pub attachments: Vec<String>,
+    /// A reply or forward: the original (kept with the draft).
+    #[serde(default)]
+    pub reply_to: Option<ReplyRef>,
+}
+
+/// A file attached in the composer and kept in the local store until it is sent or discarded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedAttachmentDto {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub content_type: String,
+}
+
+/// What a local draft keeps besides its headers and plain text (`mail_draft`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftContentDto {
+    pub bcc: String,
+    pub html: Option<String>,
+    pub attachments: Vec<StagedAttachmentDto>,
+    pub reply_to: Option<ReplyRef>,
 }
 
 /// Input of `mail_add_imap_account`. The password is used once and goes to the credential store.

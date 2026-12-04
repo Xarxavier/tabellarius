@@ -1,0 +1,130 @@
+:host {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 20px;
+  min-height: 46px;
+  border-bottom: 1px solid var(--hud-line);
+  position: relative;
+}
+
+:host(:focus-within) {
+  box-shadow: inset 3px 0 0 var(--hud-accent-1);
+}
+
+label {
+  width: 62px;
+  flex: none;
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--hud-text-3);
+}
+
+.chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  cursor: text;
+}
+
+.rcp {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 280px;
+  padding: 2px 2px 2px 10px;
+  border-radius: var(--hud-radius-pill);
+  font-size: 13px;
+  color: var(--hud-text);
+  background: color-mix(in srgb, var(--hud-accent-1) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--hud-accent-1) 35%, transparent);
+}
+
+.rcp.invalid {
+  background: color-mix(in srgb, var(--hud-risk) 14%, transparent);
+  border-color: var(--hud-risk);
+  text-decoration: underline wavy var(--hud-risk);
+}
+
+.chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip-x {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--hud-text-2);
+  cursor: pointer;
+}
+
+.chip-x:hover,
+.chip-x:focus-visible {
+  background: var(--hud-line-2);
+  color: var(--hud-text);
+}
+
+input {
+  flex: 1;
+  min-width: 140px;
+  height: 32px;
+  background: transparent;
+  border: 0;
+  color: var(--hud-text);
+  font-size: 14px;
+}
+
+input:focus {
+  outline: none;
+}
+
+.suggestions {
+  position: absolute;
+  z-index: 5;
+  left: 92px;
+  top: calc(100% - 4px);
+  min-width: 300px;
+  max-width: calc(100% - 112px);
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border-radius: var(--hud-radius-m);
+  background: var(--hud-popover);
+  border: 1px solid var(--hud-line-2);
+  box-shadow: var(--hud-shadow-pop);
+}
+
+.suggestions li {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.suggestions li.active,
+.suggestions li:hover {
+  background: color-mix(in srgb, var(--hud-accent-1) 18%, transparent);
+}
+
+.s-name {
+  font-size: 13.5px;
+  color: var(--hud-text);
+}
+
+.s-email {
+  font-size: 12px;
+  color: var(--hud-text-2);
+}

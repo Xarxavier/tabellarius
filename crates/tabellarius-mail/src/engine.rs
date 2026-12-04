@@ -22,10 +22,11 @@ use crate::cache::{Cache, CacheStart, CachedMessage, FolderState, HeaderRow};
 use crate::calendar::{self, EventDraftInput};
 use crate::credentials::{SecretStore, password_key, refresh_token_key};
 use crate::error::{MailError, MailResult, codes};
-use crate::graph::{FIRST_SYNC_DAYS, GraphClient};
+use crate::graph::{FIRST_SYNC_DAYS, GraphClient, OutgoingGraphMessage};
 use crate::imap::{ImapClient, MAX_HEADERS_INBOX, MAX_HEADERS_OTHER};
 use crate::model::*;
 use crate::oauth::{self, Loopback, OAuthConfig};
+use crate::outgoing::{self, OutgoingBody, OutgoingPart, Thread};
 use crate::trust::normalize_address;
 use crate::watch::{self, ChangeFeed, ChangeSource, SyncTick, WatchTiming};
 use crate::{presets, smtp};
@@ -345,6 +346,15 @@ fn text_body(text: &str) -> Vec<BodyParagraph> {
         .collect()
 }
 
+fn staged_dto(file: crate::cache::StagedFile) -> StagedAttachmentDto {
+    StagedAttachmentDto {
+        id: file.id.to_string(),
+        name: file.name,
+        size: file.size,
+        content_type: file.content_type,
+    }
+}
+
 fn single_line(text: &str, max: usize) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -366,13 +376,17 @@ impl Engine {
             tracing::info!("local mail store rebuilt ({reason:?}); a full sync follows");
         }
         import_legacy_file(&config.data_dir, &cache)?;
+        // Files attached in a composer that was never saved as a draft.
+        if let Err(e) = cache.purge_staged(now_secs() - 24 * 60 * 60) {
+            tracing::info!("could not purge staged attachments: {}", e.message);
+        }
         let accounts = cache.load_accounts()?;
         let http = reqwest::Client::builder()
             .user_agent(concat!("tabellarius/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(20))
             .build()
-            .map_err(MailError::connect)?;
+            .map_err(MailError::http_connect)?;
         Ok(Arc::new(Self {
             cache,
             secrets,
@@ -2259,8 +2273,161 @@ impl Engine {
         Ok(())
     }
 
+    /// The largest message this account may send: encoded MIME bytes for IMAP/SMTP, decoded
+    /// files for Microsoft.
+    fn message_limit(account: &AccountConfig) -> usize {
+        match account.kind {
+            AccountKind::Imap(_) => outgoing::IMAP_MAX_MESSAGE_BYTES,
+            AccountKind::Microsoft { .. } => outgoing::GRAPH_MAX_MESSAGE_BYTES,
+        }
+    }
+
+    /// What `decoded` bytes of files count against [`Self::message_limit`] (an estimate of the
+    /// encoded size for IMAP/SMTP; the built message is measured before it is submitted).
+    fn counted_size(account: &AccountConfig, decoded: usize) -> usize {
+        match account.kind {
+            AccountKind::Imap(_) => outgoing::mime_base64_len(decoded),
+            AccountKind::Microsoft { .. } => decoded,
+        }
+    }
+
+    /// Keeps a file attached in the composer in the local store until the draft is sent or
+    /// discarded. Risky files (the detector's list) are refused, as are files over the account's
+    /// message limit and files past the account's total of staged bytes.
+    pub fn stage_attachment(
+        &self,
+        account_id: &str,
+        name: &str,
+        content_type: &str,
+        data: &[u8],
+    ) -> MailResult<StagedAttachmentDto> {
+        let account = self.account(account_id)?;
+        let content_type = outgoing::clean_content_type(content_type);
+        let head = &data[..data.len().min(64)];
+        let safe = safe_file_name(name);
+        if let Some(reason) =
+            tabellarius_mail_security::outgoing_attachment_risk(name, &content_type, head).or_else(
+                || tabellarius_mail_security::outgoing_attachment_risk(&safe, &content_type, head),
+            )
+        {
+            return Err(MailError::new(
+                codes::ATTACHMENT_BLOCKED,
+                format!("This file cannot be attached: {reason}"),
+            ));
+        }
+        outgoing::check_size(
+            Self::counted_size(&account, data.len()),
+            Self::message_limit(&account),
+        )?;
+        outgoing::check_staged_total(self.cache.staged_bytes(&account.id)?, data.len())?;
+        let id = self
+            .cache
+            .stage_file(&account.id, &safe, &content_type, data, now_secs())?;
+        Ok(StagedAttachmentDto {
+            id: id.to_string(),
+            name: safe,
+            size: data.len() as u64,
+            content_type,
+        })
+    }
+
+    /// Stages the attachments of a message being forwarded (the blocked ones are left out).
+    pub async fn stage_forward_attachments(
+        &self,
+        message_id: &str,
+        account_id: &str,
+    ) -> MailResult<Vec<StagedAttachmentDto>> {
+        let account = self.account(account_id)?;
+        let m = self.message(message_id)?;
+        let raw = self.fetch_raw(&m).await?;
+        let inspection = match m
+            .inspection
+            .as_deref()
+            .and_then(|j| serde_json::from_str::<Inspection>(j).ok())
+        {
+            Some(i) => i,
+            None => self.store_inspection(m.id, &raw)?,
+        };
+        let mut staged = Vec::new();
+        let mut total = 0;
+        for info in inspection
+            .attachments
+            .iter()
+            .filter(|a| a.blocked_reason.is_none())
+        {
+            let Some((_, bytes)) = tabellarius_mail_security::attachment_bytes(&raw, info.index)
+            else {
+                continue;
+            };
+            total += bytes.len();
+            outgoing::check_size(
+                Self::counted_size(&account, total),
+                Self::message_limit(&account),
+            )?;
+            staged.push(self.stage_attachment(
+                &account.id,
+                &info.name,
+                &info.content_type,
+                &bytes,
+            )?);
+        }
+        Ok(staged)
+    }
+
+    /// A local draft's bcc, HTML and attachments (to edit it again).
+    pub fn draft_content(&self, id: &str) -> MailResult<DraftContentDto> {
+        let m = self.message(id)?;
+        if !m.local_only {
+            return Err(MailError::not_found("The draft"));
+        }
+        let stored = self.cache.draft_content(m.id)?;
+        let attachments = self
+            .cache
+            .staged_files(&m.account_id, Some(m.id), &stored.attachments, false)?
+            .into_iter()
+            .map(staged_dto)
+            .collect();
+        Ok(DraftContentDto {
+            bcc: stored.bcc,
+            html: stored.html,
+            attachments,
+            reply_to: stored.reply_to,
+        })
+    }
+
+    fn staged_ids(ids: &[String]) -> MailResult<Vec<i64>> {
+        if ids.len() > outgoing::MAX_ATTACHMENTS {
+            return Err(MailError::invalid(format!(
+                "Too many attachments ({} at most).",
+                outgoing::MAX_ATTACHMENTS
+            )));
+        }
+        ids.iter()
+            .map(|id| {
+                id.parse()
+                    .map_err(|_| MailError::not_found("The attachment"))
+            })
+            .collect()
+    }
+
+    fn check_html(draft: &DraftInput) -> MailResult<()> {
+        if draft
+            .html
+            .as_ref()
+            .is_some_and(|h| h.len() > outgoing::MAX_HTML_BYTES)
+        {
+            return Err(MailError::new(
+                codes::TOO_LARGE,
+                "The message is too large (its images take too much space).",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn save_draft(&self, draft: &DraftInput) -> MailResult<MessageDto> {
         let account = self.account(&draft.account_id)?;
+        Self::check_html(draft)?;
+        let attachments = Self::staged_ids(&draft.attachments)?;
         let existing = draft.draft_id.as_deref().map(parse_id).transpose()?;
         let drafts = self
             .cache
@@ -2287,6 +2454,14 @@ impl Engine {
             None,
             false,
         )?;
+        self.cache.set_draft_content(
+            id,
+            &account.id,
+            draft.bcc.trim(),
+            draft.html.as_deref(),
+            draft.reply_to.as_ref(),
+            &attachments,
+        )?;
         let trusted = self.trusted_set()?;
         self.cache
             .get(id)?
@@ -2302,8 +2477,80 @@ impl Engine {
         self.cache.delete(&[m.id])
     }
 
-    /// Sends now (the UI waits out its undo window first) and files a copy in Sent.
-    pub async fn send(&self, draft: &DraftInput) -> MailResult<MessageDto> {
+    /// The body to send: the composer's HTML with its images as `cid:` parts, and the files.
+    fn outgoing_body(
+        &self,
+        account: &AccountConfig,
+        draft: &DraftInput,
+        draft_row: Option<i64>,
+    ) -> MailResult<(OutgoingBody, Vec<i64>)> {
+        Self::check_html(draft)?;
+        let ids = Self::staged_ids(&draft.attachments)?;
+        let files = self
+            .cache
+            .staged_files(&account.id, draft_row, &ids, true)?;
+        if files.len() != ids.len() {
+            return Err(MailError::not_found("An attachment"));
+        }
+        let (html, inline) = match draft.html.as_deref() {
+            Some(html) => {
+                let (html, inline) = outgoing::prepare_html(html, smtp::domain_of(&account.email))?;
+                (Some(outgoing::html_document(&html)), inline)
+            }
+            None => (None, Vec::new()),
+        };
+        let body = OutgoingBody {
+            text: draft.text.clone(),
+            html,
+            inline,
+            attachments: files
+                .into_iter()
+                .map(|f| OutgoingPart {
+                    name: f.name,
+                    content_type: f.content_type,
+                    data: f.data.into(),
+                    content_id: None,
+                })
+                .collect(),
+        };
+        outgoing::check_size(
+            Self::counted_size(account, body.file_bytes()),
+            Self::message_limit(account),
+        )?;
+        Ok((body, ids))
+    }
+
+    /// The original a reply or forward answers, when it is still in the store: its row and the
+    /// thread headers (its Message-ID, and its References when its raw message is cached).
+    fn original(&self, reply: Option<&ReplyRef>) -> Option<(CachedMessage, Thread)> {
+        let reply = reply?;
+        let m = self.message(&reply.message_id).ok()?;
+        let in_reply_to = m.message_id.clone().filter(|id| !id.is_empty())?;
+        let references = self
+            .cache
+            .raw(m.id)
+            .ok()
+            .flatten()
+            .and_then(|raw| {
+                let parsed = mail_parser::MessageParser::default().parse(&raw)?;
+                parsed
+                    .references()
+                    .map(|list| list.iter().map(str::to_string).collect())
+            })
+            .unwrap_or_default();
+        Some((
+            m,
+            Thread {
+                in_reply_to,
+                references,
+            },
+        ))
+    }
+
+    /// Sends now (the UI waits out its undo window first) and files a copy in Sent. Once the
+    /// server took the message, local bookkeeping (draft removal, the Sent copy in the store)
+    /// can only log: `None` is returned instead of an error, so nobody sends it again.
+    pub async fn send(&self, draft: &DraftInput) -> MailResult<Option<MessageDto>> {
         let account = self.account(&draft.account_id)?;
         if !account.can_send() {
             return Err(MailError::new(
@@ -2314,16 +2561,33 @@ impl Engine {
                 },
             ));
         }
-        let outgoing = smtp::build(
-            &account.display_name,
-            &account.email,
-            &draft.to,
-            &draft.cc,
-            &draft.subject,
-            &draft.text,
-        )?;
-        match &account.kind {
+        let draft_row = draft
+            .draft_id
+            .as_deref()
+            .and_then(|d| d.parse::<i64>().ok());
+        let (body, staged) = self.outgoing_body(&account, draft, draft_row)?;
+        let original = self.original(draft.reply_to.as_ref());
+        let addressing = smtp::Addressing {
+            from_name: &account.display_name,
+            from_email: &account.email,
+            to: &draft.to,
+            cc: &draft.cc,
+            bcc: &draft.bcc,
+            subject: &draft.subject,
+            thread: original.as_ref().map(|(_, thread)| thread),
+        };
+        let outgoing = match &account.kind {
             AccountKind::Imap(settings) => {
+                let outgoing = smtp::build(&addressing, body)?;
+                if outgoing.raw.len() > outgoing::IMAP_MAX_MESSAGE_BYTES {
+                    return Err(MailError::new(
+                        codes::TOO_LARGE,
+                        format!(
+                            "The message is too large to send from this account ({} MB at most, encoded).",
+                            outgoing::IMAP_MAX_MESSAGE_BYTES / (1024 * 1024)
+                        ),
+                    ));
+                }
                 let smtp_settings = settings.smtp.clone().expect("can_send checked");
                 let client = self.imap_client(&account).await?;
                 smtp::send(
@@ -2345,8 +2609,10 @@ impl Engine {
                         tracing::info!("could not file the sent copy: {}", e.message);
                     }
                 }
+                Some(outgoing)
             }
             AccountKind::Microsoft { .. } => {
+                smtp::check_addressing(&addressing)?;
                 let token = self.access_token(&account).await?;
                 let addresses = |field: &str| -> MailResult<Vec<String>> {
                     Ok(smtp::parse_recipients(field)?
@@ -2354,24 +2620,65 @@ impl Engine {
                         .map(|m| m.email.to_string())
                         .collect())
                 };
+                let reply = original.as_ref().and_then(|(m, _)| {
+                    let kind = draft.reply_to.as_ref()?.kind;
+                    let remote = m
+                        .remote_id
+                        .as_deref()
+                        .filter(|_| m.account_id == account.id)?;
+                    Some((kind, remote))
+                });
                 self.graph
                     .send_mail(
                         &token,
-                        &addresses(&draft.to)?,
-                        &addresses(&draft.cc)?,
-                        &draft.subject,
-                        &draft.text,
+                        &OutgoingGraphMessage {
+                            to: &addresses(&draft.to)?,
+                            cc: &addresses(&draft.cc)?,
+                            bcc: &addresses(&draft.bcc)?,
+                            subject: &draft.subject,
+                            body: &body,
+                            reply,
+                        },
+                        account.can_modify(),
                     )
                     .await?;
+                // Sent: the local copy is built after the fact (moving the files, no copies).
+                match smtp::build(&addressing, body) {
+                    Ok(outgoing) => Some(outgoing),
+                    Err(e) => {
+                        tracing::warn!("sent, but the local copy could not be built: {}", e.code);
+                        None
+                    }
+                }
+            }
+        };
+        match self.file_sent(&account, draft, draft_row, &staged, outgoing.as_ref()) {
+            Ok(dto) => Ok(dto),
+            Err(e) => {
+                tracing::warn!("sent, but the local store could not be updated: {}", e.code);
+                self.events.mail_changed();
+                Ok(None)
             }
         }
-        if let Some(draft_id) = draft
-            .draft_id
-            .as_deref()
-            .and_then(|d| d.parse::<i64>().ok())
-        {
+    }
+
+    /// After a send: drops the draft and its files and keeps the Sent copy in the store.
+    fn file_sent(
+        &self,
+        account: &AccountConfig,
+        draft: &DraftInput,
+        draft_row: Option<i64>,
+        staged: &[i64],
+        outgoing: Option<&smtp::Outgoing>,
+    ) -> MailResult<Option<MessageDto>> {
+        if let Some(draft_id) = draft_row {
             self.cache.delete(&[draft_id])?;
         }
+        self.cache.delete_staged(staged)?;
+        let Some(outgoing) = outgoing else {
+            self.events.mail_changed();
+            return Ok(None);
+        };
         let sent = self
             .cache
             .ensure_role_folder(&account.id, FolderRole::Sent)?;
@@ -2399,6 +2706,7 @@ impl Engine {
         self.cache
             .get(id)?
             .map(|m| Self::to_dto(&m, &trusted))
+            .map(Some)
             .ok_or_else(|| MailError::not_found("The message"))
     }
 

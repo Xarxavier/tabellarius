@@ -19,8 +19,10 @@ import {
   AccountSyncProgress,
   CLOCK,
   Draft,
+  DraftContent,
   MailStore,
   MoveResult,
+  StagedAttachment,
   SyncResult,
   Undo,
 } from './mail-store';
@@ -489,6 +491,43 @@ export class TauriMailStore extends MailStore {
     return optimistic;
   }
 
+  override async persistDraft(draft: Draft): Promise<string> {
+    try {
+      const dto = await this.bridge.invoke<MessageDto>('mail_save_draft', {
+        draft: this.wire(draft),
+      });
+      const saved = messageFromDto(dto);
+      this.all.update((list) => [...list.filter((m) => m.id !== saved.id), saved]);
+      return saved.id;
+    } catch (error) {
+      this.toasts.show(this.failureText('mail.failure.saveDraft', error));
+      throw error;
+    }
+  }
+
+  override draftContent(id: string): Promise<DraftContent> {
+    return this.bridge.invoke<DraftContent>('mail_draft', { id });
+  }
+
+  override async stageAttachment(accountId: string, file: File): Promise<StagedAttachment> {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return this.bridge.invokeBytes<StagedAttachment>('mail_stage_attachment', bytes, {
+      'x-account-id': encodeURIComponent(accountId),
+      'x-file-name': encodeURIComponent(file.name),
+      'x-content-type': encodeURIComponent(file.type || 'application/octet-stream'),
+    });
+  }
+
+  override stageForwardAttachments(
+    messageId: string,
+    accountId: string,
+  ): Promise<StagedAttachment[]> {
+    return this.bridge.invoke<StagedAttachment[]>('mail_stage_forward_attachments', {
+      messageId,
+      accountId,
+    });
+  }
+
   discardDraft(id: string): Undo {
     if (this.local.has(id)) {
       // Not saved on the desktop side yet: removing it locally is enough.
@@ -532,10 +571,17 @@ export class TauriMailStore extends MailStore {
     let waiting = true;
     const timer = setTimeout(() => {
       waiting = false;
-      this.bridge.invoke<MessageDto>('mail_send', { draft: wire }).then(
+      this.bridge.invoke<MessageDto | null>('mail_send', { draft: wire }).then(
         (dto) => {
           if (draftId) this.hidden.delete(draftId);
-          this.settleLocal(sentId, dto, draftId);
+          if (dto) {
+            this.settleLocal(sentId, dto, draftId);
+            return;
+          }
+          // Sent, but the local store could not keep the copy: never offered for sending again.
+          this.local.delete(sentId);
+          this.all.update((list) => list.filter((m) => m.id !== sentId && m.id !== draftId));
+          void this.reload();
         },
         (error) => {
           takeBack();

@@ -15,6 +15,7 @@ use crate::at_rest::{self, KeyProtector, KeyState, StoreKey};
 use crate::error::{MailError, MailResult};
 use crate::model::{
     AccountConfig, Folder, FolderId, FolderKey, FolderListing, FolderRole, ReconcileReport,
+    ReplyKind, ReplyRef,
 };
 
 pub const CACHE_FILE: &str = "mail-cache.sqlite3";
@@ -131,6 +132,24 @@ create table if not exists trusted_senders (
     added_at integer not null,
     primary key (account_id, address)
 );
+create table if not exists draft_content (
+    message_id integer primary key references messages (id) on delete cascade,
+    bcc text not null default '',
+    html text,
+    reply_to text,
+    reply_kind text
+);
+create table if not exists draft_attachments (
+    id integer primary key autoincrement,
+    account_id text not null,
+    message_id integer references messages (id) on delete cascade,
+    name text not null,
+    content_type text not null,
+    size integer not null,
+    data blob not null,
+    created_at integer not null
+);
+create index if not exists draft_attachments_message on draft_attachments (message_id);
 "
 );
 
@@ -345,6 +364,24 @@ fn add_missing_folder_columns(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Pre-release builds of the composer created `draft_content` without the reply columns; they
+/// are added in place (idempotent).
+fn add_missing_draft_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let columns: HashSet<String> = {
+        let mut stmt = conn.prepare("select name from pragma_table_info('draft_content')")?;
+        stmt.query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for column in ["reply_to", "reply_kind"] {
+        if !columns.contains(column) {
+            conn.execute_batch(&format!(
+                "alter table draft_content add column {column} text;"
+            ))?;
+        }
+    }
+    Ok(())
+}
+
 /// A stored folder as `Cache::reconcile_folders` matches it against a listing.
 struct KnownFolder {
     id: i64,
@@ -474,6 +511,7 @@ impl Cache {
         }
         conn.execute_batch(SCHEMA).map_err(MailError::storage)?;
         add_missing_folder_columns(&conn).map_err(MailError::storage)?;
+        add_missing_draft_columns(&conn).map_err(MailError::storage)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(MailError::storage)?;
         Self::refresh_inspections(&conn).map_err(MailError::storage)?;
@@ -1325,6 +1363,10 @@ impl Cache {
                 "delete from trusted_senders where account_id = ?1",
                 params![account],
             )?;
+            c.execute(
+                "delete from draft_attachments where account_id = ?1",
+                params![account],
+            )?;
             // Remove the account's data from the WAL and free pages too, not only from the tables.
             c.execute_batch("pragma wal_checkpoint(TRUNCATE); vacuum;")
         })
@@ -1377,6 +1419,195 @@ impl Cache {
                 ],
             )?;
             Ok(c.last_insert_rowid())
+        })
+    }
+}
+
+/// A file staged in the composer, as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedFile {
+    pub id: i64,
+    pub name: String,
+    pub content_type: String,
+    pub size: u64,
+    /// Empty when only the description was read.
+    pub data: Vec<u8>,
+}
+
+/// What a local draft keeps besides its message row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredDraft {
+    pub bcc: String,
+    pub html: Option<String>,
+    pub reply_to: Option<ReplyRef>,
+    pub attachments: Vec<i64>,
+}
+
+/// Composer attachments and draft content (bcc, HTML), kept in the encrypted store. A staged file
+/// belongs to an account; saving a draft links it to that draft (deleted with it), sending
+/// deletes it, and files never linked to a draft are purged after a day.
+impl Cache {
+    pub fn stage_file(
+        &self,
+        account: &str,
+        name: &str,
+        content_type: &str,
+        data: &[u8],
+        now: i64,
+    ) -> MailResult<i64> {
+        self.with(|c| {
+            c.execute(
+                "insert into draft_attachments (account_id, name, content_type, size, data, created_at) values (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![account, name, content_type, data.len() as i64, data, now],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+    }
+
+    /// The staged files with these ids that belong to the account and are free or already linked
+    /// to `draft`, in the order asked for. Unknown ids are left out.
+    pub fn staged_files(
+        &self,
+        account: &str,
+        draft: Option<i64>,
+        ids: &[i64],
+        with_data: bool,
+    ) -> MailResult<Vec<StagedFile>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(if with_data {
+                "select id, name, content_type, size, data from draft_attachments where id = ?1 and account_id = ?2 and (message_id is null or message_id = ?3)"
+            } else {
+                "select id, name, content_type, size, x'' from draft_attachments where id = ?1 and account_id = ?2 and (message_id is null or message_id = ?3)"
+            })?;
+            let mut out = Vec::new();
+            for id in ids {
+                if let Some(file) = stmt
+                    .query_row(params![id, account, draft], |r| {
+                        Ok(StagedFile {
+                            id: r.get(0)?,
+                            name: r.get(1)?,
+                            content_type: r.get(2)?,
+                            size: r.get::<_, i64>(3)?.max(0) as u64,
+                            data: r.get(4)?,
+                        })
+                    })
+                    .optional()?
+                {
+                    out.push(file);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Stores a draft's bcc and HTML and makes `attachments` its files: they are linked to it and
+    /// any other file it had is deleted.
+    pub fn set_draft_content(
+        &self,
+        draft: i64,
+        account: &str,
+        bcc: &str,
+        html: Option<&str>,
+        reply_to: Option<&ReplyRef>,
+        attachments: &[i64],
+    ) -> MailResult<()> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute(
+                "insert into draft_content (message_id, bcc, html, reply_to, reply_kind) values (?1, ?2, ?3, ?4, ?5)
+                 on conflict (message_id) do update set bcc = excluded.bcc, html = excluded.html, reply_to = excluded.reply_to, reply_kind = excluded.reply_kind",
+                params![
+                    draft,
+                    bcc,
+                    html,
+                    reply_to.map(|r| r.message_id.as_str()),
+                    reply_to.map(|r| r.kind.as_str())
+                ],
+            )?;
+            let keep: HashSet<i64> = attachments.iter().copied().collect();
+            let current: Vec<i64> = {
+                let mut stmt =
+                    tx.prepare("select id from draft_attachments where message_id = ?1")?;
+                stmt.query_map(params![draft], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            for id in current.iter().filter(|id| !keep.contains(id)) {
+                tx.execute("delete from draft_attachments where id = ?1", params![id])?;
+            }
+            for id in attachments {
+                tx.execute(
+                    "update draft_attachments set message_id = ?1 where id = ?2 and account_id = ?3 and message_id is null",
+                    params![draft, id, account],
+                )?;
+            }
+            tx.commit()
+        })
+    }
+
+    /// A draft's bcc, HTML, original (reply/forward) and file ids (in the order they were
+    /// staged).
+    pub fn draft_content(&self, draft: i64) -> MailResult<StoredDraft> {
+        self.with(|c| {
+            let (bcc, html, reply_to, reply_kind) = c
+                .query_row(
+                    "select bcc, html, reply_to, reply_kind from draft_content where message_id = ?1",
+                    params![draft],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+                .optional()?
+                .unwrap_or_default();
+            let reply_to = reply_to
+                .zip(reply_kind.as_deref().and_then(ReplyKind::parse))
+                .map(|(message_id, kind)| ReplyRef { message_id, kind });
+            let mut stmt =
+                c.prepare("select id from draft_attachments where message_id = ?1 order by id")?;
+            let attachments = stmt
+                .query_map(params![draft], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(StoredDraft {
+                bcc,
+                html,
+                reply_to,
+                attachments,
+            })
+        })
+    }
+
+    /// Bytes of every file the account has staged (free or kept with a draft).
+    pub fn staged_bytes(&self, account: &str) -> MailResult<u64> {
+        self.with(|c| {
+            c.query_row(
+                "select coalesce(sum(size), 0) from draft_attachments where account_id = ?1",
+                params![account],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .map(|n| n.max(0) as u64)
+    }
+
+    pub fn delete_staged(&self, ids: &[i64]) -> MailResult<()> {
+        self.with(|c| {
+            for id in ids {
+                c.execute("delete from draft_attachments where id = ?1", params![id])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Deletes files staged before `before` (Unix seconds) that no draft kept.
+    pub fn purge_staged(&self, before: i64) -> MailResult<usize> {
+        self.with(|c| {
+            c.execute(
+                "delete from draft_attachments where message_id is null and created_at < ?1",
+                params![before],
+            )
         })
     }
 }
@@ -1477,6 +1708,124 @@ mod tests {
         let conn = cache.conn.into_inner().unwrap();
         let cache = Cache::from_connection(conn).unwrap();
         assert_eq!(vec![true, false, true, true], kept(&cache));
+    }
+
+    #[test]
+    fn staged_files_follow_their_draft() {
+        let cache = Cache::in_memory().unwrap();
+        let drafts = rf(&cache, "acc", FolderRole::Drafts);
+        let draft = cache
+            .save_local(
+                None,
+                "acc",
+                drafts,
+                1,
+                ("", "you@example.com"),
+                "",
+                "",
+                "s",
+                "",
+                Some("t"),
+                None,
+                false,
+            )
+            .unwrap();
+        let a = cache
+            .stage_file("acc", "a.pdf", "application/pdf", b"%PDF", 100)
+            .unwrap();
+        let b = cache
+            .stage_file("acc", "b.txt", "text/plain", b"bb", 100)
+            .unwrap();
+        let other = cache
+            .stage_file("other", "c.txt", "text/plain", b"c", 100)
+            .unwrap();
+
+        // Only the account's free files (or the draft's own) are found, in the order asked.
+        let found = cache
+            .staged_files("acc", None, &[b, other, a], true)
+            .unwrap();
+        assert_eq!(found.iter().map(|f| f.id).collect::<Vec<_>>(), [b, a]);
+        assert_eq!(found[1].data, b"%PDF");
+        assert_eq!(found[1].size, 4);
+        assert!(
+            cache.staged_files("acc", None, &[a], false).unwrap()[0]
+                .data
+                .is_empty()
+        );
+
+        cache
+            .set_draft_content(
+                draft,
+                "acc",
+                "x@example.org",
+                Some("<p>t</p>"),
+                Some(&ReplyRef {
+                    message_id: "42".into(),
+                    kind: ReplyKind::ReplyAll,
+                }),
+                &[a, b, other],
+            )
+            .unwrap();
+        assert_eq!(
+            cache.draft_content(draft).unwrap(),
+            StoredDraft {
+                bcc: "x@example.org".into(),
+                html: Some("<p>t</p>".into()),
+                reply_to: Some(ReplyRef {
+                    message_id: "42".into(),
+                    kind: ReplyKind::ReplyAll,
+                }),
+                attachments: vec![a, b],
+            }
+        );
+        assert_eq!(cache.staged_bytes("acc").unwrap(), 4 + 2);
+        // Linked files are no longer free for another draft, but still found for this one.
+        assert_eq!(
+            cache
+                .staged_files("acc", Some(draft), &[a], true)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            cache
+                .staged_files("acc", Some(draft + 1), &[a], true)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Saving again without a file deletes it.
+        cache
+            .set_draft_content(draft, "acc", "", None, None, &[b])
+            .unwrap();
+        assert_eq!(
+            cache.draft_content(draft).unwrap(),
+            StoredDraft {
+                attachments: vec![b],
+                ..StoredDraft::default()
+            }
+        );
+        assert!(
+            cache
+                .staged_files("acc", Some(draft), &[a], true)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Old free files are purged; deleting the draft deletes its files and content.
+        assert_eq!(
+            cache.purge_staged(101).unwrap(),
+            1,
+            "the other account's free file"
+        );
+        cache.delete(&[draft]).unwrap();
+        assert_eq!(cache.draft_content(draft).unwrap(), StoredDraft::default());
+        assert!(
+            cache
+                .staged_files("acc", Some(draft), &[b], true)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// The account's folder with this role (created when missing).

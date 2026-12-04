@@ -4,19 +4,34 @@ import {
   AccountSyncProgress,
   CLOCK,
   Draft,
+  DraftContent,
   MailStore,
   MoveResult,
+  StagedAttachment,
   SYNC_DURATION_MS,
   SyncResult,
   SyncStage,
   Undo,
 } from '../mail/mail-store';
 import { createMessage, MOCK_ACCOUNTS, mockFolders, mockMailbox } from './mock-data';
-import { Account, bodyFromText, Folder, FolderKey, isRoleFolder, Message, TrustedSender } from '../mail/models';
+import {
+  Account,
+  bodyFromText,
+  Folder,
+  FolderKey,
+  isRoleFolder,
+  Message,
+  TrustedSender,
+} from '../mail/models';
 import { SecurityAssessment } from '../mail/security';
 
 /** Test stand-in for the engine's address normalization (the real one also punycodes). */
-const normalize = (address: string) => address.trim().replace(/^<(.*)>$/, '$1').trim().toLowerCase();
+const normalize = (address: string) =>
+  address
+    .trim()
+    .replace(/^<(.*)>$/, '$1')
+    .trim()
+    .toLowerCase();
 
 /**
  * Test stand-in for the engine's trust rule: risky attachments still drive the verdict, every
@@ -24,7 +39,9 @@ const normalize = (address: string) => address.trim().replace(/^<(.*)>$/, '$1').
  */
 function trustedAssessment(security: SecurityAssessment | null): SecurityAssessment | null {
   if (!security) return null;
-  const findings = security.findings.map((f) => (f.kind === 'riskyAttachment' ? f : { ...f, severity: 'info' as const }));
+  const findings = security.findings.map((f) =>
+    f.kind === 'riskyAttachment' ? f : { ...f, severity: 'info' as const },
+  );
   const risky = findings.some((f) => f.severity !== 'info');
   return { ...security, findings, verdict: risky ? 'suspicious' : 'informational' };
 }
@@ -44,7 +61,13 @@ export function syncProgressAt(account: Account, k: number): AccountSyncProgress
   const fraction = Math.min(1, k / (SYNC_FINISH[account.id] ?? 1));
   const total = SYNC_TOTALS[account.id] ?? 1000;
   const stage: SyncStage =
-    fraction >= 1 ? 'done' : fraction > 0.72 ? 'scanning' : fraction > 0.12 ? 'headers' : 'connecting';
+    fraction >= 1
+      ? 'done'
+      : fraction > 0.72
+        ? 'scanning'
+        : fraction > 0.12
+          ? 'headers'
+          : 'connecting';
   return {
     accountId: account.id,
     fraction,
@@ -128,7 +151,11 @@ export class InMemoryMailStore extends MailStore {
     const undo = this.snapshot(ids);
     const set = new Set(ids);
     const purge = new Set(
-      target === 'trash' ? this.all().filter((m) => set.has(m.id) && m.folder === 'trash').map((m) => m.id) : [],
+      target === 'trash'
+        ? this.all()
+            .filter((m) => set.has(m.id) && m.folder === 'trash')
+            .map((m) => m.id)
+        : [],
     );
     this.all.update((list) =>
       list
@@ -140,8 +167,12 @@ export class InMemoryMailStore extends MailStore {
 
   trustSender(accountId: string, address: string): Undo {
     const normalized = normalize(address);
-    if (this.trusted().some((t) => t.accountId === accountId && t.address === normalized)) return () => undefined;
-    this.trusted.update((list) => [...list, { accountId, address: normalized, addedAt: this.now() }]);
+    if (this.trusted().some((t) => t.accountId === accountId && t.address === normalized))
+      return () => undefined;
+    this.trusted.update((list) => [
+      ...list,
+      { accountId, address: normalized, addedAt: this.now() },
+    ]);
     let done = false;
     return () => {
       if (done) return;
@@ -153,8 +184,11 @@ export class InMemoryMailStore extends MailStore {
   untrustSender(accountId: string, address: string): Undo {
     const normalized = normalize(address);
     const before = this.trusted();
-    if (!before.some((t) => t.accountId === accountId && t.address === normalized)) return () => undefined;
-    this.trusted.set(before.filter((t) => !(t.accountId === accountId && t.address === normalized)));
+    if (!before.some((t) => t.accountId === accountId && t.address === normalized))
+      return () => undefined;
+    this.trusted.set(
+      before.filter((t) => !(t.accountId === accountId && t.address === normalized)),
+    );
     let done = false;
     return () => {
       if (done) return;
@@ -163,7 +197,55 @@ export class InMemoryMailStore extends MailStore {
     };
   }
 
+  /** Bcc, HTML and attachments of the drafts saved here (what `mail_draft` answers). */
+  private readonly draftExtras = new Map<string, DraftContent>();
+  private readonly staged = new Map<string, StagedAttachment>();
+  private stagedSequence = 0;
+
+  override draftContent(id: string): Promise<DraftContent> {
+    return Promise.resolve(this.draftExtras.get(id) ?? { bcc: '', html: null, attachments: [] });
+  }
+
+  override stageAttachment(_accountId: string, file: File): Promise<StagedAttachment> {
+    const staged = {
+      id: `staged${++this.stagedSequence}`,
+      name: file.name,
+      size: file.size,
+      contentType: file.type,
+    };
+    this.staged.set(staged.id, staged);
+    return Promise.resolve(staged);
+  }
+
+  override stageForwardAttachments(
+    messageId: string,
+    _accountId: string,
+  ): Promise<StagedAttachment[]> {
+    const m = this.byId(messageId);
+    const files = (m?.attachments ?? [])
+      .filter((a) => !a.blockedReason)
+      .map((a) => ({
+        id: `staged${++this.stagedSequence}`,
+        name: a.name,
+        size: 0,
+        contentType: 'application/octet-stream',
+      }));
+    for (const f of files) this.staged.set(f.id, f);
+    return Promise.resolve(files);
+  }
+
   saveDraft(draft: Draft): Message {
+    const saved = this.saveDraftRow(draft);
+    this.draftExtras.set(saved.id, {
+      bcc: draft.bcc ?? '',
+      html: draft.html ?? null,
+      attachments: (draft.attachments ?? []).flatMap((id) => this.staged.get(id) ?? []),
+      replyTo: draft.replyTo ?? null,
+    });
+    return saved;
+  }
+
+  private saveDraftRow(draft: Draft): Message {
     const account = this.accounts().find((a) => a.id === draft.accountId) ?? this.accounts()[0]!;
     const fields = {
       accountId: account.id,
@@ -239,7 +321,10 @@ export class InMemoryMailStore extends MailStore {
     }
     const next = this.pool.shift();
     if (!next) return 0;
-    this.all.update((list) => [...list, createMessage({ ...next, date: this.now(), unread: true })]);
+    this.all.update((list) => [
+      ...list,
+      createMessage({ ...next, date: this.now(), unread: true }),
+    ]);
     return 1;
   }
 }

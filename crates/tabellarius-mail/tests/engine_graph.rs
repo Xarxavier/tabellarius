@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use support::fake_graph::FakeGraph;
 use tabellarius_mail::credentials::{MemorySecretStore, SecretStore, refresh_token_key};
-use tabellarius_mail::model::{AccountSyncProgress, DraftInput, FolderRole};
+use tabellarius_mail::model::{AccountSyncProgress, DraftInput, FolderRole, ReplyKind, ReplyRef};
 use tabellarius_mail::oauth::OAuthConfig;
 use tabellarius_mail::{Engine, EngineConfig, EngineEvents, codes};
 
@@ -119,6 +119,7 @@ async fn microsoft_sign_in_sync_and_read_only_actions() {
             cc: String::new(),
             subject: "x".into(),
             text: "y".into(),
+            ..DraftInput::default()
         })
         .await
         .unwrap_err();
@@ -325,4 +326,308 @@ async fn a_folder_tree_deeper_than_the_limit_is_reported_as_truncated() {
         cut.truncated,
         "children below the depth limit were not read"
     );
+}
+
+#[tokio::test]
+async fn microsoft_sends_html_and_files_inline_or_through_upload_sessions() {
+    let graph = FakeGraph::start(
+        "User.Read Mail.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite offline_access",
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(&graph, dir.path(), Arc::new(MemorySecretStore::default())).await;
+    let account = engine.add_microsoft_account(None).await.unwrap();
+    assert!(account.can_send && account.can_modify);
+
+    // Small files: one sendMail request with the HTML, the inline image and the file.
+    let small = engine
+        .stage_attachment(&account.id, "notes.txt", "text/plain", b"hello")
+        .unwrap();
+    let draft = DraftInput {
+        account_id: account.id.clone(),
+        to: "a@example.org".into(),
+        bcc: "b@example.net".into(),
+        subject: "Hi".into(),
+        text: "Hi there".into(),
+        html: Some(
+            "<p>Hi <em>there</em> <img src=\"data:image/png;base64,iVBORw0KGgo=\"></p>".into(),
+        ),
+        attachments: vec![small.id.clone()],
+        ..DraftInput::default()
+    };
+    engine.send(&draft).await.unwrap();
+    let sent = graph.state.lock().unwrap().sent_mail.clone();
+    assert_eq!(sent.len(), 1);
+    let message = &sent[0]["message"];
+    assert_eq!(message["body"]["contentType"], "HTML");
+    let html = message["body"]["content"].as_str().unwrap();
+    assert!(html.contains("<em>there</em>") && html.contains("src=\"cid:"));
+    assert_eq!(
+        message["bccRecipients"][0]["emailAddress"]["address"],
+        "b@example.net"
+    );
+    let files = message["attachments"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0]["isInline"], true);
+    assert!(html.contains(files[0]["contentId"].as_str().unwrap()));
+    assert_eq!(files[1]["name"], "notes.txt");
+    assert_eq!(files[1]["contentBytes"], "aGVsbG8=");
+
+    // Over 3 MB: a draft, the small file posted, the large one uploaded in chunks, then sent.
+    let large_bytes = vec![7u8; 4 * 1024 * 1024];
+    let large = engine
+        .stage_attachment(&account.id, "video.mp4", "video/mp4", &large_bytes)
+        .unwrap();
+    let small = engine
+        .stage_attachment(&account.id, "notes.txt", "text/plain", b"hello")
+        .unwrap();
+    engine
+        .send(&DraftInput {
+            attachments: vec![small.id, large.id],
+            html: None,
+            ..draft.clone()
+        })
+        .await
+        .unwrap();
+    let s = graph.state.lock().unwrap();
+    assert_eq!(s.sent_mail.len(), 1, "not through sendMail");
+    let created = &s.drafts[0];
+    assert!(created.sent && !created.deleted);
+    assert_eq!(created.message["body"]["contentType"], "Text");
+    assert!(created.message.get("attachments").is_none());
+    assert_eq!(created.attachments.len(), 1);
+    assert_eq!(created.sessions[0]["AttachmentItem"]["name"], "video.mp4");
+    assert_eq!(
+        created.sessions[0]["AttachmentItem"]["size"],
+        4 * 1024 * 1024
+    );
+    let total: usize = s.uploads.iter().map(|u| u.2).sum();
+    assert_eq!(total, large_bytes.len());
+    assert_eq!(s.uploads[0].1, "bytes 0-3276799/4194304");
+    assert!(
+        s.uploads.iter().all(|u| !u.3),
+        "no bearer token to the upload URL"
+    );
+}
+
+#[tokio::test]
+async fn large_files_need_mail_read_write() {
+    let graph = FakeGraph::start("User.Read Mail.Read Mail.Send offline_access").await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(&graph, dir.path(), Arc::new(MemorySecretStore::default())).await;
+    let account = engine.add_microsoft_account(None).await.unwrap();
+    assert!(account.can_send && !account.can_modify);
+    let large = engine
+        .stage_attachment(
+            &account.id,
+            "big.zip",
+            "application/zip",
+            &vec![1u8; 3 * 1024 * 1024 + 1],
+        )
+        .unwrap();
+    let err = engine
+        .send(&DraftInput {
+            account_id: account.id.clone(),
+            to: "a@example.org".into(),
+            text: "x".into(),
+            attachments: vec![large.id],
+            ..DraftInput::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::READ_ONLY);
+    assert!(graph.state.lock().unwrap().drafts.is_empty());
+}
+
+const READ_WRITE: &str =
+    "User.Read Mail.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite offline_access";
+
+/// A signed-in Microsoft account with synced mail.
+async fn synced(
+    graph: &FakeGraph,
+    dir: &std::path::Path,
+) -> (Arc<Engine>, tabellarius_mail::model::AccountDto) {
+    let engine = engine(graph, dir, Arc::new(MemorySecretStore::default())).await;
+    let account = engine.add_microsoft_account(None).await.unwrap();
+    engine.sync_all().await.unwrap();
+    (engine, account)
+}
+
+fn plain(account: &str) -> DraftInput {
+    DraftInput {
+        account_id: account.into(),
+        to: "a@example.org".into(),
+        subject: "Re: Graph hello".into(),
+        text: "Thanks".into(),
+        html: Some("<p>Thanks</p>".into()),
+        ..DraftInput::default()
+    }
+}
+
+#[tokio::test]
+async fn graph_replies_and_forwards_stay_in_the_thread() {
+    let graph = FakeGraph::start(READ_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, account) = synced(&graph, dir.path()).await;
+    let original = engine
+        .messages()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.subject == "Graph hello")
+        .unwrap();
+
+    for (n, kind) in [ReplyKind::Reply, ReplyKind::ReplyAll, ReplyKind::Forward]
+        .into_iter()
+        .enumerate()
+    {
+        engine
+            .send(&DraftInput {
+                reply_to: Some(ReplyRef {
+                    message_id: original.id.clone(),
+                    kind,
+                }),
+                ..plain(&account.id)
+            })
+            .await
+            .unwrap();
+        let s = graph.state.lock().unwrap();
+        assert!(s.sent_mail.is_empty(), "not a new message through sendMail");
+        let draft = &s.drafts[n];
+        let action = match kind {
+            ReplyKind::Reply => "createReply",
+            ReplyKind::ReplyAll => "createReplyAll",
+            ReplyKind::Forward => "createForward",
+        };
+        assert_eq!(
+            draft.created_from,
+            Some((action.to_string(), "m1".to_string()))
+        );
+        assert!(draft.sent && !draft.deleted);
+        // Our body and recipients replace Graph's prefilled quote.
+        assert_eq!(draft.patches.len(), 1);
+        let body = draft.message["body"]["content"].as_str().unwrap();
+        assert!(body.contains("<p>Thanks</p>") && !body.contains("graph quote"));
+        assert_eq!(
+            draft.message["toRecipients"][0]["emailAddress"]["address"],
+            "a@example.org"
+        );
+        // A forward sends only the files kept in the composer, not Graph's copies.
+        assert!(draft.attachments.is_empty(), "{:?}", draft.attachments);
+    }
+}
+
+#[tokio::test]
+async fn without_mail_read_write_a_reply_is_sent_as_a_new_message() {
+    let graph = FakeGraph::start("User.Read Mail.Read Mail.Send offline_access").await;
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, account) = synced(&graph, dir.path()).await;
+    let original = engine.messages().unwrap()[0].id.clone();
+    engine
+        .send(&DraftInput {
+            reply_to: Some(ReplyRef {
+                message_id: original,
+                kind: ReplyKind::Reply,
+            }),
+            ..plain(&account.id)
+        })
+        .await
+        .unwrap();
+    let s = graph.state.lock().unwrap();
+    assert_eq!(s.sent_mail.len(), 1);
+    assert!(s.drafts.is_empty());
+}
+
+#[tokio::test]
+async fn files_whose_base64_does_not_fit_one_request_go_through_a_draft() {
+    let graph = FakeGraph::start(READ_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, account) = synced(&graph, dir.path()).await;
+    // 2.5 MiB fits one sendMail; 2.9 MiB (3.9 MB of base64) does not.
+    let fits = engine
+        .stage_attachment(
+            &account.id,
+            "a.bin",
+            "application/octet-stream",
+            &vec![1u8; 2_621_440],
+        )
+        .unwrap();
+    engine
+        .send(&DraftInput {
+            attachments: vec![fits.id],
+            ..plain(&account.id)
+        })
+        .await
+        .unwrap();
+    {
+        let s = graph.state.lock().unwrap();
+        assert_eq!(s.sent_mail.len(), 1);
+        assert!(s.drafts.is_empty());
+    }
+    let over = engine
+        .stage_attachment(
+            &account.id,
+            "b.bin",
+            "application/octet-stream",
+            &vec![1u8; 3_040_870],
+        )
+        .unwrap();
+    engine
+        .send(&DraftInput {
+            attachments: vec![over.id],
+            ..plain(&account.id)
+        })
+        .await
+        .unwrap();
+    let s = graph.state.lock().unwrap();
+    assert_eq!(s.sent_mail.len(), 1, "not through sendMail");
+    assert_eq!(s.drafts.len(), 1);
+    assert!(s.drafts[0].sent);
+    assert_eq!(
+        s.drafts[0].sessions.len(),
+        1,
+        "the file does not fit one attachment request either"
+    );
+}
+
+#[tokio::test]
+async fn send_mail_is_not_retried_on_503() {
+    let graph = FakeGraph::start(READ_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, account) = synced(&graph, dir.path()).await;
+    graph.state.lock().unwrap().fail_send_mail = Some(503);
+    let err = engine.send(&plain(&account.id)).await.unwrap_err();
+    assert_eq!(err.code, codes::SERVER_ERROR);
+    assert_eq!(graph.state.lock().unwrap().send_mail_calls, 1);
+}
+
+#[tokio::test]
+async fn an_unconfirmed_draft_send_keeps_the_draft() {
+    let graph = FakeGraph::start(READ_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, account) = synced(&graph, dir.path()).await;
+    let original = engine.messages().unwrap()[0].id.clone();
+    let reply = DraftInput {
+        reply_to: Some(ReplyRef {
+            message_id: original,
+            kind: ReplyKind::Reply,
+        }),
+        ..plain(&account.id)
+    };
+
+    graph.state.lock().unwrap().fail_send_draft = Some(503);
+    let err = engine.send(&reply).await.unwrap_err();
+    assert_eq!(err.code, codes::SEND_FAILED);
+    {
+        let s = graph.state.lock().unwrap();
+        assert!(
+            !s.drafts[0].deleted,
+            "it may have been sent: never deleted blindly"
+        );
+    }
+
+    // A clear refusal removes the half-built draft.
+    graph.state.lock().unwrap().fail_send_draft = Some(400);
+    let err = engine.send(&reply).await.unwrap_err();
+    assert_eq!(err.code, codes::SERVER_ERROR);
+    assert!(graph.state.lock().unwrap().drafts[1].deleted);
 }

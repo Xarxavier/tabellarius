@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 use crate::error::{MailError, MailResult, codes};
-use crate::model::{DiscoveredFolder, FolderListing, FolderRole};
+use crate::model::{DiscoveredFolder, FolderListing, FolderRole, ReplyKind};
+use crate::outgoing::{
+    GRAPH_REQUEST_BUDGET_BYTES, OutgoingBody, OutgoingPart, base64_len, fits_graph_request,
+};
 
 pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 /// First sync window for mail (delta only returns messages received since).
@@ -30,6 +33,87 @@ pub fn well_known_name(role: FolderRole) -> &'static str {
         FolderRole::Spam => "junkemail",
         FolderRole::Trash => "deleteditems",
     }
+}
+
+/// Upload-session chunk: a multiple of 320 KiB, under Graph's 4 MB per request.
+const UPLOAD_CHUNK_BYTES: usize = 10 * 320 * 1024;
+/// Hosts Graph's attachment upload sessions point at.
+const UPLOAD_HOSTS: [&str; 3] = [
+    "outlook.office.com",
+    "outlook.office365.com",
+    "graph.microsoft.com",
+];
+
+/// An outgoing message as Graph takes it: plain addresses and the body.
+pub struct OutgoingGraphMessage<'a> {
+    pub to: &'a [String],
+    pub cc: &'a [String],
+    pub bcc: &'a [String],
+    pub subject: &'a str,
+    pub body: &'a OutgoingBody,
+    /// A reply or forward: the kind and the original's Graph id (same mailbox). Sent through
+    /// `createReply`/`createReplyAll`/`createForward` so the thread stays together.
+    pub reply: Option<(ReplyKind, &'a str)>,
+}
+
+/// JSON bytes of a request body.
+fn json_bytes(value: &Value) -> MailResult<Vec<u8>> {
+    serde_json::to_vec(value).map_err(MailError::protocol)
+}
+
+/// Room for the JSON around a file's base64 (name, type, content id).
+fn file_json_overhead(part: &OutgoingPart) -> usize {
+    512 + 6 * (part.name.len() + part.content_type.len())
+        + part.content_id.as_ref().map_or(0, |c| 6 * c.len())
+}
+
+impl OutgoingGraphMessage<'_> {
+    fn json(&self, with_files: bool) -> Value {
+        let recipients = |list: &[String]| -> Vec<Value> {
+            list.iter()
+                .map(|a| json!({ "emailAddress": { "address": a } }))
+                .collect()
+        };
+        let body = match &self.body.html {
+            Some(html) => json!({ "contentType": "HTML", "content": html }),
+            None => json!({ "contentType": "Text", "content": self.body.text }),
+        };
+        let mut message = json!({
+            "subject": self.subject,
+            "body": body,
+            "toRecipients": recipients(self.to),
+            "ccRecipients": recipients(self.cc),
+            "bccRecipients": recipients(self.bcc),
+        });
+        if with_files {
+            let files: Vec<Value> = self
+                .body
+                .inline
+                .iter()
+                .chain(&self.body.attachments)
+                .map(file_attachment)
+                .collect();
+            if !files.is_empty() {
+                message["attachments"] = json!(files);
+            }
+        }
+        message
+    }
+}
+
+fn file_attachment(part: &OutgoingPart) -> Value {
+    use base64::Engine as _;
+    let mut value = json!({
+        "@odata.type": "#microsoft.graph.fileAttachment",
+        "name": part.name,
+        "contentType": part.content_type,
+        "contentBytes": base64::engine::general_purpose::STANDARD.encode(&part.data),
+    });
+    if let Some(cid) = &part.content_id {
+        value["isInline"] = json!(true);
+        value["contentId"] = json!(cid);
+    }
+    value
 }
 
 #[derive(Clone)]
@@ -222,6 +306,35 @@ fn status_error(status: reqwest::StatusCode, what: &str) -> MailError {
     }
 }
 
+/// A request that failed in transport. Once a non-idempotent request may have reached the server
+/// (anything but a failed connection: a timeout, a dropped answer), it may have been processed:
+/// it is reported as unconfirmed, never as plainly failed, so it is not repeated blindly.
+fn transport_error(error: reqwest::Error, what: &str, idempotent: bool) -> MailError {
+    if idempotent || error.is_connect() {
+        return MailError::http_connect(error);
+    }
+    tracing::warn!(
+        "Graph {what} ended without an answer: {}",
+        crate::error::http_detail(error)
+    );
+    if what == SENDING_MAIL {
+        MailError::new(
+            codes::SEND_FAILED,
+            "The server did not confirm the message. Check Sent Items before sending it again.",
+        )
+    } else {
+        MailError::new(
+            codes::CONNECT_FAILED,
+            format!(
+                "Microsoft did not answer while {what}; it may have been done. Check before trying again."
+            ),
+        )
+    }
+}
+
+/// What sending is called in requests and errors.
+const SENDING_MAIL: &str = "sending mail";
+
 impl GraphClient {
     pub fn new(http: reqwest::Client, base: impl Into<String>) -> Self {
         Self {
@@ -247,10 +360,13 @@ impl GraphClient {
         }
     }
 
+    /// Sends a request. Throttled requests (429: not processed) are retried; 503 is retried only
+    /// for idempotent requests, since a POST may have been processed before the server failed.
     async fn send(
         &self,
         request: reqwest::RequestBuilder,
         what: &str,
+        idempotent: bool,
     ) -> MailResult<reqwest::Response> {
         let mut attempt = 0;
         loop {
@@ -260,9 +376,10 @@ impl GraphClient {
                 .timeout(Duration::from_secs(60))
                 .send()
                 .await
-                .map_err(MailError::connect)?;
+                .map_err(|e| transport_error(e, what, idempotent))?;
             let status = response.status();
-            if (status.as_u16() == 429 || status.as_u16() == 503) && attempt < 2 {
+            let retry = status.as_u16() == 429 || (idempotent && status.as_u16() == 503);
+            if retry && attempt < 2 {
                 attempt += 1;
                 let wait = response
                     .headers()
@@ -292,11 +409,11 @@ impl GraphClient {
             .get(self.url(path))
             .bearer_auth(token)
             .header("Prefer", PAGE_SIZE);
-        self.send(request, what)
+        self.send(request, what, true)
             .await?
             .json()
             .await
-            .map_err(MailError::protocol)
+            .map_err(MailError::http_protocol)
     }
 
     pub async fn me(&self, token: &str) -> MailResult<Me> {
@@ -403,7 +520,7 @@ impl GraphClient {
             .http
             .get(self.url(&format!("/me/messages/{}/$value", enc(id))))
             .bearer_auth(token);
-        let mut response = self.send(request, "reading the message").await?;
+        let mut response = self.send(request, "reading the message", true).await?;
         let max = tabellarius_mail_security::MAX_MESSAGE_BYTES;
         let too_large = || {
             MailError::new(
@@ -419,7 +536,7 @@ impl GraphClient {
         }
         // Streamed with a cap: a missing or wrong Content-Length cannot make us buffer more.
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(MailError::connect)? {
+        while let Some(chunk) = response.chunk().await.map_err(MailError::http_connect)? {
             if bytes.len() + chunk.len() > max {
                 return Err(too_large());
             }
@@ -436,15 +553,31 @@ impl GraphClient {
         body: Option<Value>,
         what: &str,
     ) -> MailResult<Option<Value>> {
+        let body = body.as_ref().map(json_bytes).transpose()?;
+        self.write_bytes(method, token, path, body, what).await
+    }
+
+    /// `write` with a body already serialized (measured against the request limit).
+    async fn write_bytes(
+        &self,
+        method: reqwest::Method,
+        token: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        what: &str,
+    ) -> MailResult<Option<Value>> {
+        let idempotent = method != reqwest::Method::POST;
         let mut request = self.http.request(method, self.url(path)).bearer_auth(token);
         if let Some(body) = body {
-            request = request.json(&body);
+            request = request
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body);
         }
-        let response = self.send(request, what).await?;
+        let response = self.send(request, what, idempotent).await?;
         if response.status().as_u16() == 204 || response.status().as_u16() == 202 {
             return Ok(None);
         }
-        let text = response.text().await.map_err(MailError::connect)?;
+        let text = response.text().await.map_err(MailError::http_connect)?;
         if text.trim().is_empty() {
             return Ok(None);
         }
@@ -511,38 +644,269 @@ impl GraphClient {
         .map(drop)
     }
 
-    /// sendMail with a plain-text body; Graph files the copy in Sent Items.
+    /// Sends a message; Graph files the copy in Sent Items. A new message whose JSON (files as
+    /// base64 included) fits one request goes in one `sendMail`. Replies and forwards (with
+    /// `Mail.ReadWrite`), and larger messages, are built as a draft — `createReply`/…, or a new
+    /// message — their files added one by one (upload sessions for the large ones) and the draft
+    /// sent; that needs `Mail.ReadWrite` (`can_modify`). Without it a reply goes as a new
+    /// message (`sendMail`), outside the original's thread.
     pub async fn send_mail(
         &self,
         token: &str,
-        to: &[String],
-        cc: &[String],
-        subject: &str,
-        text: &str,
+        message: &OutgoingGraphMessage<'_>,
+        can_modify: bool,
     ) -> MailResult<()> {
-        let recipients = |list: &[String]| -> Vec<Value> {
-            list.iter()
-                .map(|a| json!({ "emailAddress": { "address": a } }))
-                .collect()
+        let reply = message.reply.filter(|_| can_modify);
+        if reply.is_none() && base64_len(message.body.file_bytes()) <= GRAPH_REQUEST_BUDGET_BYTES {
+            let body =
+                json_bytes(&json!({ "message": message.json(true), "saveToSentItems": true }))?;
+            if fits_graph_request(body.len()) {
+                // Not retried on 503 or a timeout: sendMail may have gone through.
+                return self
+                    .write_bytes(
+                        reqwest::Method::POST,
+                        token,
+                        "/me/sendMail",
+                        Some(body),
+                        SENDING_MAIL,
+                    )
+                    .await
+                    .map(drop);
+            }
+        }
+        if !can_modify {
+            return Err(MailError::new(
+                codes::READ_ONLY,
+                "Attachments over about 2.5 MB need the Mail.ReadWrite permission, which the Microsoft app registration does not grant yet.",
+            ));
+        }
+        let draft = self.create_draft(token, message, reply).await?;
+        let built = async {
+            for part in message.body.inline.iter().chain(&message.body.attachments) {
+                self.add_attachment(token, &draft, part).await?;
+            }
+            Ok::<_, MailError>(())
+        }
+        .await;
+        if let Err(e) = built {
+            self.remove_draft(token, &draft).await;
+            return Err(e);
+        }
+        // Sent once, never retried: a lost answer or a server error leaves it unknown whether the
+        // message went out, so the draft is kept (moved to Sent Items if it was sent) rather than
+        // deleted blindly.
+        let unconfirmed = |detail: String| {
+            tracing::warn!("sending the Graph draft ended without a clear answer: {detail}");
+            MailError::new(
+                codes::SEND_FAILED,
+                "The server did not confirm the message. Check Sent Items before sending it again; if it is not there, it is in Drafts.",
+            )
         };
-        let body = json!({
-            "message": {
-                "subject": subject,
-                "body": { "contentType": "Text", "content": text },
-                "toRecipients": recipients(to),
-                "ccRecipients": recipients(cc),
-            },
-            "saveToSentItems": true,
+        let request = self
+            .http
+            .post(self.url(&format!("{draft}/send")))
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_LENGTH, 0)
+            .timeout(Duration::from_secs(60));
+        match request.send().await {
+            Err(e) => Err(unconfirmed(crate::error::http_detail(e).to_string())),
+            Ok(response) if response.status().is_success() => Ok(()),
+            Ok(response) if response.status().is_server_error() => {
+                Err(unconfirmed(format!("HTTP {}", response.status().as_u16())))
+            }
+            Ok(response) => {
+                self.remove_draft(token, &draft).await;
+                Err(status_error(response.status(), SENDING_MAIL))
+            }
+        }
+    }
+
+    /// The draft a message is built in (its path, `/me/messages/{id}`): a reply or forward of
+    /// the original (Graph threads it and sets In-Reply-To/References), or a new message.
+    async fn create_draft(
+        &self,
+        token: &str,
+        message: &OutgoingGraphMessage<'_>,
+        reply: Option<(ReplyKind, &str)>,
+    ) -> MailResult<String> {
+        let id_of = |created: Option<Value>| {
+            created
+                .and_then(|v| v["id"].as_str().map(str::to_string))
+                .ok_or_else(|| MailError::protocol("Graph created a draft without an id"))
+        };
+        let Some((kind, original)) = reply else {
+            let created = self
+                .write(
+                    reqwest::Method::POST,
+                    token,
+                    "/me/messages",
+                    Some(message.json(false)),
+                    "preparing the message",
+                )
+                .await?;
+            return Ok(format!("/me/messages/{}", enc(&id_of(created)?)));
+        };
+        let action = match kind {
+            ReplyKind::Reply => "createReply",
+            ReplyKind::ReplyAll => "createReplyAll",
+            ReplyKind::Forward => "createForward",
+        };
+        let created = self
+            .write(
+                reqwest::Method::POST,
+                token,
+                &format!("/me/messages/{}/{action}", enc(original)),
+                Some(json!({})),
+                "preparing the message",
+            )
+            .await?;
+        let draft = format!("/me/messages/{}", enc(&id_of(created)?));
+        let prepared = async {
+            // Our subject, recipients and body replace what Graph prefilled (its quote of the
+            // original's HTML included).
+            self.write(
+                reqwest::Method::PATCH,
+                token,
+                &draft,
+                Some(message.json(false)),
+                "preparing the message",
+            )
+            .await?;
+            if kind == ReplyKind::Forward {
+                // createForward copies the original's files; only the ones the user kept (staged
+                // in the composer) are sent.
+                self.remove_attachments(token, &draft).await?;
+            }
+            Ok::<_, MailError>(())
+        }
+        .await;
+        if let Err(e) = prepared {
+            self.remove_draft(token, &draft).await;
+            return Err(e);
+        }
+        Ok(draft)
+    }
+
+    async fn remove_attachments(&self, token: &str, draft: &str) -> MailResult<()> {
+        let page: Page<Value> = self
+            .get_json(
+                token,
+                &format!("{draft}/attachments?$select=id"),
+                "preparing the message",
+            )
+            .await?;
+        for attachment in page.value {
+            if let Some(id) = attachment["id"].as_str() {
+                self.write(
+                    reqwest::Method::DELETE,
+                    token,
+                    &format!("{draft}/attachments/{}", enc(id)),
+                    None,
+                    "preparing the message",
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Best effort: do not leave a half-built message in the user's Drafts. A failure is logged
+    /// (its code only) and the draft stays.
+    async fn remove_draft(&self, token: &str, draft: &str) {
+        if let Err(e) = self
+            .write(
+                reqwest::Method::DELETE,
+                token,
+                draft,
+                None,
+                "removing the unsent draft",
+            )
+            .await
+        {
+            tracing::warn!("could not remove an unsent Graph draft: {}", e.code);
+        }
+    }
+
+    async fn add_attachment(
+        &self,
+        token: &str,
+        draft: &str,
+        part: &OutgoingPart,
+    ) -> MailResult<()> {
+        if base64_len(part.data.len()) + file_json_overhead(part) <= GRAPH_REQUEST_BUDGET_BYTES {
+            let body = json_bytes(&file_attachment(part))?;
+            if fits_graph_request(body.len()) {
+                return self
+                    .write_bytes(
+                        reqwest::Method::POST,
+                        token,
+                        &format!("{draft}/attachments"),
+                        Some(body),
+                        "attaching a file",
+                    )
+                    .await
+                    .map(drop);
+            }
+        }
+        let mut item = json!({
+            "attachmentType": "file",
+            "name": part.name,
+            "size": part.data.len(),
+            "contentType": part.content_type,
         });
-        self.write(
-            reqwest::Method::POST,
-            token,
-            "/me/sendMail",
-            Some(body),
-            "sending mail",
-        )
-        .await
-        .map(drop)
+        if let Some(cid) = &part.content_id {
+            item["isInline"] = json!(true);
+            item["contentId"] = json!(cid);
+        }
+        let session = self
+            .write(
+                reqwest::Method::POST,
+                token,
+                &format!("{draft}/attachments/createUploadSession"),
+                Some(json!({ "AttachmentItem": item })),
+                "attaching a file",
+            )
+            .await?
+            .and_then(|v| v["uploadUrl"].as_str().map(str::to_string))
+            .ok_or_else(|| MailError::protocol("Graph gave no upload URL"))?;
+        let upload = self.checked_upload_url(&session)?;
+        let total = part.data.len();
+        let mut start = 0;
+        while start < total {
+            let end = (start + UPLOAD_CHUNK_BYTES).min(total);
+            // The upload URL carries its own authorization: no bearer token is sent to it (and it
+            // is never logged). Chunks share the file's buffer (no copies).
+            let request = self
+                .http
+                .put(&upload)
+                .header(
+                    "Content-Range",
+                    format!("bytes {start}-{}/{total}", end - 1),
+                )
+                .header("Content-Type", "application/octet-stream")
+                .body(part.data.slice(start..end));
+            self.send(request, "uploading an attachment", true).await?;
+            start = end;
+        }
+        Ok(())
+    }
+
+    /// Upload sessions point at the Outlook service, not Graph: only HTTPS URLs on Microsoft's
+    /// Outlook hosts (or the configured Graph origin, for tests) are followed.
+    fn checked_upload_url(&self, link: &str) -> MailResult<String> {
+        let refuse = || MailError::protocol("Graph returned an upload URL on another host");
+        let url = url::Url::parse(link).map_err(|_| refuse())?;
+        let base = url::Url::parse(&self.base).map_err(|_| refuse())?;
+        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+        let outlook = url.scheme() == "https"
+            && UPLOAD_HOSTS
+                .iter()
+                .any(|h| host == *h || host.ends_with(&format!(".{h}")));
+        if outlook || url.origin() == base.origin() {
+            Ok(url.to_string())
+        } else {
+            Err(refuse())
+        }
     }
 
     // ---- calendar --------------------------------------------------------------------------
@@ -582,11 +946,11 @@ impl GraphClient {
                     "outlook.timezone=\"UTC\", outlook.body-content-type=\"text\"",
                 );
             let page: Page<Value> = self
-                .send(request, "reading events")
+                .send(request, "reading events", true)
                 .await?
                 .json()
                 .await
-                .map_err(MailError::protocol)?;
+                .map_err(MailError::http_protocol)?;
             out.extend(page.value);
             if out.len() >= 5000 {
                 break;
@@ -692,6 +1056,8 @@ pub struct DateTimeZone {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn folder(id: &str, name: &str, parent: &str) -> GraphFolder {
@@ -737,6 +1103,55 @@ mod tests {
         assert_eq!(by("p").role, None);
         // A well-known folder missing from the listing is still known.
         assert_eq!(by("arch").role, Some(FolderRole::Archive));
+    }
+
+    /// A server that accepts each connection and closes it without answering, counting them.
+    async fn silent_server() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&accepted);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+                drop(socket);
+            }
+        });
+        (base, accepted)
+    }
+
+    #[tokio::test]
+    async fn a_post_without_an_answer_is_unconfirmed_and_not_retried() {
+        let (base, accepted) = silent_server().await;
+        let client = GraphClient::new(reqwest::Client::new(), base);
+        let err = client
+            .write(
+                reqwest::Method::POST,
+                "token",
+                "/me/sendMail",
+                Some(json!({})),
+                "sending mail",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::SEND_FAILED);
+        assert!(err.message.contains("Sent Items"), "{}", err.message);
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let err = client
+            .write(
+                reqwest::Method::POST,
+                "token",
+                "/me/messages/x/move",
+                Some(json!({})),
+                "moving the message",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, codes::CONNECT_FAILED);
+        assert!(err.message.contains("may have"), "{}", err.message);
     }
 
     #[test]
