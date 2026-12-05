@@ -33,7 +33,12 @@ use crate::{presets, smtp};
 
 /// Inbox messages scanned per sync (bodies fetched with BODY.PEEK / $value and run through the
 /// detector before anything is opened). Older messages are scanned when opened.
+/// A full (user or startup) sync does not wait for the scan: it wakes the background sync,
+/// which scans and, while it makes progress, runs again until the inbox is scanned.
 pub const SCAN_PER_SYNC: usize = 40;
+/// Microsoft messages downloaded at once for the scan (Graph allows 4 concurrent requests per
+/// mailbox).
+const GRAPH_SCAN_CONCURRENCY: usize = 4;
 /// How often background syncs list an account's folders again and ask the server for the
 /// custom folders' message counts (a full sync always lists them; counts stay throttled).
 pub const FOLDER_REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
@@ -170,6 +175,9 @@ pub struct Engine {
     /// Held for writing by a full sync of every account; background syncs only read it, so they
     /// run side by side for different accounts and skip while a full sync runs.
     sync_lock: tokio::sync::RwLock<()>,
+    /// Full syncs waiting for `sync_lock`: a background sync stops its threat scan early so the
+    /// full sync (and the progress the user is watching) does not wait for it.
+    full_sync_waiting: std::sync::atomic::AtomicUsize,
     sign_in_cancel: StdMutex<Option<tokio::sync::oneshot::Sender<()>>>,
     /// Each account's background work (see [`Watcher`]).
     watchers: StdMutex<HashMap<String, Watcher>>,
@@ -345,6 +353,22 @@ async fn inspect_bounded(
     }
 }
 
+/// Counts a full sync waiting for the sync lock while it lives (also when the wait is dropped).
+struct WaitingForFullSync<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl<'a> WaitingForFullSync<'a> {
+    fn new(count: &'a std::sync::atomic::AtomicUsize) -> Self {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        WaitingForFullSync(count)
+    }
+}
+
+impl Drop for WaitingForFullSync<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Diagnostic lines of a sync's threat scan: counts, sizes, timings and codes only (the message
 /// is named by its position in the scan, never by anything from the message).
 struct ScanLog {
@@ -371,6 +395,7 @@ impl ScanLog {
         &mut self,
         index: usize,
         started: Instant,
+        fetch: Duration,
         size_bytes: usize,
         fault: Option<InspectionFault>,
     ) {
@@ -392,6 +417,7 @@ impl ScanLog {
                 kind = self.kind,
                 index,
                 size_bytes,
+                fetch_ms = fetch.as_millis() as u64,
                 elapsed_ms = elapsed.as_millis() as u64,
                 "threat scan: slow message"
             ),
@@ -406,6 +432,14 @@ impl ScanLog {
             index,
             elapsed_ms = started.elapsed().as_millis() as u64,
             "threat scan: message not fetched: {code}"
+        );
+    }
+
+    fn yielded(&self, index: usize) {
+        tracing::info!(
+            kind = self.kind,
+            index,
+            "threat scan: stopped for a full sync"
         );
     }
 
@@ -527,6 +561,7 @@ impl Engine {
             tokens: Mutex::new(HashMap::new()),
             status: StdMutex::new(HashMap::new()),
             sync_lock: tokio::sync::RwLock::new(()),
+            full_sync_waiting: std::sync::atomic::AtomicUsize::new(0),
             sign_in_cancel: StdMutex::new(None),
             watchers: StdMutex::new(HashMap::new()),
             background_on: std::sync::atomic::AtomicBool::new(true),
@@ -1120,11 +1155,7 @@ impl Engine {
 
     /// Syncs every account (in parallel), reporting progress; returns new inbox messages.
     pub async fn sync_all(self: &Arc<Self>) -> MailResult<SyncOutcome> {
-        let _guard = self.sync_lock.write().await;
         let accounts = self.all_accounts();
-        for account in &accounts {
-            self.mark_synced(&account.id);
-        }
         let progress = Arc::new(StdMutex::new(
             accounts
                 .iter()
@@ -1137,8 +1168,16 @@ impl Engine {
                 })
                 .collect::<Vec<_>>(),
         ));
+        // Shown at once: a background sync may still hold the lock for a moment.
         self.events
             .sync_progress(&progress.lock().expect("progress").clone());
+        let _guard = {
+            let _waiting = WaitingForFullSync::new(&self.full_sync_waiting);
+            self.sync_lock.write().await
+        };
+        for account in &accounts {
+            self.mark_synced(&account.id);
+        }
         let runs = accounts.iter().enumerate().map(|(slot, account)| {
             let progress = progress.clone();
             let engine = self.clone();
@@ -1177,7 +1216,23 @@ impl Engine {
             }
         }
         self.events.mail_changed();
+        // The threat scan runs in the background syncs, not in this one.
+        drop(_guard);
+        for account in &accounts {
+            self.wake(&account.id);
+        }
         Ok(SyncOutcome { added })
+    }
+
+    /// Runs every account's background sync (and so its inbox threat scan) now, waiting for a
+    /// watcher's sync in progress. The app leaves this to the watchers; tests call it.
+    #[doc(hidden)]
+    pub async fn scan_inboxes_now(self: &Arc<Self>) {
+        for account in self.all_accounts() {
+            while matches!(self.sync_quietly(&account.id).await, SyncTick::Busy) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
     }
 
     /// Background sync of one account (watchers): `Busy` while a full sync or another sync of
@@ -1202,8 +1257,15 @@ impl Engine {
         self.mark_synced(id);
         let mark = self.arrival_mark(id);
         let before = (self.cache.account_fingerprint(id).ok(), self.status_of(id));
+        let unscanned_before = self.unscanned_in_inbox(id);
         self.sync_account_locked(&account, false, &|_| {}, held)
             .await;
+        // More of the inbox to scan and this round made progress: run again now rather than at
+        // the next tick (a round that scanned nothing, e.g. offline, waits for the tick).
+        let unscanned_after = self.unscanned_in_inbox(id);
+        if unscanned_after > 0 && unscanned_after < unscanned_before {
+            self.wake(id);
+        }
         let after = (self.cache.account_fingerprint(id).ok(), self.status_of(id));
         if before.0.is_none() || before != after {
             self.events.mail_changed();
@@ -1283,6 +1345,27 @@ impl Engine {
             .lock()
             .expect("sync times")
             .insert(id.to_string(), tokio::time::Instant::now());
+    }
+
+    /// Inbox messages not scanned yet, counted up to one more than a scan round takes.
+    fn unscanned_in_inbox(&self, account: &str) -> usize {
+        let Ok(Some(inbox)) = self.cache.role_folder(account, FolderRole::Inbox) else {
+            return 0;
+        };
+        self.cache
+            .unscanned(inbox.id, SCAN_PER_SYNC + 1)
+            .map(|m| m.len())
+            .unwrap_or(0)
+    }
+
+    /// A background (not `full`) sync's threat scan stops while a full sync waits for it: the
+    /// rest is scanned by that full sync.
+    fn scan_yields(&self, full: bool) -> bool {
+        !full
+            && self
+                .full_sync_waiting
+                .load(std::sync::atomic::Ordering::SeqCst)
+                > 0
     }
 
     /// The account's sync lock (see `account_locks`).
@@ -1530,9 +1613,17 @@ impl Engine {
         else {
             return Ok((added_inbox, total));
         };
-        let pending = self.cache.unscanned(*inbox, SCAN_PER_SYNC)?;
+        let pending = if full {
+            Vec::new()
+        } else {
+            self.cache.unscanned(*inbox, SCAN_PER_SYNC)?
+        };
         let mut log = ScanLog::start("imap", pending.len());
         for (i, message) in pending.iter().enumerate() {
+            if self.scan_yields(full) {
+                log.yielded(i);
+                break;
+            }
             report(p(
                 0.75 + 0.25 * i as f64 / pending.len() as f64,
                 SyncStage::Scanning,
@@ -1543,9 +1634,10 @@ impl Engine {
             let started = Instant::now();
             match client.fetch_raw(inbox_name, uid).await {
                 Ok(raw) => {
+                    let fetch = started.elapsed();
                     let size = raw.len();
                     let fault = self.scan_message(message.id, raw).await?;
-                    log.scanned(i, started, size, fault);
+                    log.scanned(i, started, fetch, size, fault);
                 }
                 // The server stopped answering: the rest waits for the next sync.
                 Err(e) if e.code == codes::CONNECT_FAILED => {
@@ -1651,26 +1743,46 @@ impl Engine {
             }
         }
         let pending = match inbox {
-            Some(inbox) => self.cache.unscanned(inbox, SCAN_PER_SYNC)?,
-            None => Vec::new(),
+            Some(inbox) if !full => self.cache.unscanned(inbox, SCAN_PER_SYNC)?,
+            _ => Vec::new(),
         };
         let mut log = ScanLog::start("microsoft", pending.len());
-        for (i, message) in pending.iter().enumerate() {
+        let (graph, token_ref) = (&self.graph, &token);
+        // Downloads run a few at a time, in order; each is checked as it arrives.
+        let mut downloads = futures::StreamExt::enumerate(futures::StreamExt::buffered(
+            futures::StreamExt::map(
+                futures::stream::iter(
+                    pending
+                        .iter()
+                        .filter_map(|m| m.remote_id.clone().map(|remote| (m.id, remote)))
+                        .collect::<Vec<_>>(),
+                ),
+                move |(id, remote): (i64, String)| async move {
+                    let started = Instant::now();
+                    let raw = graph.mime(token_ref, &remote).await;
+                    (id, started, started.elapsed(), raw)
+                },
+            ),
+            GRAPH_SCAN_CONCURRENCY,
+        ));
+        while let Some((i, (id, started, fetch, raw))) =
+            futures::StreamExt::next(&mut downloads).await
+        {
+            if self.scan_yields(full) {
+                log.yielded(i);
+                break;
+            }
             report(p(
                 0.75 + 0.25 * i as f64 / pending.len() as f64,
                 SyncStage::Scanning,
                 fetched,
                 fetched,
             ));
-            let Some(remote) = &message.remote_id else {
-                continue;
-            };
-            let started = Instant::now();
-            match self.graph.mime(&token, remote).await {
+            match raw {
                 Ok(raw) => {
                     let size = raw.len();
-                    let fault = self.scan_message(message.id, raw).await?;
-                    log.scanned(i, started, size, fault);
+                    let fault = self.scan_message(id, raw).await?;
+                    log.scanned(i, started, fetch, size, fault);
                 }
                 // Microsoft stopped answering: the rest waits for the next sync.
                 Err(e) if e.code == codes::CONNECT_FAILED => {

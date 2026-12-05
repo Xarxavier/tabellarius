@@ -2,7 +2,7 @@
 name = "tabellarius-desktop"
 description = "Tabellarius desktop mail client (Tauri shell around the Angular desktop UI)."
 # The app version: keep equal to "version" in tauri.conf.json (tested in src/lib.rs).
-version = "0.4.3"
+version = "0.4.4"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

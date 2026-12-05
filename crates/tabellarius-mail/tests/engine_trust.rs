@@ -83,6 +83,7 @@ async fn setup(messages: &[String]) -> Setup {
     .unwrap();
     let account = engine.add_imap_account(input).await.unwrap().id;
     engine.sync_all().await.unwrap();
+    engine.scan_inboxes_now().await;
     Setup {
         engine,
         imap,
@@ -180,6 +181,7 @@ async fn trust_covers_existing_and_future_messages_from_the_exact_address() {
         false,
     );
     s.engine.sync_all().await.unwrap();
+    s.engine.scan_inboxes_now().await;
     let m = by_subject(&s, "News three");
     assert!(m.trusted_sender);
     assert_eq!(Some(Verdict::Informational), verdict(&m));

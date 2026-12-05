@@ -76,7 +76,7 @@ async fn microsoft_sign_in_sync_and_read_only_actions() {
     );
     assert!(!support::protector::stored_accounts(dir.path()).contains("rt-1"));
 
-    // First delta round (two pages), bodies scanned through $value.
+    // First delta round (two pages).
     engine.sync_all().await.unwrap();
     let inbox: Vec<_> = engine
         .messages()
@@ -85,10 +85,7 @@ async fn microsoft_sign_in_sync_and_read_only_actions() {
         .filter(|m| m.folder == FolderRole::Inbox)
         .collect();
     assert_eq!(inbox.len(), 2);
-    let first = inbox.iter().find(|m| m.subject == "Graph hello").unwrap();
-    assert!(first.body_loaded && first.unread);
-    let body = serde_json::to_string(&engine.message_body(&first.id).await.unwrap().body).unwrap();
-    assert!(body.contains("Hello from Graph."));
+    assert!(inbox.iter().all(|m| !m.body_loaded), "a full sync does not wait for the scan");
 
     // Next round from the delta link: one new, one removed.
     let outcome = engine.sync_all().await.unwrap();
@@ -104,6 +101,18 @@ async fn microsoft_sign_in_sync_and_read_only_actions() {
         subjects.contains(&"Third".to_string()) && !subjects.contains(&"Second".to_string()),
         "{subjects:?}"
     );
+
+    // The background sync scans the bodies through $value (they stay unread).
+    engine.scan_inboxes_now().await;
+    let first = engine
+        .messages()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.subject == "Graph hello")
+        .unwrap();
+    assert!(first.body_loaded && first.unread);
+    let body = serde_json::to_string(&engine.message_body(&first.id).await.unwrap().body).unwrap();
+    assert!(body.contains("Hello from Graph."));
 
     // Read-only: refused locally, nothing sent to Graph.
     let err = engine

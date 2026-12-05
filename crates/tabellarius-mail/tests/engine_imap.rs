@@ -230,6 +230,7 @@ async fn add_sync_read_act_send_and_remove() {
     );
     let last = s.events.progress.lock().unwrap().last().cloned().unwrap();
     assert_eq!(last[0].stage, SyncStage::Done);
+    s.engine.scan_inboxes_now().await;
     let messages = s.engine.messages().unwrap();
     assert_eq!(messages.len(), 3);
     let phish = messages
@@ -443,6 +444,7 @@ async fn risky_attachments_cannot_be_saved() {
         .await
         .unwrap();
     s.engine.sync_all().await.unwrap();
+    s.engine.scan_inboxes_now().await;
     let m = s
         .engine
         .messages()
