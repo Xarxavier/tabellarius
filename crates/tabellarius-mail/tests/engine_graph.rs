@@ -85,7 +85,10 @@ async fn microsoft_sign_in_sync_and_read_only_actions() {
         .filter(|m| m.folder == FolderRole::Inbox)
         .collect();
     assert_eq!(inbox.len(), 2);
-    assert!(inbox.iter().all(|m| !m.body_loaded), "a full sync does not wait for the scan");
+    assert!(
+        inbox.iter().all(|m| !m.body_loaded),
+        "a full sync does not wait for the scan"
+    );
 
     // Next round from the delta link: one new, one removed.
     let outcome = engine.sync_all().await.unwrap();
