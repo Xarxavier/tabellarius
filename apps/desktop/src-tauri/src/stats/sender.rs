@@ -225,14 +225,16 @@ impl Stats {
         {
             let mut inner = self.inner();
             inner.settings.usage_stats = Some(enabled);
+            if !enabled && let Some(running) = inner.running.take() {
+                // Turned off: stop at once (before the slower settings write), and don't send
+                // anything else (no close).
+                running.close();
+            }
             if let Err(error) = inner.settings.save(&self.dir) {
                 eprintln!("could not save settings: {error}");
             }
             if enabled {
                 self.start(&mut inner);
-            } else if let Some(running) = inner.running.take() {
-                // Turned off: stop at once, and don't send anything else (no close).
-                running.close();
             }
         }
         self.info()
@@ -458,8 +460,16 @@ mod tests {
             .await
             .unwrap()
             .expect("a heartbeat hand-off started");
+        // Release the blocked hand-off only once the switch is being turned off: `set_enabled`
+        // holds `inner` from its first line and closes the gate right after (no I/O in between),
+        // so a later heartbeat cannot slip in before the switch however slow the machine is.
+        let watched = stats.clone();
         let releaser = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while watched.inner.try_lock().is_ok() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_millis(50));
             let _ = release_tx.send(());
         });
         let off = stats.clone();
