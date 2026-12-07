@@ -29,6 +29,7 @@ export const errorsEn = {
     'This attachment is blocked because it could run code on this PC.',
   'error.tabMailDuplicateAccount': 'This account is already added.',
   'error.tabMailTooLarge': 'The message is too large to send from this account.',
+  'error.tabMailConflict': 'It changed elsewhere in the meantime; it was reloaded, try again.',
   'error.tabMailStarting': 'Tabellarius is still opening your mail.',
   'error.tabMailStoreInUse':
     'Another Tabellarius window is using your mail. Close it, then start Tabellarius again.',
@@ -63,6 +64,7 @@ export const errorsEs: Translation<typeof errorsEn> = {
     'Este adjunto está bloqueado porque podría ejecutar código en este equipo.',
   'error.tabMailDuplicateAccount': 'Esta cuenta ya está añadida.',
   'error.tabMailTooLarge': 'El mensaje es demasiado grande para enviarlo desde esta cuenta.',
+  'error.tabMailConflict': 'Cambió en otro lugar mientras tanto; se ha vuelto a cargar, inténtalo de nuevo.',
   'error.tabMailStarting': 'Tabellarius todavía está abriendo su correo.',
   'error.tabMailStoreInUse':
     'Otra ventana de Tabellarius está usando su correo. Ciérrela y vuelva a iniciar Tabellarius.',

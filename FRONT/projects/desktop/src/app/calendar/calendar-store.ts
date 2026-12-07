@@ -24,6 +24,14 @@ export function newUid(): string {
 export type MoveScope = 'occurrence' | 'series';
 
 /**
+ * Only the organizer's events can be changed or moved: an invitation (the user answers it,
+ * `myResponse` set) is read-only; it can still be answered or removed.
+ */
+export function canEdit(event: CalendarEvent): boolean {
+  return event.myResponse === null;
+}
+
+/**
  * Calendar port, same pattern as MailStore: signals for reading, immediate mutations that return
  * an undo. `TauriCalendarStore` implements it over the desktop side (CalDAV / Microsoft Graph).
  */

@@ -23,7 +23,15 @@ pub struct GraphState {
     pub refresh_count: usize,
     pub scope: String,
     pub delta_round: usize,
+    /// Calendar events as Graph keeps them (start/end in UTC, `originalStartTimeZone`); the
+    /// calendar id under `_calendar` (default `cal1`).
     pub events: Vec<Value>,
+    /// Every calendar request: method, path, `Prefer` header and JSON body.
+    pub event_requests: Vec<EventRequest>,
+    /// Status `GET /me/events/{id}` answers instead of the event.
+    pub fail_get_event: Option<u16>,
+    /// Someone else changes the event right after each single-event read (new ETag).
+    pub edit_after_get: bool,
     pub requests: Vec<String>,
     /// Top-level folders of `/me/mailFolders`, and child folders by parent id.
     pub folders: Vec<Value>,
@@ -251,10 +259,138 @@ async fn calendars(State(state): State<Shared>, headers: HeaderMap) -> Response 
     axum::Json(json!({ "value": [{ "id": "cal1", "name": "Calendar", "hexColor": "#7aa2ff", "isDefaultCalendar": true, "canEdit": true }] })).into_response()
 }
 
+// ---- calendar: events are kept the way Graph keeps them (instants in UTC plus the zone they
+// were written in) and answered in UTC only when asked to (`Prefer: outlook.timezone="UTC"`),
+// else in the event's own zone, like Graph. Supported zones: UTC and "Romance Standard Time"
+// (Madrid/Paris, EU daylight saving rule).
+
+const MADRID: &str = "Romance Standard Time";
+
+fn last_sunday(year: i32, month: u32) -> chrono::NaiveDateTime {
+    use chrono::Datelike;
+    let mut day = chrono::NaiveDate::from_ymd_opt(year, month, 31).unwrap();
+    while day.weekday() != chrono::Weekday::Sun {
+        day = day.pred_opt().unwrap();
+    }
+    day.and_hms_opt(1, 0, 0).unwrap()
+}
+
+/// Offset east of UTC (hours) of a zone at a UTC instant.
+fn offset_at(utc: chrono::NaiveDateTime, zone: &str) -> i64 {
+    use chrono::Datelike;
+    match zone {
+        "UTC" => 0,
+        MADRID => {
+            if utc >= last_sunday(utc.year(), 3) && utc < last_sunday(utc.year(), 10) {
+                2
+            } else {
+                1
+            }
+        }
+        other => panic!("the fake Graph does not know the zone {other:?}"),
+    }
+}
+
+fn parse_wall(value: &str) -> chrono::NaiveDateTime {
+    chrono::NaiveDateTime::parse_from_str(&value[..19], "%Y-%m-%dT%H:%M:%S").unwrap()
+}
+
+fn format_wall(value: chrono::NaiveDateTime) -> String {
+    format!("{}.0000000", value.format("%Y-%m-%dT%H:%M:%S"))
+}
+
+fn wall_to_utc(wall: &str, zone: &str) -> String {
+    let naive = parse_wall(wall);
+    let utc = [2, 1, 0]
+        .into_iter()
+        .map(|h| naive - chrono::Duration::hours(h))
+        .find(|u| *u + chrono::Duration::hours(offset_at(*u, zone)) == naive)
+        .unwrap_or(naive);
+    format_wall(utc)
+}
+
+fn utc_to_wall(utc: &str, zone: &str) -> String {
+    let utc = parse_wall(utc);
+    format_wall(utc + chrono::Duration::hours(offset_at(utc, zone)))
+}
+
+/// Stores a start/end written by a client: in UTC, remembering the zone it was written in.
+fn store_times(event: &mut Value, body: &Value) {
+    for key in ["start", "end"] {
+        if let Some(at) = body.get(key) {
+            let zone = at["timeZone"].as_str().unwrap().to_string();
+            let utc = wall_to_utc(at["dateTime"].as_str().unwrap(), &zone);
+            event[key] = json!({ "dateTime": utc, "timeZone": "UTC" });
+            if key == "start" {
+                event["originalStartTimeZone"] = json!(zone);
+            }
+        }
+    }
+}
+
+/// The event as Graph answers it for a request's `Prefer` header.
+fn render(event: &Value, headers: &HeaderMap, expand_calendar: bool) -> Value {
+    let prefer = headers
+        .get("prefer")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let mut out = event.clone();
+    let calendar = out
+        .as_object_mut()
+        .unwrap()
+        .remove("_calendar")
+        .unwrap_or(json!("cal1"));
+    if expand_calendar {
+        out["calendar"] = json!({ "id": calendar });
+    }
+    if !prefer.contains("outlook.timezone=\"UTC\"") {
+        let zone = out["originalStartTimeZone"]
+            .as_str()
+            .unwrap_or("UTC")
+            .to_string();
+        for key in ["start", "end"] {
+            let wall = utc_to_wall(out[key]["dateTime"].as_str().unwrap(), &zone);
+            out[key] = json!({ "dateTime": wall, "timeZone": zone });
+        }
+    }
+    let html = out
+        .pointer("/body/contentType")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t == "html");
+    if html && prefer.contains("outlook.body-content-type=\"text\"") {
+        let mut text = String::new();
+        let mut in_tag = false;
+        for c in out["body"]["content"].as_str().unwrap().chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                c if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        out["body"] = json!({ "contentType": "text", "content": text });
+    }
+    out
+}
+
+fn record(state: &Shared, method: &str, path: String, headers: &HeaderMap, body: Option<&Value>) {
+    let prefer = headers
+        .get("prefer")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    state.lock().unwrap().event_requests.push(EventRequest {
+        method: method.into(),
+        path,
+        prefer,
+        body: body.cloned(),
+    });
+}
+
 async fn calendar_view(
     State(state): State<Shared>,
     headers: HeaderMap,
-    Path(_cal): Path<String>,
+    Path(cal): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     if !authorized(&state, &headers) {
@@ -267,28 +403,84 @@ async fn calendar_view(
             .and_then(|v| v.to_str().ok())
             .is_some_and(|p| p.contains("outlook.timezone=\"UTC\""))
     );
+    record(&state, "GET", format!("calendarView/{cal}"), &headers, None);
     let s = state.lock().unwrap();
-    axum::Json(json!({ "value": s.events })).into_response()
+    let events: Vec<Value> = s
+        .events
+        .iter()
+        .filter(|e| e.get("_calendar").and_then(Value::as_str).unwrap_or("cal1") == cal)
+        .map(|e| render(e, &headers, false))
+        .collect();
+    axum::Json(json!({ "value": events })).into_response()
 }
 
 async fn create_event(
     State(state): State<Shared>,
     headers: HeaderMap,
-    Path(_cal): Path<String>,
+    Path(cal): Path<String>,
     axum::Json(body): axum::Json<Value>,
 ) -> Response {
     if !authorized(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    record(
+        &state,
+        "POST",
+        format!("calendars/{cal}/events"),
+        &headers,
+        Some(&body),
+    );
     let mut s = state.lock().unwrap();
     let id = format!("ev{}", s.events.len() + 1);
     let mut event = body.clone();
     event["id"] = json!(id);
-    event["start"] = json!({ "dateTime": format!("{}.0000000", body["start"]["dateTime"].as_str().unwrap()), "timeZone": "UTC" });
-    event["end"] = json!({ "dateTime": format!("{}.0000000", body["end"]["dateTime"].as_str().unwrap()), "timeZone": "UTC" });
+    event["_calendar"] = json!(cal);
+    event["type"] = json!(if body.get("recurrence").is_some() {
+        "seriesMaster"
+    } else {
+        "singleInstance"
+    });
+    store_times(&mut event, &body);
     event["isOrganizer"] = json!(true);
+    event["@odata.etag"] = json!(format!("W/\"{id}-1\""));
     s.events.push(event.clone());
-    (StatusCode::CREATED, axum::Json(event)).into_response()
+    drop(s);
+    (
+        StatusCode::CREATED,
+        axum::Json(render(&event, &headers, false)),
+    )
+        .into_response()
+}
+
+async fn get_event(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !authorized(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    record(&state, "GET", format!("events/{id}"), &headers, None);
+    let mut s = state.lock().unwrap();
+    if let Some(status) = s.fail_get_event {
+        return StatusCode::from_u16(status).unwrap().into_response();
+    }
+    let edit_after_get = s.edit_after_get;
+    let Some(event) = s.events.iter_mut().find(|e| e["id"] == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let expand = q.get("$expand").is_some_and(|x| x.starts_with("calendar"));
+    let answer = render(event, &headers, expand);
+    if edit_after_get {
+        event["subject"] = json!("Changed in Outlook");
+        let previous = event["@odata.etag"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        event["@odata.etag"] = json!(format!("{previous}+outlook"));
+    }
+    axum::Json(answer).into_response()
 }
 
 async fn update_event(
@@ -300,14 +492,42 @@ async fn update_event(
     if !authorized(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    record(
+        &state,
+        "PATCH",
+        format!("events/{id}"),
+        &headers,
+        Some(&patch),
+    );
     let mut s = state.lock().unwrap();
     let Some(event) = s.events.iter_mut().find(|e| e["id"] == id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    for (k, v) in patch.as_object().unwrap() {
-        event[k] = v.clone();
+    if event["isOrganizer"] == json!(false) {
+        return StatusCode::FORBIDDEN.into_response();
     }
-    axum::Json(event.clone()).into_response()
+    if let Some(wanted) = headers.get("if-match").and_then(|v| v.to_str().ok())
+        && event.get("@odata.etag").and_then(Value::as_str) != Some(wanted)
+    {
+        return StatusCode::PRECONDITION_FAILED.into_response();
+    }
+    let Some(event) = s.events.iter_mut().find(|e| e["id"] == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let previous = event["@odata.etag"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    event["@odata.etag"] = json!(format!("{previous}+patch"));
+    for (k, v) in patch.as_object().unwrap() {
+        if k != "start" && k != "end" {
+            event[k] = v.clone();
+        }
+    }
+    store_times(event, &patch);
+    let event = event.clone();
+    drop(s);
+    axum::Json(render(&event, &headers, false)).into_response()
 }
 
 async fn delete_event(
@@ -587,7 +807,7 @@ impl FakeGraph {
             .route("/v1.0/me/calendars/{cal}/events", post(create_event))
             .route(
                 "/v1.0/me/events/{id}",
-                patch(update_event).delete(delete_event),
+                get(get_event).patch(update_event).delete(delete_event),
             )
             .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
             .with_state(state.clone());
@@ -596,4 +816,12 @@ impl FakeGraph {
         });
         FakeGraph { origin, state }
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct EventRequest {
+    pub method: String,
+    pub path: String,
+    pub prefer: Option<String>,
+    pub body: Option<Value>,
 }

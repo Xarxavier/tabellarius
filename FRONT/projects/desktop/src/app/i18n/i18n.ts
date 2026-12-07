@@ -197,6 +197,7 @@ function errorMessageOf(error: unknown): string | null {
   return typeof error === 'string' && error ? error : null;
 }
 
-function errorCodeOf(error: unknown): string | null {
+/** The stable `code` of an error from the desktop side (`{ code, message }`), if any. */
+export function errorCodeOf(error: unknown): string | null {
   return error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : null;
 }

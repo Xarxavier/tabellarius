@@ -21,6 +21,7 @@ pub mod presets;
 pub mod smtp;
 pub mod trust;
 pub mod watch;
+pub mod windows_zones;
 
 pub use at_rest::{KeyProtector, UnprotectedDevKeyProtector};
 pub use broker::{AccountBroker, BrokerAccount, BrokerAccountKind, BrokerToken};

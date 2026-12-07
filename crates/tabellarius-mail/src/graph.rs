@@ -302,6 +302,10 @@ fn status_error(status: reqwest::StatusCode, what: &str) -> MailError {
             format!("Microsoft did not allow {what}: the app registration lacks the permission."),
         ),
         404 => MailError::not_found("The item"),
+        412 => MailError::new(
+            codes::CONFLICT,
+            "The item changed elsewhere in the meantime; it was reloaded, try again.",
+        ),
         _ => MailError::protocol(format!("Graph {what}: HTTP {status}")),
     }
 }
@@ -557,6 +561,32 @@ impl GraphClient {
         self.write_bytes(method, token, path, body, what).await
     }
 
+    /// `write` for requests answered with an event: times in UTC, body as text (`EVENT_PREFER`);
+    /// with `if_match` (the ETag read before), only while the event is unchanged (else 412).
+    async fn write_event(
+        &self,
+        method: reqwest::Method,
+        token: &str,
+        path: &str,
+        body: Value,
+        what: &str,
+        if_match: Option<&str>,
+    ) -> MailResult<Option<Value>> {
+        let body = json_bytes(&body)?;
+        self.write_bytes_with(
+            method,
+            token,
+            path,
+            Some(body),
+            what,
+            WriteHeaders {
+                prefer: Some(crate::calendar::EVENT_PREFER),
+                if_match,
+            },
+        )
+        .await
+    }
+
     /// `write` with a body already serialized (measured against the request limit).
     async fn write_bytes(
         &self,
@@ -566,8 +596,27 @@ impl GraphClient {
         body: Option<Vec<u8>>,
         what: &str,
     ) -> MailResult<Option<Value>> {
+        self.write_bytes_with(method, token, path, body, what, WriteHeaders::default())
+            .await
+    }
+
+    async fn write_bytes_with(
+        &self,
+        method: reqwest::Method,
+        token: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        what: &str,
+        headers: WriteHeaders<'_>,
+    ) -> MailResult<Option<Value>> {
         let idempotent = method != reqwest::Method::POST;
         let mut request = self.http.request(method, self.url(path)).bearer_auth(token);
+        if let Some(prefer) = headers.prefer {
+            request = request.header("Prefer", prefer);
+        }
+        if let Some(etag) = headers.if_match {
+            request = request.header(reqwest::header::IF_MATCH, etag);
+        }
         if let Some(body) = body {
             request = request
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -931,9 +980,10 @@ impl GraphClient {
         end: &str,
     ) -> MailResult<Vec<Value>> {
         let mut url = Some(format!(
-            "{}/me/calendars/{}/calendarView?startDateTime={start}&endDateTime={end}&$top=200&$select=id,iCalUId,subject,isAllDay,start,end,location,organizer,attendees,bodyPreview,isReminderOn,reminderMinutesBeforeStart,responseStatus,isOrganizer",
+            "{}/me/calendars/{}/calendarView?startDateTime={start}&endDateTime={end}&$top=200&$select={}",
             self.base,
-            enc(calendar_id)
+            enc(calendar_id),
+            crate::calendar::EVENT_FIELDS
         ));
         let mut out = Vec::new();
         while let Some(next) = url.take() {
@@ -941,10 +991,7 @@ impl GraphClient {
                 .http
                 .get(self.checked_link(&next)?)
                 .bearer_auth(token)
-                .header(
-                    "Prefer",
-                    "outlook.timezone=\"UTC\", outlook.body-content-type=\"text\"",
-                );
+                .header("Prefer", crate::calendar::EVENT_PREFER);
             let page: Page<Value> = self
                 .send(request, "reading events", true)
                 .await?
@@ -966,24 +1013,57 @@ impl GraphClient {
         calendar_id: &str,
         event: Value,
     ) -> MailResult<Value> {
-        self.write(
+        self.write_event(
             reqwest::Method::POST,
             token,
             &format!("/me/calendars/{}/events", enc(calendar_id)),
-            Some(event),
+            event,
             "creating the event",
+            None,
         )
         .await?
         .ok_or_else(|| MailError::protocol("create answered without the event"))
     }
 
-    pub async fn update_event(&self, token: &str, id: &str, patch: Value) -> MailResult<Value> {
-        self.write(
+    /// One event as it is now (times in UTC, body as text); with `with_calendar`, also the id of
+    /// the calendar holding it (`calendar.id`).
+    pub async fn get_event(&self, token: &str, id: &str, with_calendar: bool) -> MailResult<Value> {
+        let mut url = url::Url::parse(&format!("{}/me/events/{}", self.base, enc(id)))
+            .map_err(MailError::protocol)?;
+        url.query_pairs_mut()
+            .append_pair("$select", crate::calendar::EVENT_FIELDS);
+        if with_calendar {
+            url.query_pairs_mut()
+                .append_pair("$expand", "calendar($select=id)");
+        }
+        let request = self
+            .http
+            .get(url.as_str())
+            .bearer_auth(token)
+            .header("Prefer", crate::calendar::EVENT_PREFER);
+        self.send(request, "reading the event", true)
+            .await?
+            .json()
+            .await
+            .map_err(MailError::http_protocol)
+    }
+
+    /// PATCHes an event; with `if_match` only if it is still the version read (else
+    /// `tabMailConflict`).
+    pub async fn update_event(
+        &self,
+        token: &str,
+        id: &str,
+        patch: Value,
+        if_match: Option<&str>,
+    ) -> MailResult<Value> {
+        self.write_event(
             reqwest::Method::PATCH,
             token,
             &format!("/me/events/{}", enc(id)),
-            Some(patch),
+            patch,
             "changing the event",
+            if_match,
         )
         .await?
         .ok_or_else(|| MailError::protocol("update answered without the event"))
@@ -1036,6 +1116,13 @@ impl GraphClient {
         .await
         .map(drop)
     }
+}
+
+/// Optional headers of a write: `Prefer` and a conditional `If-Match` (ETag).
+#[derive(Default, Clone, Copy)]
+struct WriteHeaders<'a> {
+    prefer: Option<&'static str>,
+    if_match: Option<&'a str>,
 }
 
 /// Graph ids are URL-safe base64 but may contain `=`, `+` or `/`; escape for a path segment.

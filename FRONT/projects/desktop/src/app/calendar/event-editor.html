@@ -4,9 +4,16 @@
 </div>
 
 <div class="ev-body">
+  @if (readOnly()) {
+    <p class="note" role="status"><tab-icon name="lock" size="ico-sm" />{{ 'cal.editor.readOnly' | t }}</p>
+  }
+  <fieldset class="fields" [disabled]="readOnly()">
   <label class="sr-only" for="ev-name">{{ 'cal.editor.title' | t }}</label>
   <input #titleInput id="ev-name" class="ev-name" type="text" [placeholder]="'cal.editor.titlePlaceholder' | t" autocomplete="off" [value]="title()" (input)="title.set(value($event))" />
 
+  @if (inSeries()) {
+    <p class="note"><tab-icon name="repeat" size="ico-sm" />{{ 'cal.editor.occurrenceNote' | t }}</p>
+  }
   @if (editing()?.event?.rrule) {
     <p class="note"><tab-icon name="repeat" size="ico-sm" />{{ 'cal.editor.seriesNote' | t }}</p>
   }
@@ -52,6 +59,7 @@
     </div>
   </div>
 
+  @if (!inSeries()) {
   <div class="row">
     <tab-icon name="repeat" />
     <div class="grow times">
@@ -75,7 +83,7 @@
           <option value="until" [selected]="ends() === 'until'">{{ 'cal.editor.ends.until' | t }}</option>
         </select>
         @if (ends() === 'count') {
-          <label class="inline"><input class="num" type="number" min="1" max="5000" [value]="count()" (input)="count.set(+value($event))" /> {{ 'cal.editor.times' | t }}</label>
+          <label class="inline"><input class="num" type="number" min="1" [max]="maxOccurrences" [value]="count()" (input)="count.set(+value($event))" /> {{ 'cal.editor.times' | t }}</label>
         }
         @if (ends() === 'until') {
           <label class="sr-only" for="ev-until">{{ 'cal.editor.lastDate' | t }}</label>
@@ -85,6 +93,8 @@
     </div>
   </div>
 
+  }
+
   <div class="row">
     <tab-icon name="pin" />
     <label class="sr-only" for="ev-loc">{{ 'cal.editor.location' | t }}</label>
@@ -93,7 +103,7 @@
   <div class="row">
     <tab-icon name="users" />
     <label class="sr-only" for="ev-att">{{ 'cal.editor.attendees' | t }}</label>
-    <input id="ev-att" class="grow" type="text" [placeholder]="'cal.editor.attendeesPlaceholder' | t" [value]="attendees()" (input)="attendees.set(value($event))" />
+    <input id="ev-att" class="grow" type="text" [readOnly]="attendeesPartial()" [placeholder]="'cal.editor.attendeesPlaceholder' | t" [value]="attendees()" (input)="attendees.set(value($event))" />
   </div>
   <div class="row">
     <tab-icon name="bell" />
@@ -117,13 +127,24 @@
       }
     </select>
   </div>
+  @if (attendeesPartial()) {
+    <p class="note"><tab-icon name="lock" size="ico-sm" />{{ 'cal.editor.attendeesPartial' | t }}</p>
+  }
   <label class="sr-only" for="ev-notes">{{ 'cal.editor.notes' | t }}</label>
-  <textarea id="ev-notes" class="notes" [placeholder]="'cal.editor.notes' | t" [value]="notes()" (input)="notes.set(value($event))"></textarea>
+  @if (notesPartial()) {
+    <p class="note"><tab-icon name="lock" size="ico-sm" />{{ 'cal.editor.notesPartial' | t }}</p>
+  } @else if (notesReplaced()) {
+    <p class="note" role="status"><tab-icon name="warning" size="ico-sm" />{{ 'cal.editor.notesPlainText' | t }}</p>
+  }
+  <textarea id="ev-notes" class="notes" [readOnly]="notesPartial()" [placeholder]="'cal.editor.notes' | t" [value]="notes()" (input)="notes.set(value($event))"></textarea>
+  </fieldset>
 </div>
 
 <div class="c-foot">
-  <button class="btn btn-primary" type="button" (click)="save()"><tab-icon name="check" />{{ 'cal.editor.save' | t }}</button>
-  <span class="dim shortcut"><kbd>Ctrl</kbd>&ngsp;<kbd>Enter</kbd></span>
+  @if (!readOnly()) {
+    <button class="btn btn-primary" type="button" (click)="save()"><tab-icon name="check" />{{ 'cal.editor.save' | t }}</button>
+    <span class="dim shortcut"><kbd>Ctrl</kbd>&ngsp;<kbd>Enter</kbd></span>
+  }
   <span class="err" role="alert">@if (error(); as e) { {{ e.key | t: e.params }} }</span>
   @if (editing(); as o) {
     <span class="push"></span>

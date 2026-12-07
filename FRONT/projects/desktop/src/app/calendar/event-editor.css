@@ -187,3 +187,12 @@ select:focus-visible,
 .push {
   margin-left: auto;
 }
+
+/* Groups the fields so an invitation (read-only) disables them all; adds no box of its own. */
+.fields {
+  display: contents;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use serde_json::Value;
-use tabellarius_mail::calendar::EventDraftInput;
+use tabellarius_mail::calendar::{EventDraftInput, EventMoveInput};
 use tabellarius_mail::model::{
     AccountDto, AccountSyncProgress, DraftContentDto, DraftInput, FolderDto, FolderKey,
     ImapAccountInput, MessageBodyDto, MessageDto, SignatureDefaultsDto, SignatureDto,
@@ -588,26 +588,29 @@ pub async fn calendar_delete(uid: String, state: State<'_, MailState>) -> MailRe
     state.engine()?.calendar_delete(&uid).await
 }
 
-/// Moves an instance to new wall-clock times (in `tzid`, UTC when absent).
+/// Moves an instance to new wall-clock times in `tzid` (the event's own zone; `startUtc`/`endUtc`
+/// are the same instants, used when the zone has no Windows name), keeping its calendar.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn calendar_move(
     uid: String,
     start: String,
     end: String,
     tzid: Option<String>,
+    start_utc: Option<String>,
+    end_utc: Option<String>,
     calendar_id: Option<String>,
     state: State<'_, MailState>,
 ) -> MailResult<Value> {
-    state
-        .engine()?
-        .calendar_move(
-            &uid,
-            &start,
-            &end,
-            tzid.as_deref(),
-            calendar_id.as_deref().unwrap_or(""),
-        )
-        .await
+    let input = EventMoveInput {
+        start,
+        end,
+        tzid,
+        start_utc,
+        end_utc,
+        calendar_id: calendar_id.unwrap_or_default(),
+    };
+    state.engine()?.calendar_move(&uid, &input).await
 }
 
 #[tauri::command]

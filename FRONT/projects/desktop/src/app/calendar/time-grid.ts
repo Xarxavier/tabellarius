@@ -14,7 +14,7 @@ import {
 import { I18n, TPipe } from '../i18n';
 import { CLOCK } from '../mail/mail-store';
 import { CalendarActions } from './calendar-actions';
-import { CalendarStore } from './calendar-store';
+import { canEdit, CalendarStore } from './calendar-store';
 import { CalendarView } from './calendar-view';
 import { layoutDay, Placed } from './layout';
 import { Occurrence } from './models';
@@ -162,6 +162,7 @@ export class TimeGrid {
   protected startDrag(event: PointerEvent, p: Placed, mode: 'move' | 'resize', dayIndex: number): void {
     if (event.button !== 0) return;
     event.stopPropagation();
+    if (!canEdit(p.occurrence.event)) return; // invitations open on click but never move
     const body = (this.host.nativeElement as HTMLElement).querySelector('.tg-body') as HTMLElement;
     const columnWidth = (body.getBoundingClientRect().width - 56) / this.view.days().length;
     (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);

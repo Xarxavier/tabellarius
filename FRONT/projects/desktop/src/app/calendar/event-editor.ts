@@ -15,7 +15,7 @@ import { Icon, ToastService } from '@tab/ui';
 import { I18n, MessageKey, MessageParams, TPipe } from '../i18n';
 import { MailStore } from '../mail/mail-store';
 import { CalendarActions } from './calendar-actions';
-import { CalendarStore, findConflicts } from './calendar-store';
+import { canEdit, CalendarStore, findConflicts } from './calendar-store';
 import { CalendarView, EditorRequest } from './calendar-view';
 import { formatRange } from './format';
 import { REPLY_LABELS } from './invite-card';
@@ -38,6 +38,9 @@ const COMMON_ZONES = [
   'Asia/Singapore',
   'Australia/Sydney',
 ];
+
+/** Most occurrences a numbered series can have (Outlook and Microsoft Graph's limit). */
+export const MAX_OCCURRENCES = 999;
 
 /** Reminder choices in minutes before the start (-1: none). */
 export const REMINDER_CHOICES: readonly number[] = [-1, 0, 5, 15, 30, 60, 1440];
@@ -64,7 +67,7 @@ export function ruleFromChoice(
     freq,
     interval: repeat === 'WEEKDAYS' ? 1 : Math.max(1, Math.min(999, Math.floor(interval) || 1)),
     ...(repeat === 'WEEKDAYS' ? { byDay: ['MO', 'TU', 'WE', 'TH', 'FR'] as const } : {}),
-    ...(end === 'count' ? { count: Math.max(1, Math.min(5000, Math.floor(count) || 1)) } : {}),
+    ...(end === 'count' ? { count: Math.max(1, Math.min(MAX_OCCURRENCES, Math.floor(count) || 1)) } : {}),
     ...(end === 'until' && untilDate ? { until: `${untilDate}T23:59:59.000Z` } : {}),
   };
 }
@@ -112,6 +115,22 @@ export class EventEditor implements OnInit {
     const r = this.request();
     return r.mode === 'edit' ? r.occurrence : null;
   });
+  /** Invitations are read-only (only the organizer changes an event); they can still be removed. */
+  protected readonly readOnly = computed(() => {
+    const o = this.editing();
+    return !!o && !canEdit(o.event);
+  });
+  /** One occurrence of a provider series: no repetition of its own; edits apply to it alone. */
+  protected readonly inSeries = computed(() => !!this.editing()?.event.seriesUid);
+  /** Only part of the attendees or notes arrived: that part cannot be changed here. */
+  protected readonly attendeesPartial = computed(() => this.editing()?.event.attendeesComplete === false);
+  protected readonly notesPartial = computed(() => this.editing()?.event.notesComplete === false);
+  /** Edited notes of an existing event are saved as plain text (formatting and join details go). */
+  protected readonly notesReplaced = computed(() => {
+    const e = this.editing()?.event;
+    return !!e && !this.notesPartial() && this.notes() !== e.notes;
+  });
+  protected readonly maxOccurrences = MAX_OCCURRENCES;
   protected readonly zones = computed(() => [...new Set([this.view.displayTz(), ...COMMON_ZONES, this.tzid()])]);
   protected readonly calendarsByAccount = computed(() =>
     this.mail.accounts().map((account) => ({
@@ -234,10 +253,14 @@ export class EventEditor implements OnInit {
     const bad = emails.find((e) => !EMAIL.test(e));
     if (bad) return { key: 'cal.editor.error.badEmail', params: { email: bad } };
     if (!this.calendarId()) return { key: 'cal.editor.error.noCalendar' };
-    const attendees: Attendee[] = emails.map((email) => {
-      const existing = this.editing()?.event.attendees.find((a) => a.email === email);
-      return existing ?? { email, partstat: 'NEEDS-ACTION' };
-    });
+    const original = this.editing()?.event;
+    const attendees: Attendee[] =
+      original && this.attendeesPartial()
+        ? [...original.attendees]
+        : emails.map((email) => {
+            const existing = original?.attendees.find((a) => a.email === email);
+            return existing ?? { email, partstat: 'NEEDS-ACTION' };
+          });
     return {
       calendarId: this.calendarId(),
       title: this.title().trim() || this.i18n.t('cal.editor.noTitle'),
@@ -245,15 +268,16 @@ export class EventEditor implements OnInit {
       start,
       end,
       tzid: this.allDay() ? null : this.tzid(),
-      rrule: ruleFromChoice(this.repeat(), this.interval(), this.ends(), this.count(), this.untilDate()),
+      rrule: this.inSeries() ? null : ruleFromChoice(this.repeat(), this.interval(), this.ends(), this.count(), this.untilDate()),
       location: this.location().trim(),
       attendees,
       reminders: this.reminder() >= 0 ? [this.reminder()] : [],
-      notes: this.notes(),
+      notes: original && this.notesPartial() ? original.notes : this.notes(),
     };
   }
 
   protected save(): void {
+    if (this.readOnly()) return;
     const draft = this.draft();
     if ('key' in draft) {
       this.error.set(draft);

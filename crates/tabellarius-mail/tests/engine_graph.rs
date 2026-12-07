@@ -7,6 +7,7 @@ mod support;
 use std::sync::Arc;
 
 use support::fake_graph::FakeGraph;
+use tabellarius_mail::calendar::{EventDraftInput, EventMoveInput};
 use tabellarius_mail::credentials::{MemorySecretStore, SecretStore, refresh_token_key};
 use tabellarius_mail::model::{AccountSyncProgress, DraftInput, FolderRole, ReplyKind, ReplyRef};
 use tabellarius_mail::oauth::OAuthConfig;
@@ -165,10 +166,13 @@ async fn microsoft_sign_in_sync_and_read_only_actions() {
     let moved = engine
         .calendar_move(
             &uid,
-            "2026-12-03T12:00",
-            "2026-12-03T13:00",
-            Some("UTC"),
-            &cal_id,
+            &EventMoveInput {
+                start: "2026-12-03T12:00".into(),
+                end: "2026-12-03T13:00".into(),
+                tzid: Some("UTC".into()),
+                calendar_id: cal_id.clone(),
+                ..EventMoveInput::default()
+            },
         )
         .await
         .unwrap();
@@ -642,4 +646,292 @@ async fn an_unconfirmed_draft_send_keeps_the_draft() {
     let err = engine.send(&reply).await.unwrap_err();
     assert_eq!(err.code, codes::SERVER_ERROR);
     assert!(graph.state.lock().unwrap().drafts[1].deleted);
+}
+
+fn madrid_draft(
+    cal_id: &str,
+    start: &str,
+    end: &str,
+    start_utc: &str,
+    end_utc: &str,
+) -> EventDraftInput {
+    serde_json::from_value(serde_json::json!({
+        "calendarId": cal_id, "title": "Planning", "allDay": false, "start": start, "end": end,
+        "tzid": "Europe/Madrid", "startUtc": start_utc, "endUtc": end_utc, "rrule": null,
+        "location": "Room 2",
+        "attendees": [
+            { "email": "ana@example.com", "partstat": "NEEDS-ACTION" },
+            { "email": "room@example.com", "partstat": "NEEDS-ACTION", "role": "resource" }
+        ],
+        "reminders": [15], "notes": "Agenda"
+    }))
+    .unwrap()
+}
+
+/// Requests recorded by the fake since the last call (and forgets them).
+fn take_requests(graph: &FakeGraph) -> Vec<support::fake_graph::EventRequest> {
+    std::mem::take(&mut graph.state.lock().unwrap().event_requests)
+}
+
+fn asks_for_utc(r: &support::fake_graph::EventRequest) -> bool {
+    r.prefer
+        .as_deref()
+        .is_some_and(|p| p.contains("outlook.timezone=\"UTC\""))
+}
+
+#[tokio::test]
+async fn madrid_events_are_stored_and_shown_at_the_right_time() {
+    let graph = FakeGraph::start("User.Read Mail.Read Calendars.ReadWrite offline_access").await;
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, account) = synced(&graph, dir.path()).await;
+    let cal_id = format!("{}|cal1", account.id);
+    take_requests(&graph);
+
+    // Create 10:00–11:00 Madrid in winter (UTC+1): sent with the Windows zone name, answered in UTC.
+    let draft = madrid_draft(
+        &cal_id,
+        "2026-12-01T10:00",
+        "2026-12-01T11:00",
+        "2026-12-01T09:00:00.000Z",
+        "2026-12-01T10:00:00.000Z",
+    );
+    let created = engine.calendar_create(&cal_id, &draft).await.unwrap();
+    let requests = take_requests(&graph);
+    let post = requests.iter().find(|r| r.method == "POST").unwrap();
+    assert!(asks_for_utc(post), "create asks for UTC times");
+    let body = post.body.as_ref().unwrap();
+    assert_eq!(
+        body["start"],
+        serde_json::json!({ "dateTime": "2026-12-01T10:00:00", "timeZone": "Romance Standard Time" })
+    );
+    assert_eq!(body["attendees"][1]["type"], "resource");
+    assert_eq!(
+        (created["start"].as_str(), created["tzid"].as_str()),
+        (Some("2026-12-01T09:00"), Some("UTC"))
+    );
+    assert_eq!(created["originalTimeZone"], "Romance Standard Time");
+    assert_eq!(created["calendarId"], cal_id);
+    let uid = created["uid"].as_str().unwrap().to_string();
+
+    // The organizer adds a Teams link in Outlook (HTML body); a time-only edit keeps it.
+    {
+        let mut s = graph.state.lock().unwrap();
+        s.events[0]["body"] =
+            serde_json::json!({ "contentType": "html", "content": "<p>Agenda</p>" });
+    }
+    let mut later = madrid_draft(
+        &cal_id,
+        "2026-12-01T12:00",
+        "2026-12-01T13:00",
+        "2026-12-01T11:00:00.000Z",
+        "2026-12-01T12:00:00.000Z",
+    );
+    later.attendees[0].role = None;
+    let updated = engine.calendar_update(&uid, &later).await.unwrap();
+    let requests = take_requests(&graph);
+    assert!(
+        requests.iter().all(asks_for_utc),
+        "every event request asks for UTC: {requests:?}"
+    );
+    let patch = requests
+        .iter()
+        .find(|r| r.method == "PATCH")
+        .unwrap()
+        .body
+        .clone()
+        .unwrap();
+    assert_eq!(
+        patch,
+        serde_json::json!({
+            "isAllDay": false,
+            "start": { "dateTime": "2026-12-01T12:00:00", "timeZone": "Romance Standard Time" },
+            "end": { "dateTime": "2026-12-01T13:00:00", "timeZone": "Romance Standard Time" },
+        }),
+        "only the times are sent: notes, attendees and location are left as they are"
+    );
+    assert_eq!(updated["start"], "2026-12-01T11:00");
+    assert_eq!(updated["notes"], "Agenda");
+    {
+        let s = graph.state.lock().unwrap();
+        assert_eq!(
+            s.events[0]["body"]["content"], "<p>Agenda</p>",
+            "HTML body untouched"
+        );
+        assert_eq!(s.events[0]["attendees"][1]["type"], "resource");
+    }
+
+    // Move across the DST change (2026-03-29, UTC+2): no calendar id given, the event keeps its own.
+    let moved = engine
+        .calendar_move(
+            &uid,
+            &EventMoveInput {
+                start: "2026-03-29T09:00".into(),
+                end: "2026-03-29T10:00".into(),
+                tzid: Some("Europe/Madrid".into()),
+                start_utc: Some("2026-03-29T07:00:00.000Z".into()),
+                end_utc: Some("2026-03-29T08:00:00.000Z".into()),
+                calendar_id: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let requests = take_requests(&graph);
+    assert!(requests.iter().all(asks_for_utc));
+    let patch = requests
+        .iter()
+        .find(|r| r.method == "PATCH")
+        .unwrap()
+        .body
+        .clone()
+        .unwrap();
+    assert_eq!(
+        patch["start"],
+        serde_json::json!({ "dateTime": "2026-03-29T09:00:00", "timeZone": "Romance Standard Time" })
+    );
+    assert!(patch.get("body").is_none() && patch.get("attendees").is_none());
+    assert_eq!(moved["start"], "2026-03-29T07:00");
+    assert_eq!(moved["calendarId"], cal_id, "never an empty calendar id");
+
+    // All-day 24–25 December in Madrid: midnights in the zone, dates exact when read back in UTC.
+    let all_day: EventDraftInput = serde_json::from_value(serde_json::json!({
+        "calendarId": cal_id, "title": "Holiday", "allDay": true, "start": "2026-12-24T00:00",
+        "end": "2026-12-26T00:00", "tzid": "Europe/Madrid", "attendees": [], "reminders": [], "notes": ""
+    }))
+    .unwrap();
+    let holiday = engine.calendar_create(&cal_id, &all_day).await.unwrap();
+    assert_eq!(
+        (holiday["start"].as_str(), holiday["end"].as_str()),
+        (Some("2026-12-24T00:00"), Some("2026-12-26T00:00"))
+    );
+    let data = engine
+        .calendar_load("2026-11-01T00:00:00Z", "2027-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    let listed = data
+        .events
+        .iter()
+        .find(|e| e["title"] == "Holiday")
+        .unwrap();
+    assert_eq!(
+        (listed["start"].as_str(), listed["end"].as_str()),
+        (Some("2026-12-24T00:00"), Some("2026-12-26T00:00"))
+    );
+    assert_eq!(listed["allDay"], true);
+
+    // Invitees cannot change or move an event: refused before anything is sent.
+    {
+        let mut s = graph.state.lock().unwrap();
+        s.events[0]["isOrganizer"] = serde_json::json!(false);
+    }
+    take_requests(&graph);
+    let refused = engine.calendar_update(&uid, &later).await.unwrap_err();
+    assert_eq!(refused.code, codes::READ_ONLY);
+    let refused = engine
+        .calendar_move(
+            &uid,
+            &EventMoveInput {
+                start: "2026-12-02T10:00".into(),
+                end: "2026-12-02T11:00".into(),
+                tzid: Some("Europe/Madrid".into()),
+                calendar_id: cal_id.clone(),
+                ..EventMoveInput::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, codes::READ_ONLY);
+    assert!(take_requests(&graph).iter().all(|r| r.method == "GET"));
+}
+
+#[tokio::test]
+async fn an_event_changed_elsewhere_is_never_overwritten() {
+    let graph = FakeGraph::start("User.Read Mail.Read Calendars.ReadWrite offline_access").await;
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, account) = synced(&graph, dir.path()).await;
+    let cal_id = format!("{}|cal1", account.id);
+    let draft = madrid_draft(
+        &cal_id,
+        "2026-12-01T10:00",
+        "2026-12-01T11:00",
+        "2026-12-01T09:00:00.000Z",
+        "2026-12-01T10:00:00.000Z",
+    );
+    let uid = engine.calendar_create(&cal_id, &draft).await.unwrap()["uid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let later = madrid_draft(
+        &cal_id,
+        "2026-12-01T12:00",
+        "2026-12-01T13:00",
+        "2026-12-01T11:00:00.000Z",
+        "2026-12-01T12:00:00.000Z",
+    );
+
+    // Someone edits the event in Outlook between our read and our write: 412, nothing written.
+    graph.state.lock().unwrap().edit_after_get = true;
+    take_requests(&graph);
+    let err = engine.calendar_update(&uid, &later).await.unwrap_err();
+    assert_eq!(err.code, codes::CONFLICT);
+    let patch = take_requests(&graph)
+        .into_iter()
+        .find(|r| r.method == "PATCH")
+        .unwrap();
+    assert!(patch.body.is_some());
+    {
+        let s = graph.state.lock().unwrap();
+        assert_eq!(s.events[0]["subject"], "Changed in Outlook");
+        assert_eq!(
+            s.events[0]["start"]["dateTime"], "2026-12-01T09:00:00.0000000",
+            "times untouched"
+        );
+    }
+    let err = engine
+        .calendar_move(
+            &uid,
+            &EventMoveInput {
+                start: "2026-12-02T10:00".into(),
+                end: "2026-12-02T11:00".into(),
+                tzid: Some("Europe/Madrid".into()),
+                calendar_id: cal_id.clone(),
+                ..EventMoveInput::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, codes::CONFLICT);
+
+    // A failed read writes nothing.
+    {
+        let mut s = graph.state.lock().unwrap();
+        s.edit_after_get = false;
+        s.fail_get_event = Some(403);
+    }
+    take_requests(&graph);
+    assert!(engine.calendar_update(&uid, &later).await.is_err());
+    assert!(
+        engine
+            .calendar_move(
+                &uid,
+                &EventMoveInput {
+                    start: "2026-12-02T10:00".into(),
+                    end: "2026-12-02T11:00".into(),
+                    tzid: Some("Europe/Madrid".into()),
+                    calendar_id: cal_id.clone(),
+                    ..EventMoveInput::default()
+                }
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        take_requests(&graph).iter().all(|r| r.method == "GET"),
+        "no write after a failed read"
+    );
+
+    // Unchanged, the update goes through with the ETag read.
+    graph.state.lock().unwrap().fail_get_event = None;
+    take_requests(&graph);
+    let updated = engine.calendar_update(&uid, &later).await.unwrap();
+    assert_eq!(updated["start"], "2026-12-01T11:00");
 }

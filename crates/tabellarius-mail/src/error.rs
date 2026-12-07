@@ -88,6 +88,8 @@ pub mod codes {
     pub const ATTACHMENT_BLOCKED: &str = "tabMailAttachmentBlocked";
     pub const DUPLICATE_ACCOUNT: &str = "tabMailDuplicateAccount";
     pub const TOO_LARGE: &str = "tabMailTooLarge";
+    /// The item changed elsewhere since it was read (HTTP 412 on a conditional write).
+    pub const CONFLICT: &str = "tabMailConflict";
 }
 
 #[cfg(test)]

@@ -24,7 +24,11 @@ export interface Attendee {
   readonly email: string;
   readonly name?: string;
   readonly partstat: PartStat;
+  /** Attendee type (ROLE): required by default; kept so edits never turn a room into a guest. */
+  readonly role?: AttendeeRole;
 }
+
+export type AttendeeRole = 'required' | 'optional' | 'resource';
 
 export interface Calendar {
   readonly id: string;
@@ -57,6 +61,17 @@ export interface CalendarEvent {
   /** IANA zone (TZID); `null` for floating all-day events. */
   readonly tzid: string | null;
   readonly rrule: RecurrenceRule | null;
+  /**
+   * Set when the provider sends this event as one occurrence of a series whose rule it does not
+   * send (Microsoft Graph instances): the series master's uid. Edits apply to this occurrence.
+   */
+  readonly seriesUid?: string | null;
+  /**
+   * False when the provider sent only part of the attendees (too many) or of the notes (too long,
+   * or only a preview): that part is read-only, since saving it would delete the rest.
+   */
+  readonly attendeesComplete?: boolean;
+  readonly notesComplete?: boolean;
   /** EXDATE: occurrence starts (wall clock) removed from the series. */
   readonly exdates: readonly string[];
   /** Keyed by RECURRENCE-ID (the original occurrence start, wall clock). */

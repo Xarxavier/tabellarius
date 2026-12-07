@@ -19,7 +19,7 @@ use crate::accounts::{ACCOUNT_COLORS, import_legacy_file};
 use crate::at_rest::KeyProtector;
 use crate::broker::{AccountBroker, BrokerAccount, BrokerAccountKind, BrokerToken, is_user_cancel};
 use crate::cache::{Cache, CacheStart, CachedMessage, FolderState, HeaderRow};
-use crate::calendar::{self, EventDraftInput};
+use crate::calendar::{self, EventDraftInput, EventMoveInput};
 use crate::credentials::{SecretStore, password_key, refresh_token_key};
 use crate::error::{MailError, MailResult, codes};
 use crate::graph::{FIRST_SYNC_DAYS, GraphClient, OutgoingGraphMessage};
@@ -3252,12 +3252,30 @@ impl Engine {
         Ok((account, token, id.to_string()))
     }
 
-    fn calendar_of(&self, event: &Value) -> String {
-        event
-            .get("calendarId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
+    /// The calendar id the UI knows an event by: the one it sent when it belongs to the same
+    /// account, else the one Graph reports (`calendar.id`, read with the event).
+    async fn calendar_for(
+        &self,
+        account: &AccountConfig,
+        token: &str,
+        id: &str,
+        given: &str,
+    ) -> MailResult<(String, Value)> {
+        let known = calendar::unscope(given)
+            .ok()
+            .filter(|(a, _)| *a == account.id)
+            .map(|(_, c)| c.to_string());
+        let current = self.graph.get_event(token, id, known.is_none()).await?;
+        let cal = match known {
+            Some(cal) => cal,
+            None => current
+                .pointer("/calendar/id")
+                .and_then(Value::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| MailError::protocol("the event's calendar is unknown"))?,
+        };
+        Ok((cal, current))
     }
 
     pub async fn calendar_create(
@@ -3274,39 +3292,37 @@ impl Engine {
             .ok_or_else(|| MailError::protocol("created event unreadable"))
     }
 
+    /// Changes an event: reads it as it is now, refuses unless the user organizes it, and sends
+    /// only the fields the draft changes (see `calendar::graph_patch`), on condition that nobody
+    /// changed it since it was read (`If-Match`, else `tabMailConflict`).
     pub async fn calendar_update(&self, uid: &str, draft: &EventDraftInput) -> MailResult<Value> {
         let (account, token, id) = self.calendar_account(uid).await?;
-        let updated = self
-            .graph
-            .update_event(&token, &id, calendar::graph_event(draft)?)
+        let (cal, current) = self
+            .calendar_for(&account, &token, &id, &draft.calendar_id)
             .await?;
-        let cal = calendar::unscope(&draft.calendar_id)
-            .map(|(_, c)| c.to_string())
-            .unwrap_or_default();
-        let mut event = calendar::event_from_graph(&account.id, &cal, &updated)
-            .ok_or_else(|| MailError::protocol("updated event unreadable"))?;
-        if cal.is_empty() {
-            event["calendarId"] = Value::String(self.calendar_of(&event));
-        }
-        Ok(event)
+        let patch = calendar::graph_patch(draft, &current)?;
+        let updated = if patch.as_object().is_some_and(|p| p.is_empty()) {
+            current
+        } else {
+            self.graph
+                .update_event(&token, &id, patch, calendar::etag(&current))
+                .await?
+        };
+        calendar::event_from_graph(&account.id, &cal, &updated)
+            .ok_or_else(|| MailError::protocol("updated event unreadable"))
     }
 
-    pub async fn calendar_move(
-        &self,
-        uid: &str,
-        start: &str,
-        end: &str,
-        tzid: Option<&str>,
-        calendar_id: &str,
-    ) -> MailResult<Value> {
+    /// Moves/resizes an event in its own zone (organizer only), keeping its calendar.
+    pub async fn calendar_move(&self, uid: &str, input: &EventMoveInput) -> MailResult<Value> {
         let (account, token, id) = self.calendar_account(uid).await?;
+        let (cal, current) = self
+            .calendar_for(&account, &token, &id, &input.calendar_id)
+            .await?;
+        let patch = calendar::graph_move(input, &current)?;
         let updated = self
             .graph
-            .update_event(&token, &id, calendar::graph_times(start, end, tzid)?)
+            .update_event(&token, &id, patch, calendar::etag(&current))
             .await?;
-        let cal = calendar::unscope(calendar_id)
-            .map(|(_, c)| c.to_string())
-            .unwrap_or_default();
         calendar::event_from_graph(&account.id, &cal, &updated)
             .ok_or_else(|| MailError::protocol("moved event unreadable"))
     }

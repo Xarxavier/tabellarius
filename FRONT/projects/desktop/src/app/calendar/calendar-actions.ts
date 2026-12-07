@@ -2,7 +2,7 @@ import { inject, Injectable } from '@angular/core';
 import { ToastService } from '@tab/ui';
 
 import { I18n } from '../i18n';
-import { CalendarStore } from './calendar-store';
+import { canEdit, CalendarStore } from './calendar-store';
 import { CalendarView } from './calendar-view';
 import { Occurrence } from './models';
 import { addMinutesLocal, formatLocal, instantOf, wallTimeOf } from './tz';
@@ -22,6 +22,10 @@ export class CalendarActions {
   shift(occurrence: Occurrence, startDelta: number, endDelta: number): void {
     if (!startDelta && !endDelta) return;
     const event = occurrence.event;
+    if (!canEdit(event)) {
+      this.toasts.show(this.i18n.t('cal.toast.organizerOnly'));
+      return;
+    }
     let start: string;
     let end: string;
     if (event.allDay) {

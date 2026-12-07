@@ -3,12 +3,13 @@ import { ToastService } from '@tab/ui';
 
 import { MailStore } from '../mail/mail-store';
 import { setUp } from '../testing';
+import { CalendarActions } from './calendar-actions';
 import { CalendarStore } from './calendar-store';
 import { CalendarView } from './calendar-view';
-import { ruleFromChoice } from './event-editor';
+import { EventEditor, MAX_OCCURRENCES, ruleFromChoice } from './event-editor';
 import { InviteCard } from './invite-card';
 import { layoutDay } from './layout';
-import { Occurrence } from './models';
+import { CalendarEvent, Occurrence } from './models';
 import { TimeGrid } from './time-grid';
 import { wallTimeOf } from './tz';
 
@@ -41,6 +42,11 @@ describe('calendar layout and editor rules', () => {
       interval: 2,
       until: '2027-01-31T23:59:59.000Z',
     });
+  });
+
+  it('caps numbered series at the provider’s limit (999), like the desktop side', () => {
+    expect(MAX_OCCURRENCES).toBe(999);
+    expect(ruleFromChoice('DAILY', 1, 'count', 5000, '')?.count).toBe(999);
   });
 });
 
@@ -143,5 +149,75 @@ describe('calendar view and interactions', () => {
     fixture.componentRef.setInput('message', message);
     await fixture.whenStable();
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('could not be read safely (not a meeting request)');
+  });
+
+  /** A single occurrence of an event, as the views hand it to actions and the editor. */
+  const occurrenceOf = (event: CalendarEvent): Occurrence => ({
+    key: `${event.uid}|${event.start}`,
+    uid: event.uid,
+    recurrenceId: event.start,
+    start: new Date(`${event.start}:00Z`),
+    end: new Date(`${event.end}:00Z`),
+    allDay: false,
+    event,
+  });
+
+  it('keeps invitations read-only: no moves, no edits, only the organizer changes them', async () => {
+    const message = mail.messages().find((m) => m.subject.startsWith('Invitation: Design review'))!;
+    const card = TestBed.createComponent(InviteCard);
+    card.componentRef.setInput('message', message);
+    await card.whenStable();
+    [...(card.nativeElement as HTMLElement).querySelectorAll('button')].find((b) => b.textContent?.includes('Accept'))!.click();
+    const invited = calendar.events().find((e) => e.uid === 'design-review-onboarding@example.com')!;
+    const occurrence = occurrenceOf(invited);
+
+    TestBed.inject(CalendarActions).shift(occurrence, 15, 15);
+    expect(calendar.events().find((e) => e.uid === invited.uid)!.start).toBe(invited.start);
+    expect(TestBed.inject(ToastService).toasts().map((t) => t.message)).toContain('Only the organizer can change this event');
+
+    const fixture = TestBed.createComponent(EventEditor);
+    fixture.componentRef.setInput('request', { mode: 'edit', occurrence });
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.textContent).toContain('Only the organizer can change this event.');
+    expect(root.querySelector<HTMLFieldSetElement>('fieldset.fields')!.disabled).toBe(true);
+    expect([...root.querySelectorAll('button')].some((b) => b.textContent?.includes('Save'))).toBe(false);
+  });
+
+  it('edits one occurrence of a provider series without offering a repetition of its own', async () => {
+    const event = { ...calendar.events().find((e) => !e.rrule && !e.allDay)!, seriesUid: 'acc|master' };
+    const fixture = TestBed.createComponent(EventEditor);
+    fixture.componentRef.setInput('request', { mode: 'edit', occurrence: occurrenceOf(event) });
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.textContent).toContain('changes apply to this occurrence only');
+    expect(root.querySelector('#ev-rep')).toBeNull();
+    expect(root.querySelector<HTMLFieldSetElement>('fieldset.fields')!.disabled).toBe(false);
+  });
+
+  it('keeps partly received notes and attendees read-only, and warns before notes become plain text', async () => {
+    const base = calendar.events().find((e) => !e.rrule && !e.allDay)!;
+    const partial = { ...base, notes: 'Agenda (preview)', notesComplete: false, attendeesComplete: false, attendees: [{ email: 'ana@example.com', partstat: 'ACCEPTED' as const, role: 'optional' as const }] };
+    const fixture = TestBed.createComponent(EventEditor);
+    fixture.componentRef.setInput('request', { mode: 'edit', occurrence: occurrenceOf(partial) });
+    await fixture.whenStable();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector<HTMLTextAreaElement>('#ev-notes')!.readOnly).toBe(true);
+    expect(root.querySelector<HTMLInputElement>('#ev-att')!.readOnly).toBe(true);
+    expect(root.textContent).toContain('Only part of these notes is shown');
+    expect(root.textContent).toContain('too many attendees');
+
+    const complete = { ...base, notes: 'Agenda', notesComplete: true };
+    const editor = TestBed.createComponent(EventEditor);
+    editor.componentRef.setInput('request', { mode: 'edit', occurrence: occurrenceOf(complete) });
+    await editor.whenStable();
+    const el = editor.nativeElement as HTMLElement;
+    expect(el.textContent).not.toContain('plain text');
+    const notes = el.querySelector<HTMLTextAreaElement>('#ev-notes')!;
+    expect(notes.readOnly).toBe(false);
+    notes.value = 'Agenda, edited';
+    notes.dispatchEvent(new Event('input'));
+    await editor.whenStable();
+    expect(el.textContent).toContain('Saving replaces the notes with plain text');
   });
 });
