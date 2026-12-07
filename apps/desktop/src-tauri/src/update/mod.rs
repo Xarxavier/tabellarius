@@ -71,8 +71,8 @@ pub fn launched_by_update() -> Option<String> {
     updated_tag(std::env::args_os())
 }
 
-/// Builds the updater, finishes or undoes an interrupted update (never waits) and schedules the
-/// checks.
+/// Builds the updater, finishes or undoes an interrupted update (never waits; before the mail
+/// store is opened), schedules the checks and removes leftovers in the background.
 pub fn init(app: &AppHandle, data_dir: PathBuf, updated_tag: Option<String>) -> UpdaterState {
     let current_version = app.package_info().version.to_string();
     let installer = Arc::new(PortableInstaller::new(
@@ -89,10 +89,8 @@ pub fn init(app: &AppHandle, data_dir: PathBuf, updated_tag: Option<String>) -> 
         spanish,
     });
     let packaged = is_packaged();
-    let fetcher: Arc<dyn Fetcher> = match HttpFetcher::new() {
-        Ok(fetcher) => Arc::new(fetcher),
-        Err(_) => Arc::new(NoFetcher),
-    };
+    // Its HTTPS client is built on the first check; a failure then is a failed check.
+    let fetcher: Arc<dyn Fetcher> = Arc::new(HttpFetcher::new());
     let manifest_url = compiled_manifest_url();
     let signature = compiled_signature_policy();
     if manifest_url.is_some() && !packaged {
@@ -120,7 +118,10 @@ pub fn init(app: &AppHandle, data_dir: PathBuf, updated_tag: Option<String>) -> 
         installer,
         Arc::new(TauriSink(app.clone())),
     );
-    updater.clean_up();
+    // Removing an earlier update's work folder can take a while (a whole unpacked build); it
+    // never blocks the window, and a download waits for it. Only the recovery above must finish
+    // before anything else runs.
+    updater.clean_up_in_background();
     match recovery {
         install::Recovery::Failed(error) => updater.report_failure(&error),
         install::Recovery::RolledBack => {
@@ -151,21 +152,6 @@ pub fn window_loaded(app: &AppHandle) {
         && handoff::confirm_started(&state.data_dir, tag).is_err()
     {
         tracing::info!(code = codes::RESTART_FAILED, "update start not confirmed");
-    }
-}
-
-/// Used only if no HTTPS client can be built: every check fails quietly.
-struct NoFetcher;
-
-#[async_trait::async_trait]
-impl Fetcher for NoFetcher {
-    async fn get(
-        &self,
-        _url: &url::Url,
-        _max_bytes: u64,
-        _sink: download::Sink<'_>,
-    ) -> Result<(), UpdateError> {
-        Err(UpdateError::new(codes::NETWORK, "No HTTPS client"))
     }
 }
 

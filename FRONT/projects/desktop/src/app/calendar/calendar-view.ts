@@ -52,6 +52,12 @@ export class CalendarView {
   readonly anchor = signal(localDateOf(this.now(), this.displayTz()));
   readonly editor = signal<EditorRequest | null>(null);
   readonly focusedKey = signal<string | null>(null);
+  /**
+   * Whether anything has shown calendar data yet (the calendar module, an invitation, the event
+   * sheet, the command palette's event search). Until then nothing is loaded, so starting the app
+   * makes no calendar requests (see `activate`).
+   */
+  private readonly active = signal(false);
 
   readonly today = computed(() => localDateOf(this.now(), this.displayTz()));
 
@@ -107,10 +113,17 @@ export class CalendarView {
   constructor() {
     // Stores that load events by window fetch the visible range when it is not loaded yet.
     effect(() => {
+      if (!this.active()) return;
       const { start, end } = this.range();
       const tz = this.displayTz();
       untracked(() => this.store.ensureRange(startOfLocalDay(start, tz), startOfLocalDay(end, tz)));
     });
+  }
+
+  /** Something is about to show calendar data: loads the visible range from now on. */
+  activate(): void {
+    // Called from component constructors, possibly while a parent template renders.
+    untracked(() => this.active.set(true));
   }
 
   setView(view: CalendarViewKind): void {

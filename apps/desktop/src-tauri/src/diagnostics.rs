@@ -10,7 +10,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
@@ -74,6 +75,21 @@ impl Write for SizeCappedFile {
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
     }
+}
+
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+
+/// Marks the start of the process for the start-up timings (`since_start_ms`); first call wins.
+pub fn mark_process_start() {
+    PROCESS_START.get_or_init(Instant::now);
+}
+
+/// Milliseconds since [`mark_process_start`] (start-up timings in the log: durations only).
+pub fn since_start_ms() -> u64 {
+    PROCESS_START
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis() as u64
 }
 
 /// What the diagnostic log records (see the module comment).

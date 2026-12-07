@@ -29,7 +29,8 @@ pub trait Transport: Send + Sync + 'static {
 
 /// HTTPS POST with a 20 s timeout, no redirects followed, `tabellarius/{version}` User-Agent.
 pub struct HttpTransport {
-    client: reqwest::Client,
+    /// Built on the first event (TLS set-up is not free), not at start-up.
+    client: std::sync::OnceLock<Result<reqwest::Client, String>>,
     url: String,
 }
 
@@ -38,18 +39,26 @@ impl HttpTransport {
         if !url.starts_with("https://") {
             return Err("the statistics endpoint must use https".into());
         }
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            // Never re-send the body to another place (307/308 would).
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(REQUEST_TIMEOUT)
-            .user_agent(concat!("tabellarius/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| e.to_string())?;
         Ok(Self {
-            client,
+            client: std::sync::OnceLock::new(),
             url: url.to_owned(),
         })
+    }
+
+    fn client(&self) -> Result<&reqwest::Client, String> {
+        self.client
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .https_only(true)
+                    // Never re-send the body to another place (307/308 would).
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(REQUEST_TIMEOUT)
+                    .user_agent(concat!("tabellarius/", env!("CARGO_PKG_VERSION")))
+                    .build()
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
 }
 
@@ -57,7 +66,7 @@ impl HttpTransport {
 impl Transport for HttpTransport {
     async fn post(&self, body: String) -> Result<(), String> {
         let response = self
-            .client
+            .client()?
             .post(&self.url)
             .header("content-type", "application/json")
             .body(body)

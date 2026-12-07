@@ -398,6 +398,20 @@ fn add_missing_draft_columns(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Rows per range of the once-per-build recheck of failed inspections.
+const RECHECK_CHUNK: i64 = 500;
+
+/// FNV-1a of `text` as an `i64` (the `meta` table holds integers): stable across Rust versions
+/// and platforms, unlike `DefaultHasher`.
+fn stable_hash(text: &str) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash as i64
+}
+
 /// A stored folder as `Cache::reconcile_folders` matches it against a listing.
 struct KnownFolder {
     id: i64,
@@ -1625,20 +1639,92 @@ impl Cache {
         })
     }
 
-    /// Deletes files staged before `before` (Unix seconds) that no draft kept.
     /// Clears the results the inspector failed on (`inspectionFailed`), so those messages are
     /// checked again by the next scan: after an update that fixed the fault they get a real
-    /// verdict. Run once per start, so a fault that persists costs one retry per start, not one
-    /// per sync. Returns how many were cleared.
+    /// verdict. Returns how many were cleared. A full scan of the table: see
+    /// [`Cache::forget_failed_inspections_once`].
     pub fn forget_failed_inspections(&self) -> MailResult<usize> {
-        self.with(|c| {
-            c.execute(
-                "update messages set inspection = null where inspection like '%\"inspectionFailed\"%'",
-                [],
-            )
-        })
+        self.with(Self::forget_failed)
     }
 
+    fn forget_failed(c: &Connection) -> rusqlite::Result<usize> {
+        c.execute(
+            "update messages set inspection = null where inspection like '%\"inspectionFailed\"%'",
+            [],
+        )
+    }
+
+    /// [`Cache::forget_failed_inspections`] once per `build` (the app version): only a new build
+    /// can have fixed a fault, so a fault that persists costs one retry per update, and a normal
+    /// start skips the scan. The table is walked in id ranges of [`RECHECK_CHUNK`] rows, the
+    /// store lock released between them, so mail commands never wait for the whole scan;
+    /// `keep_going` is asked before each range (an engine shutting down stops it, and the next
+    /// start scans again). `None` when this build already ran it, or it was stopped.
+    pub fn forget_failed_inspections_once(
+        &self,
+        build: &str,
+        keep_going: impl Fn() -> bool,
+    ) -> MailResult<Option<usize>> {
+        let marker = stable_hash(build);
+        let done: Option<i64> = self.with(|c| {
+            c.query_row(
+                "select value from meta where key = 'failed_recheck'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+        })?;
+        if done == Some(marker) {
+            return Ok(None);
+        }
+        let mut after = 0i64;
+        let mut cleared = 0usize;
+        loop {
+            if !keep_going() {
+                return Ok(None);
+            }
+            let (last, count) = self.with(|c| Self::forget_failed_after(c, after))?;
+            cleared += count;
+            match last {
+                Some(last) => after = last,
+                None => break,
+            }
+        }
+        self.with(|c| {
+            c.execute(
+                "insert into meta (key, value) values ('failed_recheck', ?1) on conflict (key) do update set value = excluded.value",
+                params![marker],
+            )
+        })?;
+        Ok(Some(cleared))
+    }
+
+    /// One range of [`Cache::forget_failed_inspections_once`]: the next [`RECHECK_CHUNK`] rows
+    /// with an id above `after`. Returns the last id seen (`None` past the end) and how many
+    /// results were cleared.
+    fn forget_failed_after(c: &Connection, after: i64) -> rusqlite::Result<(Option<i64>, usize)> {
+        let rows: Vec<(i64, bool)> = {
+            let mut stmt = c.prepare(
+                "select id, coalesce(inspection like '%\"inspectionFailed\"%', 0) from messages where id > ?1 order by id limit ?2",
+            )?;
+            stmt.query_map(params![after, RECHECK_CHUNK], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        let mut cleared = 0;
+        for (id, failed) in &rows {
+            if *failed {
+                cleared += c.execute(
+                    "update messages set inspection = null where id = ?1",
+                    params![id],
+                )?;
+            }
+        }
+        Ok((rows.last().map(|(id, _)| *id), cleared))
+    }
+
+    /// Deletes files staged before `before` (Unix seconds) that no draft kept.
     pub fn purge_staged(&self, before: i64) -> MailResult<usize> {
         self.with(|c| {
             c.execute(
@@ -2131,6 +2217,83 @@ mod tests {
         assert_eq!(
             cache.get(fine).unwrap().unwrap().inspection.as_deref(),
             Some("{}")
+        );
+    }
+
+    #[test]
+    fn failed_inspections_are_rechecked_once_per_build() {
+        let cache = Cache::in_memory().unwrap();
+        let inbox = rf(&cache, "acc", FolderRole::Inbox);
+        let (failed, _) = cache
+            .upsert_header("acc", inbox, &header(1, "<1@example.com>"))
+            .unwrap();
+        let failure =
+            serde_json::to_string(&tabellarius_mail_security::Inspection::unchecked_failure())
+                .unwrap();
+        cache.store_body(failed, b"x", &failure, "").unwrap();
+        assert_eq!(
+            cache
+                .forget_failed_inspections_once("1.0.0", || true)
+                .unwrap(),
+            Some(1)
+        );
+        // The same build failing on it again keeps the result: no scan on the next start.
+        cache.store_body(failed, b"x", &failure, "").unwrap();
+        assert_eq!(
+            cache
+                .forget_failed_inspections_once("1.0.0", || true)
+                .unwrap(),
+            None
+        );
+        assert!(cache.get(failed).unwrap().unwrap().inspection.is_some());
+        // A new build checks it again.
+        assert_eq!(
+            cache
+                .forget_failed_inspections_once("1.0.1", || true)
+                .unwrap(),
+            Some(1)
+        );
+        assert_eq!(cache.get(failed).unwrap().unwrap().inspection, None);
+    }
+
+    #[test]
+    fn the_recheck_walks_the_table_in_ranges_and_can_be_stopped() {
+        let cache = Cache::in_memory().unwrap();
+        let inbox = rf(&cache, "acc", FolderRole::Inbox);
+        let failure =
+            serde_json::to_string(&tabellarius_mail_security::Inspection::unchecked_failure())
+                .unwrap();
+        let total = RECHECK_CHUNK as u32 * 2 + 7;
+        for n in 0..total {
+            let (id, _) = cache
+                .upsert_header("acc", inbox, &header(n + 1, &format!("<{n}@example.com>")))
+                .unwrap();
+            let json = if n % 2 == 0 { failure.as_str() } else { "{}" };
+            cache.store_body(id, b"x", json, "").unwrap();
+        }
+        // Stopped before the end: nothing marked, so the next start scans again.
+        let asked = std::cell::Cell::new(0);
+        let stop_after_one = || {
+            asked.set(asked.get() + 1);
+            asked.get() <= 1
+        };
+        assert_eq!(
+            cache
+                .forget_failed_inspections_once("2.0.0", stop_after_one)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            cache
+                .forget_failed_inspections_once("2.0.0", || true)
+                .unwrap(),
+            Some((total as usize).div_ceil(2) - RECHECK_CHUNK as usize / 2)
+        );
+        assert_eq!(
+            cache
+                .forget_failed_inspections_once("2.0.0", || true)
+                .unwrap(),
+            None
         );
     }
 

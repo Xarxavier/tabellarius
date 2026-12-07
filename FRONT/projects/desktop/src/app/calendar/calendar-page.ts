@@ -75,6 +75,10 @@ export class CalendarPage {
   protected readonly view = inject(CalendarView);
   private readonly store = inject(CalendarStore);
   private readonly mail = inject(MailStore);
+
+  constructor() {
+    this.view.activate();
+  }
   protected readonly kinds = CALENDAR_VIEWS;
   protected readonly labels = CALENDAR_VIEW_LABELS;
 

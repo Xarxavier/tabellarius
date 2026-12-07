@@ -30,20 +30,30 @@ pub trait Fetcher: Send + Sync + 'static {
     async fn get(&self, url: &Url, max_bytes: u64, sink: Sink<'_>) -> Result<(), UpdateError>;
 }
 
+#[derive(Default)]
 pub struct HttpFetcher {
-    client: reqwest::Client,
+    /// Built on the first request (TLS set-up is not free), not at start-up.
+    client: std::sync::OnceLock<Option<reqwest::Client>>,
 }
 
 impl HttpFetcher {
-    pub fn new() -> Result<Self, UpdateError> {
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(STALL_TIMEOUT)
-            .build()
-            .map_err(|_| UpdateError::new(codes::NETWORK, "No HTTPS client"))?;
-        Ok(Self { client })
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn client(&self) -> Result<&reqwest::Client, UpdateError> {
+        self.client
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .https_only(true)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(CONNECT_TIMEOUT)
+                    .read_timeout(STALL_TIMEOUT)
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+            .ok_or_else(|| UpdateError::new(codes::NETWORK, "No HTTPS client"))
     }
 }
 
@@ -52,7 +62,12 @@ impl Fetcher for HttpFetcher {
     async fn get(&self, url: &Url, max_bytes: u64, sink: Sink<'_>) -> Result<(), UpdateError> {
         let network =
             |_| UpdateError::new(codes::NETWORK, "The update server could not be reached");
-        let mut response = self.client.get(url.clone()).send().await.map_err(network)?;
+        let mut response = self
+            .client()?
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(network)?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(UpdateError::new(
                 codes::HTTP_STATUS,
@@ -317,7 +332,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_real_client_refuses_plain_http() {
-        let fetcher = HttpFetcher::new().unwrap();
+        let fetcher = HttpFetcher::new();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

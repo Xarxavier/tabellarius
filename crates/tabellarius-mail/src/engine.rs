@@ -524,7 +524,9 @@ impl Engine {
         secrets: Arc<dyn SecretStore>,
         events: Arc<dyn EngineEvents>,
     ) -> MailResult<Arc<Self>> {
+        let started = Instant::now();
         let (cache, start) = Cache::open(&config.data_dir, config.key_protector.as_ref())?;
+        let store_ms = started.elapsed().as_millis() as u64;
         if let CacheStart::Rebuilt(reason) = start {
             // The empty store has no folder state: the first sync downloads everything again.
             tracing::info!("local mail store rebuilt ({reason:?}); a full sync follows");
@@ -534,13 +536,14 @@ impl Engine {
         if let Err(e) = cache.purge_staged(now_secs() - 24 * 60 * 60) {
             tracing::info!("could not purge staged attachments: {}", e.message);
         }
-        // Messages the inspector failed on are checked again (a newer version may have fixed it).
-        match cache.forget_failed_inspections() {
-            Ok(0) => {}
-            Ok(n) => tracing::info!(count = n, "failed inspections queued to be checked again"),
-            Err(e) => tracing::info!("could not requeue failed inspections: {}", e.code),
-        }
+        // Messages the inspector failed on are requeued by `recheck_failed_inspections`, after
+        // opening and once per build (a full scan of the table; never on the way to the UI).
         let accounts = cache.load_accounts()?;
+        tracing::info!(
+            store_ms,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "startup: mail store opened"
+        );
         let http = reqwest::Client::builder()
             .user_agent(concat!("tabellarius/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
@@ -575,6 +578,25 @@ impl Engine {
             syncing: StdMutex::new(HashSet::new()),
             account_locks: StdMutex::new(HashMap::new()),
         }))
+    }
+
+    /// Messages the inspector failed on are checked again by the next scan, once per `build`
+    /// (the app version: only a new build can have fixed the fault). Walks the message table in
+    /// small ranges the first time a build runs (the app calls it in the background after
+    /// opening) and stops if the engine shuts down.
+    pub fn recheck_failed_inspections(&self, build: &str) {
+        let started = Instant::now();
+        // Stops between ranges once the engine shuts down (exit, update handoff).
+        let running = || self.background_on.load(std::sync::atomic::Ordering::SeqCst);
+        match self.cache.forget_failed_inspections_once(build, running) {
+            Ok(None) => {}
+            Ok(Some(count)) => tracing::info!(
+                count,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "failed inspections queued to be checked again"
+            ),
+            Err(e) => tracing::info!("could not requeue failed inspections: {}", e.code),
+        }
     }
 
     pub fn capabilities(&self) -> CapabilitiesDto {
@@ -2037,10 +2059,21 @@ impl Engine {
     // ---- reading ---------------------------------------------------------------------------
 
     fn to_dto(m: &CachedMessage, trusted: &TrustedSet) -> MessageDto {
-        let inspection: Option<Inspection> = m
-            .inspection
+        Self::dto_with(m, Self::parsed_inspection(m), trusted)
+    }
+
+    fn parsed_inspection(m: &CachedMessage) -> Option<Inspection> {
+        m.inspection
             .as_deref()
-            .and_then(|j| serde_json::from_str(j).ok());
+            .and_then(|j| serde_json::from_str(j).ok())
+    }
+
+    /// The list item of `m` with its stored inspection already parsed (`inspection`).
+    fn dto_with(
+        m: &CachedMessage,
+        mut inspection: Option<Inspection>,
+        trusted: &TrustedSet,
+    ) -> MessageDto {
         let trusted_sender = trusted.contains(&m.account_id, &m.from_email);
         let date = chrono::DateTime::from_timestamp(m.date, 0)
             .unwrap_or_default()
@@ -2071,40 +2104,43 @@ impl Engine {
             unread: m.unread,
             flagged: m.flagged,
             verified: inspection.as_ref().is_some_and(|i| i.verified),
-            attachments: inspection
-                .as_ref()
-                .map(|i| i.attachments.clone())
-                .unwrap_or_default(),
-            images: inspection
-                .as_ref()
-                .map(|i| i.images.clone())
-                .unwrap_or_default(),
             security: inspection
                 .as_ref()
                 .and_then(|i| effective_security(i, m, trusted_sender)),
-            invite: inspection.as_ref().and_then(|i| i.invite.clone()),
+            attachments: inspection
+                .as_mut()
+                .map(|i| std::mem::take(&mut i.attachments))
+                .unwrap_or_default(),
+            images: inspection
+                .as_mut()
+                .map(|i| std::mem::take(&mut i.images))
+                .unwrap_or_default(),
+            invite: inspection.and_then(|i| i.invite),
             trusted_sender,
             draft_text: m.draft_text.clone(),
         }
     }
 
+    /// Every cached message, newest first. Each stored inspection is parsed once.
     pub fn messages(&self) -> MailResult<Vec<MessageDto>> {
         let trusted = self.trusted_set()?;
-        let mut list = self.cache.list()?;
-        // Results stored before authentication was read: a trusted sender's message is scanned
-        // again from its cached raw copy (no network) so trust never skips the spoofing check.
-        for m in list.iter_mut() {
-            if trusted.contains(&m.account_id, &m.from_email)
-                && m.inspection.as_deref().is_some_and(needs_auth_rescan)
+        let list = self.cache.list()?;
+        let mut out = Vec::with_capacity(list.len());
+        for m in &list {
+            let mut inspection = Self::parsed_inspection(m);
+            // Results stored before authentication was read: a trusted sender's message is
+            // scanned again from its cached raw copy (no network) so trust never skips the
+            // spoofing check.
+            if inspection.as_ref().is_some_and(|i| !i.auth_checked)
+                && trusted.contains(&m.account_id, &m.from_email)
                 && let Some(raw) = self.cache.raw(m.id)?
                 && !raw.is_empty()
             {
-                let inspection = self.store_inspection(m.id, &raw)?;
-                m.inspection =
-                    Some(serde_json::to_string(&inspection).map_err(MailError::storage)?);
+                inspection = Some(self.store_inspection(m.id, &raw)?);
             }
+            out.push(Self::dto_with(m, inspection, &trusted));
         }
-        Ok(list.iter().map(|m| Self::to_dto(m, &trusted)).collect())
+        Ok(out)
     }
 
     /// Every folder of every account, in account order (see `FolderDto`).
@@ -3465,11 +3501,6 @@ impl TrustedSet {
             && normalize_address(from_email)
                 .is_some_and(|a| self.0.contains(&(account_id.to_string(), a)))
     }
-}
-
-/// Whether a stored result predates authentication reading (see [`Inspection::auth_checked`]).
-fn needs_auth_rescan(json: &str) -> bool {
-    serde_json::from_str::<Inspection>(json).is_ok_and(|i| !i.auth_checked)
 }
 
 /// The assessment the UI shows: the detector's, adjusted when the sender is trusted (unless the

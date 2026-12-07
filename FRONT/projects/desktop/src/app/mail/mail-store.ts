@@ -144,6 +144,17 @@ export abstract class MailStore {
   /** True while the desktop side is still opening the mail store (another copy holds it). */
   readonly starting: Signal<boolean> = signal(false).asReadonly();
 
+  /**
+   * Why the desktop side could not open the mail store (a `{ code, message }` error), or `null`.
+   * The shell shows it with a "Try again" action (`retryOpen`).
+   */
+  readonly openError: Signal<unknown> = signal<unknown>(null).asReadonly();
+
+  /** Asks the desktop side to open the mail store again after `openError`. */
+  retryOpen(): Promise<void> {
+    return Promise.resolve();
+  }
+
   /** Resolves once the first load has finished (successfully or not; not while starting). */
   ready(): Promise<void> {
     return Promise.resolve();

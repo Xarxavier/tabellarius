@@ -2,7 +2,7 @@ import { DestroyRef, inject, Injectable, signal } from '@angular/core';
 import { ToastService } from '@tab/ui';
 
 import { I18n, MessageKey } from '../i18n';
-import { CLOCK, Undo } from '../mail/mail-store';
+import { Undo } from '../mail/mail-store';
 import { UNDO_WINDOW_MS } from '../mail/tauri-mail-store';
 import { TauriBridge } from '../tauri-bridge';
 import { CalendarStore, MoveScope, newUid } from './calendar-store';
@@ -55,7 +55,6 @@ function draftOf(event: CalendarEvent): EventDraft {
 export class TauriCalendarStore extends CalendarStore {
   private readonly bridge = inject(TauriBridge);
   private readonly toasts = inject(ToastService);
-  private readonly now = inject(CLOCK);
   private readonly undoWindow = inject(UNDO_WINDOW_MS);
   private readonly i18n = inject(I18n);
 
@@ -74,9 +73,12 @@ export class TauriCalendarStore extends CalendarStore {
   private readonly aliases = new Map<string, string>();
   private window: { from: Date; to: Date } | null = null;
 
+  /**
+   * Loads nothing until a view asks for dates (`ensureRange`, from `CalendarView` once the
+   * calendar is used): starting the app makes no calendar requests.
+   */
   constructor() {
     super();
-    this.loadAround(this.now());
     const unlisten = this.bridge.listen('calendar://changed', () => void this.reload());
     inject(DestroyRef).onDestroy(() => void unlisten.then((stop) => stop()));
   }

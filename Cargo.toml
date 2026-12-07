@@ -78,3 +78,10 @@ all = { level = "warn", priority = -1 }
 opt-level = 3
 [profile.dev.package.rsa]
 opt-level = 3
+
+# Smaller, faster release binaries (desktop app and server). `panic` stays "unwind": the mail
+# engine catches a panicking inspector (`catch_unwind`) and keeps going.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

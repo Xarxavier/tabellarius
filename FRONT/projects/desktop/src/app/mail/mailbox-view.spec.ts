@@ -3,7 +3,14 @@ import { ToastService } from '@tab/ui';
 
 import { setUp, TEST_NOW } from '../testing';
 import { MailActions } from './mail-actions';
-import { dateGroup, folderName, initials, listRows, visibleMessages } from './mail-queries';
+import {
+  badgeCount,
+  dateGroup,
+  folderName,
+  initials,
+  listRows,
+  visibleMessages,
+} from './mail-queries';
 import { InMemoryMailStore } from '../testing/in-memory-mail-store';
 import { MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
@@ -141,3 +148,37 @@ describe('custom folders', () => {
     expect(visibleMessages(store.messages(), 'work', 'f2', '').map((m) => m.id)).toEqual([id]);
   });
 });
+
+describe('MailboxView derived state', () => {
+  afterEach(() => TestBed.inject(ToastService).clear());
+
+  it('badges match a full count and follow read and draft changes', () => {
+    const store = setUp();
+    const view = TestBed.inject(MailboxView);
+    const scopes = ['all', 'work', 'personal', 'other'] as const;
+    const check = () => {
+      for (const scope of scopes)
+        for (const folder of ['inbox', 'drafts', 'spam'] as const)
+          expect(view.badge(scope, folder)).toBe(badgeCount(store.messages(), scope, folder));
+    };
+    check();
+    const unread = store.messages().find((m) => m.folder === 'inbox' && m.unread)!;
+    store.markRead([unread.id], true);
+    check();
+    expect(view.badge('all', 'inbox')).toBe(6);
+  });
+
+  it('the filter sees a message changed after it was first searched', () => {
+    setUp();
+    const store = TestBed.inject(MailStore) as InMemoryMailStore;
+    const view = TestBed.inject(MailboxView);
+    view.query.set('zebra crossing');
+    expect(view.visible()).toEqual([]);
+    const first = store.messages().find((m) => m.folder === 'inbox')!;
+    store['all'].update((list) =>
+      list.map((m) => (m.id === first.id ? { ...m, subject: 'Zebra crossing plans' } : m)),
+    );
+    expect(view.visible().map((m) => m.id)).toEqual([first.id]);
+  });
+});
+

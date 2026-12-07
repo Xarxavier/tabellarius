@@ -146,6 +146,7 @@ export class EventEditor implements OnInit {
   });
 
   constructor() {
+    this.view.activate();
     afterNextRender(() => this.titleInput().nativeElement.focus());
   }
 

@@ -7,7 +7,10 @@ import { AccountSyncProgress, CLOCK, MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
 import { isFlaggedBySecurity, isRoleFolder } from './models';
 
-/** Runs syncs and exposes their progress (overlay, title-bar pill). */
+/**
+ * Runs syncs and exposes their progress. The title-bar pill shows every sync; the full overlay
+ * (`blocking`) only covers the app while there is no mail to show yet.
+ */
 @Injectable({ providedIn: 'root' })
 export class SyncService {
   private readonly store = inject(MailStore);
@@ -19,6 +22,12 @@ export class SyncService {
   private firstSyncDone = false;
 
   readonly syncing = signal(false);
+  /**
+   * The sync running has nothing to show behind it yet (first run, or an account added whose
+   * mail was never synced): the overlay covers the app. Any other sync runs in the background
+   * with the cached mail on screen and usable.
+   */
+  readonly blocking = signal(false);
   readonly progress = signal<readonly AccountSyncProgress[]>([]);
   readonly lastSyncedAt = signal<Date | null>(null);
   readonly overall = computed(() => {
@@ -37,6 +46,7 @@ export class SyncService {
       return;
     }
     this.syncing.set(true);
+    this.blocking.set(this.nothingToShow());
     this.progress.set([]);
     try {
       const { added } = await this.store.sync((p) => this.progress.set(p));
@@ -55,7 +65,19 @@ export class SyncService {
       this.toasts.show(this.i18n.t('mail.toast.syncFailed', { error: this.i18n.error(error) }));
     } finally {
       this.syncing.set(false);
+      this.blocking.set(false);
     }
+  }
+
+  /** No cached mail at all, or an account with no mail whose folders never synced. */
+  private nothingToShow(): boolean {
+    const messages = this.store.messages();
+    if (!messages.length) return true;
+    const withMail = new Set(messages.map((m) => m.accountId));
+    const folders = this.store.folders();
+    return this.store
+      .accounts()
+      .some((a) => !withMail.has(a.id) && !folders.some((f) => f.accountId === a.id && f.synced));
   }
 
   /** After the first sync, open what needs attention: the newest flagged inbox message. */

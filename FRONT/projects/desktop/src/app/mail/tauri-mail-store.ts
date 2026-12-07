@@ -60,6 +60,31 @@ export const UNDO_WINDOW_MS = new InjectionToken<number>('UNDO_WINDOW_MS', {
   factory: () => TOAST_LIFETIME_MS,
 });
 
+/**
+ * `mail://changed` events arriving within this window are answered by one reload (a sync emits
+ * them in bursts, and each reload reads the whole mailbox). 0 reloads on every event (tests).
+ */
+export const MAIL_RELOAD_COALESCE_MS = new InjectionToken<number>('MAIL_RELOAD_COALESCE_MS', {
+  providedIn: 'root',
+  factory: () => 200,
+});
+
+/** While the desktop side is still opening the store, the load is retried this often. */
+const STARTING_RETRY_MS = 500;
+/**
+ * Retries stop after this long (the desktop side gives up by itself well before: at most 60 s
+ * waiting for another copy, then 60 s opening); the UI then offers to try again.
+ */
+export const STARTING_GIVE_UP_MS = new InjectionToken<number>('STARTING_GIVE_UP_MS', {
+  providedIn: 'root',
+  factory: () => 150_000,
+});
+
+/** The desktop side could not open the store (`mail::codes`); `retryOpen` tries again. */
+const OPEN_FAILURES: ReadonlySet<string> = new Set(['tabMailOpenFailed', 'tabMailStoreInUse']);
+
+const msgKey = (id: string) => `msg:${id}`;
+
 const NOTHING: Undo = () => undefined;
 
 /** Runs `fn` the first time only. */
@@ -109,6 +134,8 @@ export class TauriMailStore extends MailStore {
   private readonly now = inject(CLOCK);
   private readonly undoWindow = inject(UNDO_WINDOW_MS);
   private readonly i18n = inject(I18n);
+  private readonly coalesceMs = inject(MAIL_RELOAD_COALESCE_MS);
+  private readonly giveUpMs = inject(STARTING_GIVE_UP_MS);
 
   private readonly accountList = signal<readonly Account[]>([]);
   private readonly all = signal<readonly Message[]>([]);
@@ -116,6 +143,7 @@ export class TauriMailStore extends MailStore {
   private readonly isStarting = signal(false);
   private readonly trustedList = signal<readonly TrustedSender[]>([]);
   private readonly folderList = signal<readonly Folder[]>([]);
+  private readonly openFailure = signal<unknown>(null);
 
   readonly accounts = this.accountList.asReadonly();
   override readonly folders = this.folderList.asReadonly();
@@ -123,6 +151,7 @@ export class TauriMailStore extends MailStore {
   readonly messages = this.all.asReadonly();
   override readonly loaded = this.isLoaded.asReadonly();
   override readonly starting = this.isStarting.asReadonly();
+  override readonly openError = this.openFailure.asReadonly();
 
   /** Removed in the UI while a deferred command waits or runs. */
   private readonly hidden = new Set<string>();
@@ -137,13 +166,104 @@ export class TauriMailStore extends MailStore {
   /** Reloads started so far, and the newest one (see `reload`). */
   private reloads = 0;
   private latestReload: Promise<void> = Promise.resolve();
+  /** A coalesced reload waiting to run (see `MAIL_RELOAD_COALESCE_MS`). */
+  private changedTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The next load while the desktop side is still opening the store. */
+  private startingTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the current wait for the store began (`null`: not waiting). */
+  private startingSince: number | null = null;
+  private destroyed = false;
+  /** The last write command per resource (`msg:<id>`, …), so writes run in the order made. */
+  private readonly writes = new Map<string, Promise<unknown>>();
 
   constructor() {
     super();
     this.firstLoad = new Promise((resolve) => (this.firstLoadDone = resolve));
     void this.reload();
-    const unlisten = this.bridge.listen('mail://changed', () => void this.reload());
-    inject(DestroyRef).onDestroy(() => void unlisten.then((stop) => stop()));
+    const unlisten = this.bridge.listen('mail://changed', () => this.changed());
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+      if (this.changedTimer) clearTimeout(this.changedTimer);
+      if (this.startingTimer) clearTimeout(this.startingTimer);
+      void unlisten.then((stop) => stop());
+    });
+  }
+
+  /**
+   * The store is still opening: keeps "starting" and retries the load (`mail://changed` normally
+   * follows; retrying too covers an event sent before this window was listening). False once
+   * the wait has lasted `STARTING_GIVE_UP_MS`.
+   */
+  private keepWaiting(): boolean {
+    const now = Date.now();
+    this.startingSince ??= now;
+    if (now - this.startingSince >= this.giveUpMs) return false;
+    this.isStarting.set(true);
+    if (!this.destroyed && !this.startingTimer) {
+      this.startingTimer = setTimeout(() => {
+        this.startingTimer = null;
+        if (this.isStarting()) void this.reload();
+      }, STARTING_RETRY_MS);
+    }
+    return true;
+  }
+
+  private stopWaiting(): void {
+    this.startingSince = null;
+    this.isStarting.set(false);
+    if (this.startingTimer) clearTimeout(this.startingTimer);
+    this.startingTimer = null;
+  }
+
+  /** The desktop side could not open the store: asks it to try again, then waits as at start. */
+  override async retryOpen(): Promise<void> {
+    this.openFailure.set(null);
+    this.isStarting.set(true);
+    try {
+      await this.bridge.invoke('mail_retry_open');
+    } catch (error) {
+      this.isStarting.set(false);
+      this.openFailure.set(error);
+      return;
+    }
+    await this.reload();
+  }
+
+  /**
+   * Runs `command` after every earlier write on any of `keys` has settled, so two writes to the
+   * same message, draft or signature reach the desktop side in the order they were made (its
+   * commands run concurrently). Runs at once when nothing is pending on them.
+   */
+  private queued<T>(keys: readonly string[], command: () => Promise<T>): Promise<T> {
+    const pending = keys.map((k) => this.writes.get(k)).filter((p): p is Promise<unknown> => !!p);
+    const run = pending.length ? Promise.all(pending).then(command) : command();
+    const tail = run.catch(() => undefined);
+    for (const key of keys) this.writes.set(key, tail);
+    void tail.then(() => {
+      for (const key of keys) if (this.writes.get(key) === tail) this.writes.delete(key);
+    });
+    return run;
+  }
+
+  private write<T = unknown>(
+    keys: readonly string[],
+    command: string,
+    args?: Record<string, unknown>,
+  ): Promise<T> {
+    return this.queued(keys, () => this.bridge.invoke<T>(command, args));
+  }
+
+  /** `mail://changed`: one reload per burst, at most `coalesceMs` after the first event. */
+  private changed(): void {
+    if (this.coalesceMs <= 0) {
+      void this.reload();
+      return;
+    }
+    if (this.changedTimer) return;
+    this.changedTimer = setTimeout(() => {
+      this.changedTimer = null;
+      void this.reload();
+    }, this.coalesceMs);
   }
 
   override ready(): Promise<void> {
@@ -173,16 +293,20 @@ export class TauriMailStore extends MailStore {
       this.replaceAll(messages);
       this.trustedList.set((trusted ?? []).map(trustedSenderFromDto));
       this.folderList.set((folders ?? []).map(folderFromDto));
-      this.isStarting.set(false);
+      this.stopWaiting();
+      this.openFailure.set(null);
     } catch (error) {
       if (sequence !== this.reloads) return this.latestReload;
+      const code = (error as Partial<CommandError> | null)?.code;
       // Still opening the store: not loaded yet; `mail://changed` follows once it is open.
-      if ((error as Partial<CommandError> | null)?.code === MAIL_STARTING) {
-        this.isStarting.set(true);
-        return;
+      if (code === MAIL_STARTING && this.keepWaiting()) return;
+      this.stopWaiting();
+      if (code === MAIL_STARTING || (code && OPEN_FAILURES.has(code))) {
+        // Shown with a "Try again" action (`openError`), not as a toast.
+        this.openFailure.set(error);
+      } else {
+        this.toasts.show(this.i18n.t('mail.toast.readFailed', { error: this.i18n.error(error) }));
       }
-      this.isStarting.set(false);
-      this.toasts.show(this.i18n.t('mail.toast.readFailed', { error: this.i18n.error(error) }));
     }
     this.isLoaded.set(true);
     this.firstLoadDone();
@@ -217,7 +341,8 @@ export class TauriMailStore extends MailStore {
 
   /** Remembers the given messages as they are now; the result puts them back (re-adding removed ones). */
   private snapshot(ids: readonly string[]): () => void {
-    const saved = ids.map((id) => this.byId(id)).filter((m): m is Message => !!m);
+    const wanted = new Set(ids);
+    const saved = this.all().filter((m) => wanted.has(m.id));
     return () => {
       const byId = new Map(saved.map((m) => [m.id, m]));
       this.all.update((list) => {
@@ -251,7 +376,8 @@ export class TauriMailStore extends MailStore {
 
   /** Runs a follow-up command (an undo); on failure says so and reloads the truth. */
   private follow(command: string, args: Record<string, unknown>, failure: MessageKey): void {
-    this.bridge.invoke(command, args).catch((error) => {
+    const ids = (args['ids'] as readonly string[] | undefined) ?? [];
+    this.write(ids.map(msgKey), command, args).catch((error) => {
       this.toasts.show(this.failureText(failure, error));
       void this.reload();
     });
@@ -317,7 +443,7 @@ export class TauriMailStore extends MailStore {
     const restore = this.mutate(
       changed,
       (m) => ({ ...m, unread: !read }),
-      () => this.bridge.invoke('mail_mark_read', { ids: changed, read }),
+      () => this.write(changed.map(msgKey), 'mail_mark_read', { ids: changed, read }),
       read ? 'mail.failure.markRead' : 'mail.failure.markUnread',
     );
     return once(() => {
@@ -333,7 +459,7 @@ export class TauriMailStore extends MailStore {
     this.mutate(
       [id],
       (m) => ({ ...m, flagged }),
-      () => this.bridge.invoke('mail_set_flag', { id, flagged }),
+      () => this.write([msgKey(id)], 'mail_set_flag', { id, flagged }),
       'mail.failure.flag',
     );
     return flagged;
@@ -362,11 +488,15 @@ export class TauriMailStore extends MailStore {
     if (moving.length) {
       const movingIds = moving.map((m) => m.id);
       const from = new Map<FolderKey, string[]>();
-      for (const m of moving) from.set(m.folder, [...(from.get(m.folder) ?? []), m.id]);
+      for (const m of moving) {
+        const list = from.get(m.folder);
+        if (list) list.push(m.id);
+        else from.set(m.folder, [m.id]);
+      }
       const restore = this.mutate(
         movingIds,
         (m) => ({ ...m, folder: target }),
-        () => this.bridge.invoke('mail_move', { ids: movingIds, target }),
+        () => this.write(movingIds.map(msgKey), 'mail_move', { ids: movingIds, target }),
         'mail.failure.move',
       );
       undoMove = () => {
@@ -378,7 +508,7 @@ export class TauriMailStore extends MailStore {
     const undoPurge = purge.length
       ? this.deferRemoval(
           purge,
-          () => this.bridge.invoke('mail_delete_permanently', { ids: purge }),
+          () => this.write(purge.map(msgKey), 'mail_delete_permanently', { ids: purge }),
           'mail.failure.delete',
         )
       : NOTHING;
@@ -418,7 +548,8 @@ export class TauriMailStore extends MailStore {
     revert?: () => void,
   ): Undo {
     const args = { accountId, address };
-    const done = this.bridge.invoke(command, args).then(
+    const keys = [`trust:${accountId}:${address.trim().toLowerCase()}`];
+    const done = this.write(keys, command, args).then(
       () => this.reload(),
       (error) => {
         revert?.();
@@ -427,7 +558,7 @@ export class TauriMailStore extends MailStore {
     );
     return once(() => {
       void done.then(() =>
-        this.bridge.invoke(opposite, args).then(
+        this.write(keys, opposite, args).then(
           () => this.reload(),
           (error) => {
             this.toasts.show(this.failureText('mail.failure.undo', error));
@@ -489,7 +620,7 @@ export class TauriMailStore extends MailStore {
       this.local.set(id, optimistic);
       this.all.update((list) => [...list, optimistic]);
     }
-    this.bridge.invoke<MessageDto>('mail_save_draft', { draft: this.wire(draft) }).then(
+    this.write<MessageDto>([msgKey(id)], 'mail_save_draft', { draft: this.wire(draft) }).then(
       (dto) => this.settleLocal(id, dto),
       (error) => {
         this.local.delete(id);
@@ -502,9 +633,12 @@ export class TauriMailStore extends MailStore {
 
   override async persistDraft(draft: Draft): Promise<string> {
     try {
-      const dto = await this.bridge.invoke<MessageDto>('mail_save_draft', {
-        draft: this.wire(draft),
-      });
+      const wire = this.wire(draft);
+      const dto = await this.write<MessageDto>(
+        wire.draftId ? [msgKey(wire.draftId)] : [],
+        'mail_save_draft',
+        { draft: wire },
+      );
       const saved = messageFromDto(dto);
       this.all.update((list) => [...list.filter((m) => m.id !== saved.id), saved]);
       return saved.id;
@@ -515,7 +649,7 @@ export class TauriMailStore extends MailStore {
   }
 
   override draftContent(id: string): Promise<DraftContent> {
-    return this.bridge.invoke<DraftContent>('mail_draft', { id });
+    return this.write<DraftContent>([msgKey(id)], 'mail_draft', { id });
   }
 
   override async loadSignatures(): Promise<SignatureSet> {
@@ -525,20 +659,24 @@ export class TauriMailStore extends MailStore {
   }
 
   override async saveSignature(input: SignatureInput): Promise<Signature> {
-    const saved = await this.bridge.invoke<Signature>('mail_save_signature', {
-      signature: input,
-    });
+    const saved = await this.write<Signature>(
+      input.id ? [`signature:${input.id}`] : [],
+      'mail_save_signature',
+      { signature: input },
+    );
     this.signatureState.update((set) => withSaved(set, saved));
     return saved;
   }
 
   override async deleteSignature(id: string): Promise<void> {
-    await this.bridge.invoke('mail_delete_signature', { id });
+    await this.write([`signature:${id}`], 'mail_delete_signature', { id });
     this.signatureState.update((set) => withoutSignature(set, id));
   }
 
   override async setSignatureDefaults(defaults: SignatureDefaults): Promise<void> {
-    await this.bridge.invoke('mail_set_signature_defaults', { defaults });
+    await this.write([`signature-defaults:${defaults.accountId}`], 'mail_set_signature_defaults', {
+      defaults,
+    });
     this.signatureState.update((set) => withDefaults(set, defaults));
   }
 
@@ -574,7 +712,7 @@ export class TauriMailStore extends MailStore {
     }
     return this.deferRemoval(
       [id],
-      () => this.bridge.invoke('mail_discard_draft', { id }),
+      () => this.write([msgKey(id)], 'mail_discard_draft', { id }),
       'mail.failure.discardDraft',
     );
   }
@@ -604,7 +742,9 @@ export class TauriMailStore extends MailStore {
     let waiting = true;
     const timer = setTimeout(() => {
       waiting = false;
-      this.bridge.invoke<MessageDto | null>('mail_send', { draft: wire }).then(
+      this.write<MessageDto | null>(draftId ? [msgKey(draftId)] : [], 'mail_send', {
+        draft: wire,
+      }).then(
         (dto) => {
           if (draftId) this.hidden.delete(draftId);
           if (dto) {

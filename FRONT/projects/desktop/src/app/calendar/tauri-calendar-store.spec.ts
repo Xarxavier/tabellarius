@@ -53,6 +53,7 @@ describe('TauriCalendarStore', () => {
       ],
     });
     const store = TestBed.inject(CalendarStore);
+    store.ensureRange(TEST_NOW, TEST_NOW);
     await settle();
     return store;
   }
@@ -67,7 +68,21 @@ describe('TauriCalendarStore', () => {
 
   afterEach(() => TestBed.inject(ToastService).clear());
 
-  it('loads a window around today', async () => {
+  it('loads nothing until a view asks for dates', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: TauriBridge, useValue: bridge },
+        { provide: CalendarStore, useClass: TauriCalendarStore },
+        { provide: CLOCK, useValue: () => TEST_NOW },
+      ],
+    });
+    TestBed.inject(CalendarStore);
+    bridge.emit('calendar://changed');
+    await settle();
+    expect(bridge.callsOf('calendar_load')).toEqual([]);
+  });
+
+  it('loads a window around the first dates asked for', async () => {
     const store = await setUp();
     const [args] = bridge.callsOf('calendar_load');
     expect(new Date(args!['from'] as string).getTime()).toBe(TEST_NOW.getTime() - 60 * DAY_MS);

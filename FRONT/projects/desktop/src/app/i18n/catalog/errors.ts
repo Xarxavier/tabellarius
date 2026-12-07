@@ -33,6 +33,7 @@ export const errorsEn = {
   'error.tabMailStoreInUse':
     'Another Tabellarius window is using your mail. Close it, then start Tabellarius again.',
   'error.tabMailUpdating': 'Tabellarius is restarting to finish the update.',
+  'error.tabMailOpenFailed': 'Tabellarius could not open your mail.',
   'error.tabSignInUnavailable': 'Sign-in is not available yet.',
 } as const satisfies Catalog;
 
@@ -66,5 +67,6 @@ export const errorsEs: Translation<typeof errorsEn> = {
   'error.tabMailStoreInUse':
     'Otra ventana de Tabellarius está usando su correo. Ciérrela y vuelva a iniciar Tabellarius.',
   'error.tabMailUpdating': 'Tabellarius se está reiniciando para terminar la actualización.',
+  'error.tabMailOpenFailed': 'Tabellarius no ha podido abrir su correo.',
   'error.tabSignInUnavailable': 'El inicio de sesión aún no está disponible.',
 };

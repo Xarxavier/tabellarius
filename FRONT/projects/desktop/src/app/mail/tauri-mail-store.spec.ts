@@ -9,7 +9,12 @@ import { MailActions } from './mail-actions';
 import { CLOCK, Draft, MailStore, SYNC_DURATION_MS } from './mail-store';
 import { Message } from './models';
 import { SecurityAssessment } from './security';
-import { TauriMailStore, UNDO_WINDOW_MS } from './tauri-mail-store';
+import {
+  MAIL_RELOAD_COALESCE_MS,
+  STARTING_GIVE_UP_MS,
+  TauriMailStore,
+  UNDO_WINDOW_MS,
+} from './tauri-mail-store';
 
 const UNDO_MS = 20;
 const settle = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -84,6 +89,7 @@ describe('TauriMailStore', () => {
         { provide: UNDO_WINDOW_MS, useValue: UNDO_MS },
         { provide: SYNC_DURATION_MS, useValue: 0 },
         { provide: CLOCK, useValue: () => TEST_NOW },
+        { provide: MAIL_RELOAD_COALESCE_MS, useValue: 0 },
       ],
     });
     const store = TestBed.inject(MailStore);
@@ -122,6 +128,7 @@ describe('TauriMailStore', () => {
         { provide: TauriBridge, useValue: bridge },
         { provide: MailStore, useClass: TauriMailStore },
         { provide: CLOCK, useValue: () => TEST_NOW },
+        { provide: MAIL_RELOAD_COALESCE_MS, useValue: 0 },
       ],
     });
     const store = TestBed.inject(MailStore);
@@ -226,6 +233,8 @@ describe('TauriMailStore', () => {
     undo();
     undo();
     expect(byId(store, 'm1')!.folder).toBe('inbox');
+    // The move back is sent once the move itself has settled (writes keep their order).
+    await settle();
     expect(bridge.callsOf('mail_move')).toEqual([
       { ids: ['m1'], target: 'archive' },
       { ids: ['m1'], target: 'inbox' },
@@ -446,6 +455,25 @@ describe('TauriMailStore', () => {
     await settle();
     expect(byId(store, 'm9')?.subject).toBe('Arrived by itself');
     expect(bridge.callsOf('mail_sync')).toEqual([]);
+  });
+
+  it('answers a burst of change events with one reload', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: TauriBridge, useValue: bridge },
+        { provide: MailStore, useClass: TauriMailStore },
+        { provide: CLOCK, useValue: () => TEST_NOW },
+        { provide: MAIL_RELOAD_COALESCE_MS, useValue: 20 },
+      ],
+    });
+    const store = TestBed.inject(MailStore);
+    await store.ready();
+    const before = bridge.callsOf('mail_messages').length;
+    messages = [message({ id: 'm5', subject: 'Burst' })];
+    for (let i = 0; i < 5; i++) bridge.emit('mail://changed');
+    await settle(40);
+    expect(bridge.callsOf('mail_messages').length).toBe(before + 1);
+    expect(store.messages().map((m) => m.id)).toEqual(['m5']);
   });
 
   it('keeps the newest list when background reloads answer out of order', async () => {
@@ -829,5 +857,192 @@ describe('TauriMailStore', () => {
       expect(store.trustedSenders().map((t) => t.address)).toEqual(['ana@example.com']);
       expect(toastTexts().some((t) => t.includes('Disk full'))).toBe(true);
     });
+  });
+});
+
+describe('TauriMailStore while the desktop side opens the store', () => {
+  let bridge: FakeTauriBridge;
+  let opening: boolean;
+
+  function create(giveUpMs = 60_000): MailStore {
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: TauriBridge, useValue: bridge },
+        { provide: MailStore, useClass: TauriMailStore },
+        { provide: CLOCK, useValue: () => TEST_NOW },
+        { provide: MAIL_RELOAD_COALESCE_MS, useValue: 0 },
+        { provide: STARTING_GIVE_UP_MS, useValue: giveUpMs },
+      ],
+    });
+    return TestBed.inject(MailStore);
+  }
+
+  beforeEach(() => {
+    bridge = new FakeTauriBridge();
+    opening = true;
+    bridge.handlers['mail_accounts'] = () => {
+      if (opening) throw { code: 'tabMailStarting', message: 'Still opening' };
+      return [account()];
+    };
+    bridge.handlers['mail_messages'] = () => [message()];
+  });
+
+  afterEach(() => TestBed.inject(ToastService).clear());
+
+  it('loads by retrying even when the open event was missed, then stops retrying', async () => {
+    const store = create();
+    await settle();
+    expect(store.starting()).toBe(true);
+    opening = false;
+    await store.ready();
+    expect(store.starting()).toBe(false);
+    expect(store.messages().map((m) => m.id)).toEqual(['m1']);
+    const calls = bridge.callsOf('mail_accounts').length;
+    await settle(600);
+    expect(bridge.callsOf('mail_accounts').length).toBe(calls);
+  });
+
+  it('stops retrying on another error and offers to try again', async () => {
+    const store = create();
+    await settle();
+    bridge.handlers['mail_accounts'] = () => {
+      throw { code: 'tabMailOpenFailed', message: 'Tabellarius could not open your mail.' };
+    };
+    await settle(600);
+    expect(store.starting()).toBe(false);
+    expect((store.openError() as { code: string }).code).toBe('tabMailOpenFailed');
+    expect(toastTexts()).toEqual([]);
+    const calls = bridge.callsOf('mail_accounts').length;
+    await settle(600);
+    expect(bridge.callsOf('mail_accounts').length).toBe(calls);
+
+    // "Try again": the desktop side opens it this time.
+    bridge.handlers['mail_accounts'] = () => [account()];
+    await store.retryOpen();
+    expect(bridge.callsOf('mail_retry_open')).toEqual([{}]);
+    expect(store.openError()).toBeNull();
+    expect(store.accounts().map((a) => a.id)).toEqual(['a1']);
+  });
+
+  it('gives up waiting after the limit instead of spinning forever', async () => {
+    const store = create(0);
+    await settle();
+    expect(store.starting()).toBe(false);
+    expect((store.openError() as { code: string }).code).toBe('tabMailStarting');
+  });
+
+  it('stops retrying once destroyed', async () => {
+    create();
+    await settle();
+    const calls = bridge.callsOf('mail_accounts').length;
+    TestBed.resetTestingModule();
+    await settle(600);
+    expect(bridge.callsOf('mail_accounts').length).toBe(calls);
+  });
+
+  const toastTexts = () =>
+    TestBed.inject(ToastService)
+      .toasts()
+      .map((t) => t.message);
+});
+
+describe('TauriMailStore writes', () => {
+  let bridge: FakeTauriBridge;
+  let messages: MessageDto[];
+
+  async function create(coalesceMs = 0): Promise<MailStore> {
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: TauriBridge, useValue: bridge },
+        { provide: MailStore, useClass: TauriMailStore },
+        { provide: CLOCK, useValue: () => TEST_NOW },
+        { provide: UNDO_WINDOW_MS, useValue: UNDO_MS },
+        { provide: MAIL_RELOAD_COALESCE_MS, useValue: coalesceMs },
+      ],
+    });
+    const store = TestBed.inject(MailStore);
+    await store.ready();
+    return store;
+  }
+
+  /** Answers of a command, released one by one by the test. */
+  function held(command: string): ((value: unknown) => void)[] {
+    const answers: ((value: unknown) => void)[] = [];
+    bridge.handlers[command] = () => new Promise((resolve) => answers.push(resolve));
+    return answers;
+  }
+
+  beforeEach(() => {
+    bridge = new FakeTauriBridge();
+    messages = [message({ id: 'd1', folder: 'drafts', bodyLoaded: true, draftText: 'v0' })];
+    bridge.handlers['mail_accounts'] = () => [account()];
+    bridge.handlers['mail_messages'] = () => messages;
+  });
+
+  afterEach(() => TestBed.inject(ToastService).clear());
+
+  it('sends two saves of the same draft one after the other, in order', async () => {
+    const store = await create();
+    const answers = held('mail_save_draft');
+    store.saveDraft({ ...DRAFT, draftId: 'd1', text: 'first' });
+    store.saveDraft({ ...DRAFT, draftId: 'd1', text: 'second' });
+    await settle();
+    expect(bridge.callsOf('mail_save_draft').length).toBe(1);
+    answers[0]!(message({ id: 'd1', folder: 'drafts', bodyLoaded: true, draftText: 'first' }));
+    await settle();
+    const texts = bridge
+      .callsOf('mail_save_draft')
+      .map((a) => (a['draft'] as { text: string }).text);
+    expect(texts).toEqual(['first', 'second']);
+    answers[1]!(message({ id: 'd1', folder: 'drafts', bodyLoaded: true, draftText: 'second' }));
+    await settle();
+    expect(store.messages().find((m) => m.id === 'd1')?.draftText).toBe('second');
+  });
+
+  it('discards a draft only after its pending save', async () => {
+    const store = await create();
+    const answers = held('mail_save_draft');
+    store.saveDraft({ ...DRAFT, draftId: 'd1', text: 'last words' });
+    store.discardDraft('d1');
+    await settle(UNDO_MS + 10);
+    expect(bridge.callsOf('mail_discard_draft')).toEqual([]);
+    answers[0]!(message({ id: 'd1', folder: 'drafts', bodyLoaded: true }));
+    await settle();
+    expect(bridge.calls.map((c) => c.command).filter((c) => c.startsWith('mail_save') || c.startsWith('mail_discard'))).toEqual([
+      'mail_save_draft',
+      'mail_discard_draft',
+    ]);
+  });
+
+  it('keeps flag changes of one message in order', async () => {
+    messages = [message()];
+    const store = await create();
+    const answers = held('mail_set_flag');
+    store.toggleFlag('m1');
+    store.toggleFlag('m1');
+    await settle();
+    expect(bridge.callsOf('mail_set_flag')).toEqual([{ id: 'm1', flagged: true }]);
+    answers[0]!(undefined);
+    await settle();
+    expect(bridge.callsOf('mail_set_flag')).toEqual([
+      { id: 'm1', flagged: true },
+      { id: 'm1', flagged: false },
+    ]);
+  });
+
+  it('a change event during a reload is not lost', async () => {
+    messages = [message()];
+    const store = await create(10);
+    const answers = held('mail_messages');
+    bridge.emit('mail://changed');
+    await settle(20);
+    expect(answers.length).toBe(1);
+    bridge.emit('mail://changed');
+    await settle(20);
+    expect(answers.length).toBe(2);
+    answers[0]!([message({ id: 'm3' })]);
+    answers[1]!([message({ id: 'm4' })]);
+    await settle();
+    expect(store.messages().map((m) => m.id)).toEqual(['m4']);
   });
 });

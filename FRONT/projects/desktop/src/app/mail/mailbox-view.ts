@@ -1,7 +1,7 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
 
 import { CLOCK, MailStore } from './mail-store';
-import { badgeCount, inScope, listRows, visibleMessages } from './mail-queries';
+import { countsTowardBadge, inScope, listRows, visibleMessages } from './mail-queries';
 import { FolderKey, isRoleFolder, Message, Scope } from './models';
 
 /**
@@ -41,8 +41,23 @@ export class MailboxView {
       : null;
   });
 
+  /**
+   * Every badge count at once (`scope|folder` → count), recomputed only when the mailbox
+   * changes: the dock and folder pane ask for many badges on every render.
+   */
+  private readonly badges = computed(() => {
+    const counts = new Map<string, number>();
+    const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+    for (const m of this.store.messages()) {
+      if (!countsTowardBadge(m)) continue;
+      add(`all|${m.folder}`);
+      add(`${m.accountId}|${m.folder}`);
+    }
+    return counts;
+  });
+
   badge(scope: Scope, folder: FolderKey): number {
-    return badgeCount(this.store.messages(), scope, folder);
+    return this.badges().get(`${scope}|${folder}`) ?? 0;
   }
 
   isChecked(id: string): boolean {

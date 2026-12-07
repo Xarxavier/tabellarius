@@ -33,6 +33,7 @@ import { KeyboardService } from './shell/keyboard.service';
 import { buildPaletteEntries, PaletteCommand } from './shell/palette-items';
 import { Settings } from './shell/settings';
 import { MailNotifications } from './shell/mail-notifications.service';
+import { MailOpenBanner } from './shell/mail-open-banner';
 import { ShellState } from './shell/shell-state';
 import { SnapMaximize } from './shell/snap-maximize';
 import { SyncOverlay } from './shell/sync-overlay';
@@ -59,6 +60,7 @@ const FIRST_SYNC_DELAY_MS = 350;
     Dock,
     Icon,
     LockScreen,
+    MailOpenBanner,
     FolderTree,
     MessageList,
     ReadingSheet,
@@ -177,6 +179,8 @@ export class App {
     if (this.vault.state() === 'locked' || this.shell.paletteOpen()) return;
     this.paletteOpener = document.activeElement as HTMLElement | null;
     this.paletteQuery.set('');
+    // The palette searches upcoming events too.
+    this.calendar.activate();
     this.shell.paletteOpen.set(true);
   }
 

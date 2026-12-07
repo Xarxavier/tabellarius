@@ -70,19 +70,27 @@ export function badgeCount(messages: readonly Message[], scope: Scope, folder: F
   return n;
 }
 
+/**
+ * The lowercased text a filter searches, per message object (messages are immutable: a change
+ * is a new object), so typing in the filter does not rebuild it for the whole mailbox.
+ */
+const haystacks = new WeakMap<Message, string>();
+
+function haystackOf(message: Message): string {
+  let haystack = haystacks.get(message);
+  if (haystack === undefined) {
+    haystack = [message.subject, message.from.name, message.from.email, message.to, previewText(message.body)]
+      .join(' ')
+      .toLowerCase();
+    haystacks.set(message, haystack);
+  }
+  return haystack;
+}
+
 export function matchesFilter(message: Message, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  const haystack = [
-    message.subject,
-    message.from.name,
-    message.from.email,
-    message.to,
-    previewText(message.body),
-  ]
-    .join(' ')
-    .toLowerCase();
-  return haystack.includes(q);
+  return haystackOf(message).includes(q);
 }
 
 /** Messages shown in the list: scope + folder + filter, newest first. */

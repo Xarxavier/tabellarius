@@ -268,3 +268,11 @@
   letter-spacing: 0.04em;
   opacity: 0.8;
 }
+
+/* A lazily loaded section that could not be loaded (see the @defer blocks in app.html). */
+.defer-error {
+  align-self: center;
+  justify-self: center;
+  padding: 16px;
+  color: var(--hud-text-2);
+}

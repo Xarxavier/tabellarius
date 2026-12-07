@@ -127,6 +127,8 @@ pub struct Updater {
     installer: Arc<dyn Installer>,
     sink: Arc<dyn StatusSink>,
     inner: Mutex<Inner>,
+    /// The start-up removal of the work folder, joined before a download uses that folder.
+    start_up_clean_up: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Updater {
@@ -149,6 +151,7 @@ impl Updater {
                 available: None,
                 phase: Phase::Idle,
             }),
+            start_up_clean_up: Mutex::new(None),
         })
     }
 
@@ -198,6 +201,36 @@ impl Updater {
     /// Removes what an earlier update left behind (the work folder).
     pub fn clean_up(&self) {
         let _ = std::fs::remove_dir_all(self.work_dir());
+    }
+
+    /// [`Updater::clean_up`] on a background thread (start-up: it can take a while and never
+    /// delays the window). A download first waits for it (`wait_for_start_up_clean_up`), so the
+    /// two never work on the folder at the same time.
+    pub fn clean_up_in_background(self: &Arc<Self>) {
+        let updater = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("update-clean-up".into())
+            .spawn(move || updater.clean_up());
+        match spawned {
+            Ok(handle) => {
+                *self
+                    .start_up_clean_up
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(handle);
+            }
+            Err(_) => self.clean_up(),
+        }
+    }
+
+    async fn wait_for_start_up_clean_up(&self) {
+        let handle = self
+            .start_up_clean_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(handle) = handle {
+            let _ = tokio::task::spawn_blocking(move || handle.join()).await;
+        }
     }
 
     /// Shows a start-up recovery that could not undo an interrupted update.
@@ -379,6 +412,7 @@ impl Updater {
             .ok_or_else(|| UpdateError::new(codes::NOT_AVAILABLE, "No update address"))?;
         let zip_url = manifest.download_url(url)?;
         let work = self.work_dir();
+        self.wait_for_start_up_clean_up().await;
         let _ = std::fs::remove_dir_all(&work);
         if self
             .installer

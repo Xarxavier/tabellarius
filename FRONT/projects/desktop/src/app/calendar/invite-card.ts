@@ -151,6 +151,11 @@ export class InviteCard {
   private readonly toasts = inject(ToastService);
   private readonly i18n = inject(I18n);
 
+  constructor() {
+    // The answer and conflicts come from the calendar: load it now.
+    this.view.activate();
+  }
+
   protected readonly parsed = computed(() => parseInvite(this.message().invite ?? ''));
   protected readonly flagged = computed(() => isFlaggedBySecurity(this.message()));
 

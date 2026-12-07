@@ -111,14 +111,37 @@
 <!-- A newer version of the app (portable install): Update now / Later. -->
 <tab-update-banner />
 
+<!-- The mail store could not be opened: why, and "Try again". -->
+<tab-mail-open-banner />
+
 <div class="stage" [class.assist-on]="shell.assistantOpen()">
   <tab-dock (toggleSettings)="toggleSettings()" (lock)="lockVault()" />
+  <!-- Settings, the add-account flow, the calendar, the assistant and the event sheet load on
+       first use (kept out of the initial bundle; the mail view is what a start shows). -->
   @if (shell.settingsOpen()) {
-    <tab-settings (back)="toggleSettings()" (lock)="lockVault()" />
+    @defer (on immediate) {
+      <tab-settings (back)="toggleSettings()" (lock)="lockVault()" />
+    } @placeholder {
+      <div class="defer-slot" aria-hidden="true"></div>
+    } @error {
+      <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
+    }
   } @else if (shell.addingAccount()) {
-    <tab-add-accounts (done)="accountsDone()" />
+    @defer (on immediate) {
+      <tab-add-accounts (done)="accountsDone()" />
+    } @placeholder {
+      <div class="defer-slot" aria-hidden="true"></div>
+    } @error {
+      <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
+    }
   } @else if (shell.module() === 'calendar') {
-    <tab-calendar-page />
+    @defer (on immediate) {
+      <tab-calendar-page />
+    } @placeholder {
+      <div class="defer-slot" aria-hidden="true"></div>
+    } @error {
+      <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
+    }
   } @else {
     @if (shell.folderPaneOpen()) {
       <tab-folder-tree />
@@ -138,7 +161,13 @@
     }
   }
   @if (shell.assistantOpen()) {
-    <tab-assistant-panel (collapse)="setAssistant(false)" />
+    @defer (on immediate) {
+      <tab-assistant-panel (collapse)="setAssistant(false)" />
+    } @placeholder {
+      <div class="defer-slot" aria-hidden="true"></div>
+    } @error {
+      <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
+    }
   } @else {
     <button
       #orb
@@ -155,13 +184,20 @@
   }
 </div>
 
-@if (sync.syncing()) {
+<!-- Only while there is no mail to show yet; other syncs show just the title-bar pill. -->
+@if (sync.blocking()) {
   <tab-sync-overlay />
 }
 
 @if (calendar.editor(); as editorRequest) {
   @for (r of [editorRequest]; track r) {
-    <tab-event-editor [request]="r" />
+    @defer (on immediate) {
+      <tab-event-editor [request]="r" />
+    } @placeholder {
+      <div class="defer-slot" aria-hidden="true"></div>
+    } @error {
+      <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
+    }
   }
 }
 
