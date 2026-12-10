@@ -1,6 +1,7 @@
 /*
  * Global primitives of the "Glass HUD" design: glass surfaces, holographic edge, buttons,
- * badges, chips, kbd, icons, progress bar, backdrop. Desktop app only.
+ * toolbar buttons, chips, kbd, icons, progress bar. Desktop app only (the animated background
+ * is the shell's tab-backdrop component).
  */
 
 *,
@@ -119,13 +120,13 @@ a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-height: 38px;
-  padding: 0 16px;
-  border-radius: var(--hud-radius-m);
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
   border: 1px solid transparent;
   font-family: var(--hud-font-ui);
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -156,12 +157,12 @@ a {
 }
 
 .btn-ghost {
-  background: var(--hud-tint);
-  border-color: var(--hud-line-2);
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.1);
 }
 
 .btn-ghost:hover:not(:disabled) {
-  background: rgba(150, 180, 255, 0.12);
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .btn-quiet {
@@ -231,6 +232,80 @@ a {
 .chip:hover {
   color: var(--hud-text);
   border-color: color-mix(in srgb, var(--hud-accent-1) 45%, transparent);
+}
+
+/*
+ * Uniform toolbar button: every one the same 32 x 32 box, the same 16 px stroke icon, border,
+ * fill, hover and pressed state (title bar, reading pane, list and calendar headers).
+ */
+.tool-btn {
+  position: relative;
+  width: var(--hud-tb);
+  height: var(--hud-tb);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--hud-tb-line);
+  background: var(--hud-tb-fill);
+  color: #c9cdd8;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.tool-btn:hover:not(:disabled) {
+  background: var(--hud-tb-hover);
+  color: #fff;
+}
+
+.tool-btn:active:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.tool-btn[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--scope-accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--scope-accent) 50%, transparent);
+  color: color-mix(in srgb, var(--scope-accent) 65%, #fff);
+}
+
+.tool-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* 24-unit icons drawn at 16 px: a thicker stroke keeps the 1.6 px line of the toolbar set. */
+.tool-btn .ico {
+  width: var(--hud-tb-icon);
+  height: var(--hud-tb-icon);
+  stroke-width: 2.3;
+}
+
+.tool-btn.primary {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--hud-accent-1) 30%, transparent),
+    color-mix(in srgb, var(--hud-accent-2) 30%, transparent)
+  );
+  border-color: color-mix(in srgb, var(--hud-accent-1) 45%, transparent);
+  color: #c9fbf3;
+}
+
+.tool-btn.primary:hover {
+  filter: brightness(1.15);
+}
+
+/* Separator between toolbar groups. */
+.sep-v {
+  width: 1px;
+  height: 20px;
+  flex: none;
+  margin: 0 2px;
+  background: var(--hud-tb-line);
 }
 
 kbd {
@@ -320,94 +395,11 @@ kbd {
   vertical-align: 1px;
 }
 
-/* ---------- Space backdrop (CSS only) ---------- */
-.space {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  overflow: hidden;
-  pointer-events: none;
-  background:
-    radial-gradient(
-      ellipse 45% 38% at 10% 0%,
-      color-mix(in srgb, var(--hud-accent-1) 7%, transparent),
-      transparent 70%
-    ),
-    radial-gradient(
-      ellipse 45% 42% at 96% 100%,
-      color-mix(in srgb, var(--hud-accent-2) 8%, transparent),
-      transparent 70%
-    ),
-    radial-gradient(ellipse 120% 90% at 50% 38%, #0b1330 0%, #060a18 55%, #03050c 100%);
-}
-
-.space .stars {
-  position: absolute;
-  inset: -340px;
-  opacity: 0.55;
-  will-change: transform;
-  background-image:
-    radial-gradient(1px 1px at 23px 41px, rgba(220, 235, 255, 0.8) 50%, transparent 52%),
-    radial-gradient(1px 1px at 141px 97px, rgba(220, 235, 255, 0.6) 50%, transparent 52%),
-    radial-gradient(1.5px 1.5px at 77px 163px, rgba(200, 225, 255, 0.7) 50%, transparent 52%),
-    radial-gradient(1px 1px at 189px 13px, rgba(220, 235, 255, 0.5) 50%, transparent 52%),
-    radial-gradient(1px 1px at 5px 120px, rgba(220, 235, 255, 0.45) 50%, transparent 52%),
-    radial-gradient(1px 1px at 112px 188px, rgba(220, 235, 255, 0.55) 50%, transparent 52%);
-  background-size: 210px 210px;
-  animation: hud-drift 200s linear infinite;
-}
-
-.space .stars.far {
-  opacity: 0.3;
-  background-size: 330px 330px;
-  animation: hud-drift-far 320s linear infinite;
-}
-
-.space .floor {
-  position: absolute;
-  left: -25%;
-  right: -25%;
-  bottom: -6%;
-  height: 52%;
-  opacity: 0.45;
-  background-image:
-    linear-gradient(rgba(120, 160, 255, 0.11) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(120, 160, 255, 0.11) 1px, transparent 1px);
-  background-size: 64px 64px;
-  transform: perspective(700px) rotateX(64deg);
-  transform-origin: bottom;
-  -webkit-mask-image: linear-gradient(to top, #000 0%, transparent 70%);
-  mask-image: linear-gradient(to top, #000 0%, transparent 70%);
-}
-
-.space .vignette {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(ellipse 80% 75% at 50% 45%, transparent 55%, rgba(0, 0, 0, 0.6) 100%);
-}
-
-/* Star drift off (setting) */
-:root[data-still] .space .stars {
-  animation: none;
-}
-
 /* Window hidden or minimized: pause every animation, nothing to paint. */
 :root[data-window-hidden] *,
 :root[data-window-hidden] *::before,
 :root[data-window-hidden] *::after {
   animation-play-state: paused !important;
-}
-
-@keyframes hud-drift {
-  to {
-    transform: translate3d(-210px, -105px, 0);
-  }
-}
-
-@keyframes hud-drift-far {
-  to {
-    transform: translate3d(-330px, -165px, 0);
-  }
 }
 
 @keyframes hud-shimmer {
@@ -443,7 +435,7 @@ kbd {
   }
 }
 
-/* ---------- Tooltips (dock) ---------- */
+/* ---------- Tooltips (toolbar) ---------- */
 [data-tip] {
   position: relative;
 }

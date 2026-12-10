@@ -6,6 +6,7 @@ import {
   OnInit,
   output,
   signal,
+  WritableSignal,
 } from '@angular/core';
 import { Badge, Icon, ToastService } from '@tab/ui';
 
@@ -29,7 +30,16 @@ import { MailStore } from '../mail/mail-store';
 import { SignatureSettings } from '../mail/signatures/signature-settings';
 import { Account, isFlaggedBySecurity, TrustedSender } from '../mail/models';
 import { Vault } from '../vault/vault';
-import { Accent, ACCENTS, Appearance, Density } from './appearance';
+import {
+  Accent,
+  ACCENTS,
+  Appearance,
+  BACKGROUND_VARIANTS,
+  BackgroundVariant,
+  Density,
+  INTENSITY_RANGE,
+  PANEL_OPACITY_RANGE,
+} from './appearance';
 import { MailNotifications } from './mail-notifications.service';
 import { SecurityLevel, ShellState } from './shell-state';
 import { UpdateService } from './update.service';
@@ -45,7 +55,7 @@ interface TrustedRow {
   selector: 'tab-settings',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [Badge, Icon, SignatureSettings, TPipe],
-  host: { class: 'glass', role: 'region', '[attr.aria-label]': 'regionLabel()' },
+  host: { role: 'region', '[attr.aria-label]': 'regionLabel()' },
   templateUrl: './settings.html',
   styleUrl: './settings.css',
 })
@@ -105,6 +115,9 @@ export class Settings implements OnInit {
   readonly lock = output<void>();
 
   protected readonly accents = ACCENTS;
+  protected readonly backgrounds = BACKGROUND_VARIANTS;
+  protected readonly intensityRange = INTENSITY_RANGE;
+  protected readonly opacityRange = PANEL_OPACITY_RANGE;
   protected readonly levels: { id: SecurityLevel; title: MessageKey; text: MessageKey }[] = [
     { id: 'relaxed', title: 'settings.level.relaxed', text: 'settings.level.relaxedText' },
     { id: 'balanced', title: 'settings.level.balanced', text: 'settings.level.balancedText' },
@@ -163,8 +176,22 @@ export class Settings implements OnInit {
     this.appearance.glow.set(Number((event.target as HTMLInputElement).value));
   }
 
-  protected setDrift(event: Event): void {
-    this.appearance.starDrift.set((event.target as HTMLInputElement).checked);
+  protected setMotion(event: Event): void {
+    this.appearance.motion.set((event.target as HTMLInputElement).checked);
+  }
+
+  protected setFlag(setting: WritableSignal<boolean>, event: Event): void {
+    setting.set((event.target as HTMLInputElement).checked);
+  }
+
+  /** A slider: the value is already within the input's min/max. */
+  protected setRange(setting: WritableSignal<number>, event: Event): void {
+    const value = Number((event.target as HTMLInputElement).value);
+    if (Number.isFinite(value)) setting.set(value);
+  }
+
+  protected backgroundLabel(variant: BackgroundVariant): MessageKey {
+    return `settings.background.${variant}`;
   }
 
   async ngOnInit(): Promise<void> {

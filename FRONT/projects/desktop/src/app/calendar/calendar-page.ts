@@ -17,7 +17,7 @@ import { offsetMinutes } from './tz';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [AgendaList, Icon, MiniMonth, MonthGrid, TimeGrid, TPipe],
   template: `
-    <aside class="rail glass" [attr.aria-label]="'cal.calendars' | t">
+    <aside class="rail" [attr.aria-label]="'cal.calendars' | t">
       <button class="btn btn-primary new" type="button" (click)="newEvent()"><tab-icon name="plus" />{{ 'cal.newEvent' | t }}</button>
       <tab-mini-month />
       <div class="cals">
@@ -39,12 +39,12 @@ import { offsetMinutes } from './tz';
       </div>
     </aside>
 
-    <section class="main glass" aria-labelledby="cal-title">
+    <section class="main" aria-labelledby="cal-title">
       <header class="cal-head">
         <div class="nav">
           <button class="btn btn-ghost" type="button" (click)="view.goToday()">{{ 'cal.today' | t }}</button>
-          <button class="icon-btn" type="button" [attr.aria-label]="'cal.previous' | t" (click)="view.page(-1)"><tab-icon name="chevLeft" /></button>
-          <button class="icon-btn" type="button" [attr.aria-label]="'cal.next' | t" (click)="view.page(1)"><tab-icon name="chevRight" /></button>
+          <button class="tool-btn" type="button" [attr.aria-label]="'cal.previous' | t" [title]="'cal.previous' | t" (click)="view.page(-1)"><tab-icon name="chevLeft" /></button>
+          <button class="tool-btn" type="button" [attr.aria-label]="'cal.next' | t" [title]="'cal.next' | t" (click)="view.page(1)"><tab-icon name="chevRight" /></button>
           <h1 id="cal-title" aria-live="polite">{{ view.title() }}</h1>
         </div>
         <span class="tz mono" [title]="'cal.timesShownIn' | t: { tz: view.displayTz() }">{{ tzLabel() }}</span>

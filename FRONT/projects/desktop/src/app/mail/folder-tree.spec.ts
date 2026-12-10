@@ -1,14 +1,15 @@
+import { WritableSignal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 
 import { I18n } from '../i18n';
-import { Dock } from '../shell/dock';
-import { ShellState } from '../shell/shell-state';
+import { Appearance } from '../shell/appearance';
 import { setUp, testProviders } from '../testing';
 import { InMemoryMailStore } from '../testing/in-memory-mail-store';
-import { FolderTree } from './folder-tree';
+import { FolderTree, monogram } from './folder-tree';
 import { FolderNode, folderTree, treeRows } from './mail-queries';
 import { MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
+import { Folder } from './models';
 
 const t = (key: string) =>
   key === 'mail.tree.favorites' ? 'Favorites' : key.replace('mail.folder.', '');
@@ -173,36 +174,98 @@ describe('FolderTree', () => {
     expect(item('fav:inbox')!.getAttribute('aria-current')).toBeNull();
   });
 
-  it('speaks Spanish and remembers when the pane is hidden', async () => {
+  it('expands and collapses an account with folders, remembering it, without opening it', async () => {
+    const { fixture, item } = await render();
+    const view = TestBed.inject(MailboxView);
+    const before = [view.scope(), view.folder()];
+    expect(item('acc:work')!.getAttribute('aria-expanded')).toBe('true');
+    expect(item('work:inbox')).not.toBeNull();
+
+    item('acc:work')!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(item('acc:work')!.getAttribute('aria-expanded')).toBe('false');
+    expect(item('work:inbox')).toBeNull();
+    expect(JSON.parse(localStorage.getItem('tabellarius.folderTree.toggled')!)).toContain(
+      'acc:work',
+    );
+    expect([view.scope(), view.folder()]).toEqual(before);
+
+    item('acc:work')!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(item('acc:work')!.getAttribute('aria-expanded')).toBe('true');
+    expect(JSON.parse(localStorage.getItem('tabellarius.folderTree.toggled')!)).not.toContain(
+      'acc:work',
+    );
+    expect([view.scope(), view.folder()]).toEqual(before);
+  });
+
+  it('opens an account that has no folders yet instead of doing nothing', async () => {
+    const { fixture, item } = await render();
+    const store = TestBed.inject(MailStore) as unknown as {
+      folderList: WritableSignal<readonly Folder[]>;
+    };
+    store.folderList.update((folders) => folders.filter((f) => f.accountId !== 'work'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const work = item('acc:work')!;
+    expect(work.getAttribute('aria-expanded')).toBeNull();
+
+    work.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const view = TestBed.inject(MailboxView);
+    expect([view.scope(), view.folder()]).toEqual(['work', 'inbox']);
+    expect(localStorage.getItem('tabellarius.folderTree.toggled')).toBeNull();
+  });
+
+  it('speaks Spanish', async () => {
     const { fixture, item } = await render();
     TestBed.inject(I18n).setPreference('es');
     fixture.detectChanges();
     await fixture.whenStable();
     expect(item('favorites')!.textContent).toContain('Favoritos');
     expect(item('fav:inbox')!.textContent).toContain('Recibidos');
-    expect(TestBed.inject(ShellState).folderPaneOpen()).toBe(true);
-    TestBed.inject(ShellState).toggleFolderPane();
+  });
+
+  it('shows each account with its monogram, address and inbox unread count', async () => {
+    const { item } = await render();
+    const view = TestBed.inject(MailboxView);
+    const work = item('acc:work')!;
+    expect(work.querySelector('.mono')?.textContent).toContain('WO');
+    expect(work.querySelector('.txt .s')?.textContent).toContain('@');
+    const unread = view.badge('work', 'inbox');
+    expect(unread).toBeGreaterThan(0);
+    expect(work.querySelector('.unr')?.textContent?.trim()).toBe(String(unread));
+    expect(work.getAttribute('aria-label')).toBe(`Work, ${unread} unread`);
+  });
+
+  it('turns compact (monograms only, names in a tooltip) and remembers it', async () => {
+    const { fixture, el, item } = await render();
+    TestBed.inject(Appearance).toggleCompactSidebar();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(el.classList).toContain('compact');
+    item('acc:work')!.dispatchEvent(new MouseEvent('mouseenter'));
+    fixture.detectChanges();
+    expect(el.querySelector('[role="tooltip"]')?.textContent).toContain('Work');
+    item('acc:work')!.dispatchEvent(new MouseEvent('mouseleave'));
+    fixture.detectChanges();
+    expect(el.querySelector('[role="tooltip"]')).toBeNull();
 
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({ providers: testProviders() });
-    expect(TestBed.inject(ShellState).folderPaneOpen()).toBe(false);
+    expect(TestBed.inject(Appearance).compactSidebar()).toBe(true);
   });
 });
 
-describe('Dock with a custom folder open', () => {
-  it('opens another account on its inbox, not on the folder of the first one', async () => {
-    TestBed.configureTestingModule({ imports: [Dock], providers: testProviders() });
-    const fixture = TestBed.createComponent(Dock);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    const view = TestBed.inject(MailboxView);
-    view.navigate('all', 'f2');
-    const orbs = [
-      ...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>(
-        'tab-orb button',
-      ),
-    ];
-    orbs.find((b) => b.getAttribute('aria-label')?.startsWith('Personal'))!.click();
-    expect([view.scope(), view.folder()]).toEqual(['personal', 'inbox']);
+describe('monogram', () => {
+  it('takes the initials of two words, or the first two letters of one', () => {
+    expect(monogram('Lumen Studio')).toBe('LS');
+    expect(monogram('Personal')).toBe('PE');
+    expect(monogram('orbit press')).toBe('OP');
+    expect(monogram('X')).toBe('X');
+    expect(monogram('')).toBe('?');
   });
 });

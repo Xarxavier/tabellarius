@@ -1,0 +1,328 @@
+/* Sidebar: accounts and folders as tabs; the current one runs into the content panel. */
+:host {
+  width: var(--hud-side-width);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 4px 0 8px 10px;
+  background: rgba(6, 7, 12, calc(var(--panel-alpha, 0.8) * 0.55));
+  transition: width 0.22s ease;
+}
+
+:host(.compact) {
+  width: var(--hud-side-width-compact);
+}
+
+.tree {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  /* The tabs reach the panel's edge: no scrollbar between them. */
+  scrollbar-width: none;
+  display: flex;
+  flex-direction: column;
+}
+
+[role='treeitem'] {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--hud-text-2);
+  cursor: pointer;
+  outline: none;
+  white-space: nowrap;
+}
+
+[role='treeitem']:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--scope-accent);
+}
+
+/* ---------- Group header (Favorites) ---------- */
+.group {
+  gap: 6px;
+  height: 28px;
+  margin-top: 6px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  overflow: hidden;
+}
+
+.group:hover {
+  color: var(--hud-text);
+}
+
+.group .n {
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--hud-text-3);
+}
+
+/* ---------- Account rows (expand/collapse their folders) ---------- */
+.acct {
+  width: calc(100% - 10px);
+  height: 46px;
+  margin: 2px 0;
+  padding: 0 10px 0 12px;
+  border-radius: 10px;
+}
+
+.acct:hover,
+.tab:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--hud-text);
+}
+
+.mono {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: color-mix(in srgb, var(--c) 14%, transparent);
+  color: color-mix(in srgb, var(--c) 55%, #fff);
+  border: 1px solid color-mix(in srgb, var(--c) 32%, transparent);
+}
+
+.acct.open .mono {
+  background: color-mix(in srgb, var(--c) 24%, transparent);
+  border-color: color-mix(in srgb, var(--c) 60%, transparent);
+}
+
+.num {
+  position: absolute;
+  right: -7px;
+  top: -7px;
+  display: none;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 9px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  color: #0b0d14;
+  background: color-mix(in srgb, var(--c) 75%, #fff);
+  border: 1.5px solid #0b0d14;
+}
+
+.txt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.txt .t {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.txt .s {
+  font-size: 11px;
+  color: var(--hud-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.unr {
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  color: color-mix(in srgb, var(--c) 55%, #fff);
+}
+
+.chev,
+.twisty {
+  flex: none;
+  display: inline-flex;
+  color: var(--hud-text-3);
+}
+
+.chev ::ng-deep svg,
+.twisty ::ng-deep svg {
+  width: 12px;
+  height: 12px;
+  transition: transform 0.15s;
+}
+
+.open > .chev ::ng-deep svg,
+.open > .twisty ::ng-deep svg {
+  transform: rotate(90deg);
+}
+
+/* ---------- Folder tabs ---------- */
+.tab {
+  --c: var(--hud-accent-1);
+  height: 34px;
+  margin: 0 0 2px calc(18px + var(--depth, 0) * var(--hud-tree-indent));
+  padding: 0 12px;
+  border-radius: 10px 0 0 10px;
+  font-size: 13px;
+}
+
+.tab.fav {
+  margin-left: 6px;
+}
+
+.tab > ::ng-deep svg.ico {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.3;
+  color: var(--hud-text-3);
+}
+
+.tab:hover > ::ng-deep svg.ico {
+  color: var(--hud-text-2);
+}
+
+.label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cnt {
+  font-family: var(--hud-font-mono);
+  font-size: 11px;
+  color: var(--hud-text-3);
+}
+
+.cnt.hot {
+  color: color-mix(in srgb, var(--c) 55%, #fff);
+  font-weight: 600;
+}
+
+.pip {
+  position: absolute;
+  top: 6px;
+  right: 14px;
+  display: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--c);
+}
+
+.dim {
+  opacity: 0.55;
+}
+
+.inert {
+  cursor: default;
+  color: var(--hud-text-3);
+}
+
+/*
+ * Current folder: the panel's own surface and no right edge, so it runs into the panel like a
+ * browser tab; the concave corners above and below join it to the panel's edge.
+ */
+.tab[aria-current='page'] {
+  background: var(--hud-panel);
+  color: var(--hud-text);
+}
+
+.tab[aria-current='page']::before,
+.tab[aria-current='page']::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+}
+
+.tab[aria-current='page']::before {
+  top: -12px;
+  background: radial-gradient(circle at 0 0, transparent 11.5px, var(--hud-panel) 12px);
+}
+
+.tab[aria-current='page']::after {
+  bottom: -12px;
+  background: radial-gradient(circle at 0 100%, transparent 11.5px, var(--hud-panel) 12px);
+}
+
+.tab[aria-current='page'] > ::ng-deep svg.ico {
+  color: var(--c);
+}
+
+/* ---------- Compact: monograms and icons, names in the tooltip ---------- */
+:host(.compact) .group {
+  justify-content: center;
+  padding: 0 10px 0 0;
+}
+
+:host(.compact) .group .label,
+:host(.compact) .group .n,
+:host(.compact) .txt,
+:host(.compact) .unr,
+:host(.compact) .acct .chev,
+:host(.compact) .tab .label,
+:host(.compact) .tab .cnt,
+:host(.compact) .twisty {
+  display: none;
+}
+
+:host(.compact) .acct {
+  height: 50px;
+  padding: 0;
+  justify-content: center;
+}
+
+:host(.compact) .mono {
+  width: 38px;
+  height: 38px;
+  font-size: 13px;
+}
+
+:host(.compact) .num,
+:host(.compact) .pip {
+  display: block;
+}
+
+:host(.compact) .tab {
+  height: 36px;
+  margin-left: 8px;
+  padding: 0;
+  justify-content: center;
+}
+
+.ftip {
+  position: fixed;
+  z-index: 60;
+  transform: translateY(-50%);
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--hud-popover);
+  border: 1px solid var(--hud-line-2);
+  font-size: 12px;
+  color: var(--hud-text);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :host,
+  .chev ::ng-deep svg,
+  .twisty ::ng-deep svg {
+    transition: none;
+  }
+}

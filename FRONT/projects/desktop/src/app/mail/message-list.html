@@ -1,27 +1,16 @@
 <div class="lhead">
   <div class="lhead-top">
-    @if (!shell.folderPaneOpen()) {
-      <button
-        class="icon-btn dens-btn"
-        type="button"
-        [attr.aria-label]="'mail.tree.show' | t"
-        [title]="'mail.tree.show' | t"
-        (click)="shell.toggleFolderPane()"
-      >
-        <tab-icon name="folder" size="ico-sm" />
-      </button>
-    }
     <h1>{{ title() }}</h1>
     <span class="scope">{{ scopeLabel() }}</span>
     <button
-      class="icon-btn dens-btn"
+      class="tool-btn"
       type="button"
       [attr.aria-pressed]="appearance.density() === 'compact'"
       [attr.aria-label]="'mail.list.compactList' | t"
       [title]="'mail.list.compactList' | t"
       (click)="appearance.toggleDensity()"
     >
-      <tab-icon name="rows" size="ico-sm" />
+      <tab-icon name="rows" />
     </button>
   </div>
   <label class="filter">
@@ -113,7 +102,6 @@
             class="card"
             [class.is-unread]="m.unread"
             [class.is-sel]="selected"
-            [class.edge]="selected"
             [class.is-checked]="checked"
             [class.is-sec]="sec"
           >

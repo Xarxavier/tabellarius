@@ -223,7 +223,7 @@ describe('mail in English and Spanish', () => {
     expect(el.querySelector('h1')?.textContent).toBe('Bandeja unificada');
     expect(el.querySelector('.scope')?.textContent).toBe('Todas las cuentas');
     expect(el.querySelector('.filter input')?.getAttribute('placeholder')).toBe('Filtrar esta carpeta');
-    expect(el.querySelector('.dens-btn')?.getAttribute('aria-label')).toBe('Lista compacta');
+    expect(el.querySelector('.lhead .tool-btn')?.getAttribute('aria-label')).toBe('Lista compacta');
     expect(el.querySelector('.lbar')?.textContent).toMatch(/\d+ mensajes/);
     expect(el.querySelector('.lbar')?.textContent).toContain('sin leer');
 

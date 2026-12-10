@@ -2,13 +2,24 @@ import { ChangeDetectionStrategy, Component, computed, ElementRef, inject, signa
 import { Icon, IconName } from '@tab/ui';
 
 import { I18n, TPipe } from '../i18n';
+import { Appearance } from '../shell/appearance';
 import { ShellState } from '../shell/shell-state';
-import { FolderNode, folderTree, isExpanded, TreeRow, treeRows } from './mail-queries';
+import { FolderNode, folderTree, initials, isExpanded, TreeRow, treeRows } from './mail-queries';
 import { MailStore } from './mail-store';
 import { MailboxView } from './mailbox-view';
-import { isRoleFolder } from './models';
+import { Account, FolderKey, isRoleFolder, Scope } from './models';
 
 const TOGGLED_KEY = 'tabellarius.folderTree.toggled';
+/** Gap between a compact sidebar item and its tooltip (px). */
+const TIP_GAP = 10;
+
+/** Two-letter monogram of an account label ("Lumen Studio" → "LS", "Personal" → "PE"). */
+export function monogram(label: string): string {
+  const letters = initials(label);
+  if (letters.length > 1 || !/[A-Za-z0-9]/.test(label)) return letters;
+  const word = label.replace(/[^A-Za-z0-9]/g, '');
+  return (word.slice(0, 2) || letters).toUpperCase();
+}
 const TYPE_AHEAD_MS = 500;
 
 function loadToggled(): ReadonlySet<string> {
@@ -29,41 +40,42 @@ function saveToggled(toggled: ReadonlySet<string>): void {
 }
 
 /**
- * The folder pane between the dock and the message list: Favorites (role folders, unified) and
- * each account's folder tree, with unread counts. A WAI-ARIA tree: one tab stop (roving
- * tabindex), arrows to move, open and close, Home/End, type-ahead, Enter or Space to open.
+ * The sidebar: Favorites (role folders, unified) and each account (monogram, address, unread
+ * count) with its folder tree. The current folder is drawn as a tab that runs into the content
+ * panel (the shell's `tab-scope-outline` traces both). Compact (setting): monograms and icons
+ * only, names in a tooltip. A WAI-ARIA tree: one tab stop (roving tabindex), arrows to move,
+ * open and close, Home/End, type-ahead, Enter or Space to open.
  */
 @Component({
   selector: 'tab-folder-tree',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [Icon, TPipe],
-  host: { class: 'glass', role: 'navigation', '[attr.aria-label]': "i18n.t('mail.tree.region')" },
+  host: {
+    role: 'navigation',
+    '[attr.aria-label]': "i18n.t('mail.tree.region')",
+    '[class.compact]': 'appearance.compactSidebar()',
+  },
   template: `
-    <div class="head">
-      <span class="title">{{ 'mail.tree.region' | t }}</span>
-      <button
-        class="icon-btn"
-        type="button"
-        [attr.aria-label]="'mail.tree.hide' | t"
-        [title]="'mail.tree.hide' | t"
-        (click)="shell.toggleFolderPane()"
-      >
-        <tab-icon name="chevLeft" size="ico-sm" />
-      </button>
-    </div>
-    <div class="tree" role="tree" [attr.aria-label]="'mail.tree.region' | t" (keydown)="onKeydown($event)">
+    <div
+      class="tree"
+      role="tree"
+      [attr.aria-label]="'mail.tree.region' | t"
+      (keydown)="onKeydown($event)"
+      (scroll)="tip.set(null)"
+    >
       @for (row of rows(); track row.node.id) {
         @let node = row.node;
         @let n = count(node);
         @let current = isCurrent(node);
+        @let account = accountOf(node);
         <div
-          class="item"
           role="treeitem"
-          [class.header]="node.kind === 'group' || node.kind === 'account'"
+          [class]="rowClass(node)"
           [class.dim]="!node.subscribed"
           [class.inert]="!node.selectable && node.kind === 'folder'"
-          [class.current]="current"
-          [style.--depth]="row.level - 1"
+          [class.open]="node.children.length && expanded(node)"
+          [style.--depth]="row.level - 2"
+          [style.--c]="account?.color ?? null"
           [attr.id]="domId(node.id)"
           [attr.data-node]="node.id"
           [attr.tabindex]="focusId() === node.id ? 0 : -1"
@@ -75,137 +87,75 @@ function saveToggled(toggled: ReadonlySet<string>): void {
           [attr.aria-current]="current ? 'page' : null"
           [attr.aria-label]="itemLabel(node, n)"
           (click)="activate(row)"
-          (focus)="focused.set(node.id)"
+          (focus)="focused.set(node.id); showTip($event, node, n)"
+          (blur)="tip.set(null)"
+          (mouseenter)="showTip($event, node, n)"
+          (mouseleave)="tip.set(null)"
         >
-          @if (node.children.length) {
-            <span class="twisty" [class.open]="expanded(node)" aria-hidden="true">
-              <tab-icon name="chevRight" size="ico-sm" />
-            </span>
-          } @else {
-            <span class="twisty" aria-hidden="true"></span>
-          }
-          @if (icon(node); as name) {
-            <tab-icon [name]="name" size="ico-sm" />
-          }
-          <span class="label">{{ node.label }}</span>
-          @if (n) {
-            <span class="cnt" aria-hidden="true">{{ n }}</span>
+          @switch (node.kind) {
+            @case ('group') {
+              <span class="chev" aria-hidden="true"><tab-icon name="chevRight" size="ico-sm" /></span>
+              <span class="label">{{ node.label }}</span>
+              @if (favoritesUnread(); as unread) {
+                <span class="n" aria-hidden="true">{{ 'mail.tree.unread' | t: { n: unread } }}</span>
+              }
+            }
+            @case ('account') {
+              <span class="mono" aria-hidden="true">
+                {{ monogram(node.label) }}
+                @if (n) {
+                  <span class="num">{{ n }}</span>
+                }
+              </span>
+              <span class="txt">
+                <span class="t">{{ node.label }}</span>
+                @if (account) {
+                  <span class="s">{{ account.email }}</span>
+                }
+              </span>
+              @if (n) {
+                <span class="unr" aria-hidden="true">{{ n }}</span>
+              }
+              <span class="chev" aria-hidden="true"><tab-icon name="chevRight" size="ico-sm" /></span>
+            }
+            @default {
+              @if (node.children.length) {
+                <span class="twisty" aria-hidden="true"><tab-icon name="chevRight" size="ico-sm" /></span>
+              }
+              @if (icon(node); as name) {
+                <tab-icon [name]="name" />
+              }
+              <span class="label">{{ node.label }}</span>
+              @if (n) {
+                <span class="cnt" [class.hot]="node.folder !== 'drafts'" aria-hidden="true">{{ n }}</span>
+                @if (node.folder !== 'drafts') {
+                  <span class="pip" aria-hidden="true"></span>
+                }
+              }
+            }
           }
         </div>
       }
     </div>
-  `,
-  styles: `
-    :host {
-      width: var(--hud-folder-pane);
-      flex: none;
-      border-radius: var(--hud-radius-xl);
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      overflow: hidden;
-    }
-    .head {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 14px 10px 6px 16px;
-    }
-    .title {
-      flex: 1;
-      font-family: var(--hud-font-mono);
-      font-size: 10.5px;
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-      color: var(--hud-text-3);
-    }
-    .head .icon-btn {
-      width: var(--hud-hit);
-      height: var(--hud-hit);
-    }
-    .tree {
-      flex: 1;
-      min-height: 0;
-      overflow-y: auto;
-      padding: 2px 8px 12px;
-    }
-    .item {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-height: var(--hud-hit);
-      padding: 0 8px 0 calc(4px + var(--depth) * var(--hud-tree-indent));
-      border-radius: var(--hud-radius-m);
-      color: var(--hud-text-2);
-      font-size: 13px;
-      cursor: pointer;
-      outline: none;
-    }
-    .item:hover {
-      background: var(--hud-tint-hover);
-      color: var(--hud-text);
-    }
-    .item:focus-visible {
-      box-shadow: inset 0 0 0 1px var(--hud-accent-1);
-    }
-    .item.header {
-      margin-top: 8px;
-      font-family: var(--hud-font-mono);
-      font-size: 10.5px;
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-      color: var(--hud-text-3);
-    }
-    .item.current {
-      color: var(--hud-text);
-      background: linear-gradient(
-        135deg,
-        color-mix(in srgb, var(--hud-accent-1) 20%, transparent),
-        color-mix(in srgb, var(--hud-accent-2) 20%, transparent)
-      );
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hud-accent-1) 38%, transparent);
-    }
-    .item.dim {
-      opacity: 0.55;
-    }
-    .item.inert {
-      cursor: default;
-      color: var(--hud-text-3);
-    }
-    .twisty {
-      width: var(--hud-icon-sm);
-      flex: none;
-      display: inline-flex;
-      transition: transform 0.15s ease;
-    }
-    .twisty.open {
-      transform: rotate(90deg);
-    }
-    .label {
-      flex: 1;
-      min-width: 0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .cnt {
-      font-family: var(--hud-font-mono);
-      font-size: 11px;
-      color: var(--hud-accent-1);
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .twisty {
-        transition: none;
-      }
+    @if (tip(); as t) {
+      <div class="ftip" role="tooltip" [style.top.px]="t.top" [style.left.px]="t.left">{{ t.text }}</div>
     }
   `,
+  styleUrl: './folder-tree.css',
 })
 export class FolderTree {
   protected readonly store = inject(MailStore);
   protected readonly view = inject(MailboxView);
   protected readonly shell = inject(ShellState);
   protected readonly i18n = inject(I18n);
+  protected readonly appearance = inject(Appearance);
   private readonly host = inject(ElementRef<HTMLElement>);
+  protected readonly monogram = monogram;
+  /** Tooltip of the compact sidebar (fixed position, so the scrolling tree never clips it). */
+  protected readonly tip = signal<{ text: string; top: number; left: number } | null>(null);
+  private readonly accounts = computed(() => new Map(this.store.accounts().map((a) => [a.id, a])));
+  /** Unread mail across every account's inbox, shown on the Favorites header. */
+  protected readonly favoritesUnread = computed(() => this.view.badge('all', 'inbox'));
 
   /** Ids whose open/closed state differs from the default (see `isExpanded`), remembered. */
   private readonly toggled = signal<ReadonlySet<string>>(loadToggled());
@@ -223,6 +173,35 @@ export class FolderTree {
   });
   private typed = '';
   private typedAt = 0;
+
+  protected accountOf(node: FolderNode): Account | undefined {
+    return node.scope === 'all' ? undefined : this.accounts().get(node.scope);
+  }
+
+  protected rowClass(node: FolderNode): string {
+    switch (node.kind) {
+      case 'group':
+        return 'group';
+      case 'account':
+        return 'acct';
+      default:
+        return node.kind === 'favorite' ? 'tab fold fav' : 'tab fold';
+    }
+  }
+
+  /** Compact sidebar: the item's name (and account) beside it. */
+  protected showTip(event: Event, node: FolderNode, n: number): void {
+    if (!this.appearance.compactSidebar()) return;
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const side = (this.host.nativeElement as HTMLElement).getBoundingClientRect();
+    const account = node.kind === 'folder' ? this.accountOf(node) : undefined;
+    const label = this.itemLabel(node, n);
+    this.tip.set({
+      text: account ? `${account.label} · ${label}` : node.kind === 'account' ? `${label} · ${this.accountOf(node)?.email ?? ''}` : label,
+      top: rect.top + rect.height / 2,
+      left: side.right + TIP_GAP,
+    });
+  }
 
   protected expanded(node: FolderNode): boolean {
     return isExpanded(node, this.toggled());
@@ -244,6 +223,7 @@ export class FolderTree {
 
   /** Unread count shown: local for role folders, the server's for custom folders. */
   protected count(node: FolderNode): number {
+    if (node.kind === 'account') return this.view.badge(node.scope, 'inbox');
     if (!node.folder || !node.selectable) return 0;
     if (!isRoleFolder(node.folder)) return node.unread ?? this.view.badge(node.scope, node.folder);
     return this.view.badge(node.scope, node.folder);
@@ -270,17 +250,30 @@ export class FolderTree {
     });
   }
 
-  /** Opens the folder; headers and folders that only group others open or close instead. */
+  /**
+   * Opens the folder; headers and folders that only group others open or close instead. An
+   * account without folders yet (first sync not done) opens that account, as nothing could expand.
+   */
   protected activate(row: TreeRow): void {
     const node = row.node;
     this.focused.set(node.id);
+    if (node.kind === 'account' && !node.children.length) {
+      // A custom folder belongs to one account: another account opens on its inbox.
+      const folder = this.view.folder();
+      this.open(node.scope, isRoleFolder(folder) ? folder : 'inbox');
+      return;
+    }
     if (!node.folder || !node.selectable) {
       this.setExpanded(node, !this.expanded(node));
       return;
     }
+    this.open(node.scope, node.folder);
+  }
+
+  private open(scope: Scope, folder: FolderKey): void {
     this.shell.settingsOpen.set(false);
     this.shell.module.set('mail');
-    this.view.navigate(node.scope, node.folder);
+    this.view.navigate(scope, folder);
   }
 
   protected onKeydown(event: KeyboardEvent): void {

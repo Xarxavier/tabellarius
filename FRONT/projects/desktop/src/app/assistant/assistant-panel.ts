@@ -26,7 +26,6 @@ import { AssistantService } from './assistant.service';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [Badge, ConfusableText, Icon, TPipe],
   host: {
-    class: 'glass edge',
     role: 'complementary',
     '[attr.aria-label]': 'regionLabel()',
     '(keydown.escape)': 'onEscape($event)',

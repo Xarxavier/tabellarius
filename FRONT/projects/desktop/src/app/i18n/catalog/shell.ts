@@ -1,6 +1,6 @@
 import type { Catalog, Translation } from './types';
 
-/** Shell: title bar, dock, palette, settings, sync overlay, app lock, assistant, shared UI chrome. */
+/** Shell: title bar, toolbar, palette, settings, sync overlay, app lock, assistant, shared UI chrome. */
 export const shellEn = {
   // Title bar and window caption
   'shell.secureMail': 'SECURE MAIL',
@@ -16,24 +16,20 @@ export const shellEn = {
   'shell.restore': 'Restore',
   'shell.close': 'Close',
   'shell.windowControlsDesktopOnly': 'Window controls work in the desktop app',
-  'shell.openAssistant': 'Open assistant',
   'shell.assistant': 'Assistant',
+  'shell.toolbar': 'App toolbar',
+  'shell.searchButton': 'Search (Ctrl K)',
+  'shell.compactSidebar': 'Compact sidebar',
 
-  // Dock
-  'dock.label': 'Accounts and tools',
-  'dock.newMessage': 'New message',
-  'dock.newEvent': 'New event',
-  'dock.modules': 'Switch between mail and calendar',
-  'dock.mail': 'Mail',
-  'dock.calendar': 'Calendar',
-  'dock.allAccounts': 'All accounts',
-  'dock.unified': 'unified',
-  'dock.allAccountsLabel': 'All accounts, unified',
-  'dock.settings': 'Settings',
-  'dock.vaultLocked': 'App locked',
-  'dock.lockVault': 'Lock the app',
-  'dock.vaultUnlockedLockNow': 'App unlocked. Lock now',
-  'dock.unread': { one: '{n} unread', other: '{n} unread' },
+  // Toolbar
+  'toolbar.newMessage': 'New message',
+  'toolbar.newEvent': 'New event',
+  'toolbar.mail': 'Mail',
+  'toolbar.calendar': 'Calendar',
+  'toolbar.settings': 'Settings',
+  'toolbar.vaultLocked': 'App locked',
+  'toolbar.lockVault': 'Lock the app',
+  'toolbar.vaultUnlockedLockNow': 'App unlocked. Lock now',
 
   // Shared UI chrome (command palette, toasts)
   'ui.palette': 'Command palette',
@@ -78,6 +74,8 @@ export const shellEn = {
 
   // Toasts from the shell
   'toast.density': 'Density: {d}',
+  'toast.backdropNoGpu':
+    'Graphics acceleration is not available, so the background uses the Minimal style.',
   'toast.language': 'Language: {l}',
   'toast.securityLevel': 'Security level: {l}',
   'toast.vaultUnlocked': 'Tabellarius unlocked',
@@ -178,7 +176,18 @@ export const shellEn = {
   'settings.accent.mint': 'Mint · Sky',
   'settings.accent.rose': 'Rose · Violet',
   'settings.glow': 'Glow intensity',
-  'settings.starDrift': 'Drifting star field in the background',
+  'settings.starDrift': 'Animate the background for a few seconds after you use the app',
+  'settings.background': 'Background',
+  'settings.background.constellation': 'Constellation',
+  'settings.background.horizon': 'Horizon',
+  'settings.background.minimal': 'Minimal',
+  'settings.background.none': 'None',
+  'settings.backgroundIntensity': 'Background intensity',
+  'settings.panelOpacity': 'Panel opacity',
+  'settings.pointerRing': 'Highlight the mouse pointer',
+  'settings.compactSidebar': 'Compact sidebar (monograms and icons only)',
+  'settings.backgroundNote':
+    'The background never moves while the window is hidden, minimized or in the background, nor with reduced motion turned on in Windows.',
   'settings.version': 'Tabellarius {version}',
   'settings.density': 'Density',
   'settings.density.comfortable': 'Comfortable',
@@ -300,23 +309,19 @@ export const shellEs: Translation<typeof shellEn> = {
   'shell.close': 'Cerrar',
   'shell.windowControlsDesktopOnly':
     'Los controles de ventana funcionan en la aplicación de escritorio',
-  'shell.openAssistant': 'Abrir el asistente',
   'shell.assistant': 'Asistente',
+  'shell.toolbar': 'Barra de herramientas',
+  'shell.searchButton': 'Buscar (Ctrl K)',
+  'shell.compactSidebar': 'Barra lateral compacta',
 
-  'dock.label': 'Cuentas y herramientas',
-  'dock.newMessage': 'Mensaje nuevo',
-  'dock.newEvent': 'Evento nuevo',
-  'dock.modules': 'Cambiar entre correo y calendario',
-  'dock.mail': 'Correo',
-  'dock.calendar': 'Calendario',
-  'dock.allAccounts': 'Todas las cuentas',
-  'dock.unified': 'unificada',
-  'dock.allAccountsLabel': 'Todas las cuentas, unificada',
-  'dock.settings': 'Configuración',
-  'dock.vaultLocked': 'Aplicación bloqueada',
-  'dock.lockVault': 'Bloquear la aplicación',
-  'dock.vaultUnlockedLockNow': 'Aplicación desbloqueada. Bloquear ahora',
-  'dock.unread': { one: '{n} sin leer', other: '{n} sin leer' },
+  'toolbar.newMessage': 'Mensaje nuevo',
+  'toolbar.newEvent': 'Evento nuevo',
+  'toolbar.mail': 'Correo',
+  'toolbar.calendar': 'Calendario',
+  'toolbar.settings': 'Configuración',
+  'toolbar.vaultLocked': 'Aplicación bloqueada',
+  'toolbar.lockVault': 'Bloquear la aplicación',
+  'toolbar.vaultUnlockedLockNow': 'Aplicación desbloqueada. Bloquear ahora',
 
   'ui.palette': 'Paleta de comandos',
   'ui.paletteSearchLabel': 'Buscar acciones, carpetas y mensajes',
@@ -358,6 +363,8 @@ export const shellEs: Translation<typeof shellEn> = {
   'palette.draftsHint': { one: '{n} borrador', other: '{n} borradores' },
 
   'toast.density': 'Densidad: {d}',
+  'toast.backdropNoGpu':
+    'La aceleración gráfica no está disponible; el fondo usa el estilo Mínimo.',
   'toast.language': 'Idioma: {l}',
   'toast.securityLevel': 'Nivel de seguridad: {l}',
   'toast.vaultUnlocked': 'Tabellarius desbloqueado',
@@ -462,7 +469,18 @@ export const shellEs: Translation<typeof shellEn> = {
   'settings.accent.mint': 'Menta · Cielo',
   'settings.accent.rose': 'Rosa · Violeta',
   'settings.glow': 'Intensidad del brillo',
-  'settings.starDrift': 'Campo de estrellas en movimiento en el fondo',
+  'settings.starDrift': 'Animar el fondo unos segundos después de usar la aplicación',
+  'settings.background': 'Fondo',
+  'settings.background.constellation': 'Constelación',
+  'settings.background.horizon': 'Horizonte',
+  'settings.background.minimal': 'Mínimo',
+  'settings.background.none': 'Ninguno',
+  'settings.backgroundIntensity': 'Intensidad del fondo',
+  'settings.panelOpacity': 'Opacidad de los paneles',
+  'settings.pointerRing': 'Resaltar el puntero del ratón',
+  'settings.compactSidebar': 'Barra lateral compacta (solo monogramas e iconos)',
+  'settings.backgroundNote':
+    'El fondo nunca se mueve mientras la ventana está oculta, minimizada o en segundo plano, ni con la reducción de movimiento activada en Windows.',
   'settings.version': 'Tabellarius {version}',
   'settings.density': 'Densidad',
   'settings.density.comfortable': 'Cómoda',

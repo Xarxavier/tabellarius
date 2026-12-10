@@ -56,7 +56,7 @@ function labelFromDomain(domain: string): string {
   selector: 'tab-add-accounts',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [Badge, Icon, TPipe],
-  host: { class: 'glass', role: 'region', 'aria-labelledby': 'aa-title' },
+  host: { role: 'region', 'aria-labelledby': 'aa-title' },
   templateUrl: './add-accounts.html',
   styleUrl: './add-accounts.css',
 })

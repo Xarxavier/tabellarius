@@ -43,7 +43,7 @@ export class MailboxView {
 
   /**
    * Every badge count at once (`scope|folder` → count), recomputed only when the mailbox
-   * changes: the dock and folder pane ask for many badges on every render.
+   * changes: the sidebar folder tree asks for many badges on every render.
    */
   private readonly badges = computed(() => {
     const counts = new Map<string, number>();

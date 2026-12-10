@@ -3,6 +3,7 @@ import { ToastService } from '@tab/ui';
 
 import { App } from './app';
 import { CalendarStore } from './calendar/calendar-store';
+import { CalendarView } from './calendar/calendar-view';
 import { TauriCalendarStore } from './calendar/tauri-calendar-store';
 import { DesktopBridge } from './desktop-bridge';
 import { MailStore } from './mail/mail-store';
@@ -34,10 +35,30 @@ describe('desktop shell', () => {
     return fixture;
   }
 
-  it('renders the dock, list and sheet, syncs and opens the most urgent message', async () => {
+  it('renders the sidebar, list and sheet, syncs and opens the most urgent message', async () => {
     const fixture = await render();
     const root = fixture.nativeElement as HTMLElement;
-    expect(root.querySelector('tab-dock')).not.toBeNull();
+    expect(root.querySelector('tab-folder-tree')).not.toBeNull();
+    expect(root.querySelector('tab-backdrop')).not.toBeNull();
+    expect(root.querySelector('.panel tab-message-list')).not.toBeNull();
+    // The toolbar offers every command by name.
+    const toolbar = root.querySelector<HTMLElement>('[role="toolbar"][aria-label="App toolbar"]')!;
+    expect(toolbar).not.toBeNull();
+    const tools = [...toolbar.querySelectorAll<HTMLButtonElement>('button')];
+    expect(tools.every((b) => b.getAttribute('aria-label'))).toBe(true);
+    expect(tools.map((b) => b.getAttribute('aria-label'))).toEqual(
+      expect.arrayContaining([
+        'New message',
+        'Mail',
+        'Calendar',
+        'Assistant',
+        'Settings',
+        'App unlocked. Lock now',
+      ]),
+    );
+    expect(root.querySelector('.tbar .crumb:not([aria-hidden])')?.textContent).toBe(
+      'All accounts / Inbox',
+    );
     expect(root.querySelector('tab-message-list h1')?.textContent).toBe('Unified inbox');
     expect(root.querySelector('.sync-pill')?.textContent).toContain('Synced');
     expect(root.querySelector('tab-reading-sheet .p-subject')?.textContent).toBe(
@@ -110,10 +131,77 @@ describe('desktop shell', () => {
     expect(root.querySelector('tab-lock-screen')).toBeNull();
   });
 
+  describe('toolbar', () => {
+    const tool = (root: HTMLElement, label: string) =>
+      root.querySelector<HTMLButtonElement>(`[role="toolbar"] button[aria-label="${label}"]`)!;
+
+    it('creates a message in mail and an event in the calendar', async () => {
+      const fixture = await render();
+      const root = fixture.nativeElement as HTMLElement;
+      const shell = TestBed.inject(ShellState);
+      const calendar = TestBed.inject(CalendarView);
+
+      tool(root, 'New message').click();
+      await fixture.whenStable();
+      expect(shell.compose()).not.toBeNull();
+      expect(calendar.editor()).toBeNull();
+      shell.compose.set(null);
+
+      tool(root, 'Calendar').click();
+      await fixture.whenStable();
+      expect(tool(root, 'Calendar').getAttribute('aria-pressed')).toBe('true');
+      expect(root.querySelector('tab-folder-tree')).toBeNull();
+      tool(root, 'New event').click();
+      await fixture.whenStable();
+      expect(calendar.editor()?.mode).toBe('create');
+      expect(shell.compose()).toBeNull();
+      calendar.editor.set(null);
+    });
+
+    it('switching module closes Settings, and New writes a message from Settings', async () => {
+      const fixture = await render();
+      const root = fixture.nativeElement as HTMLElement;
+      const shell = TestBed.inject(ShellState);
+      shell.module.set('calendar');
+      tool(root, 'Settings').click();
+      await fixture.whenStable();
+      expect(shell.settingsOpen()).toBe(true);
+      expect(root.querySelector('.tbar .crumb:not([aria-hidden])')?.textContent).toBe('Settings');
+      // From Settings, New is a message even though the calendar is the module underneath.
+      expect(tool(root, 'New message')).not.toBeNull();
+
+      tool(root, 'Mail').click();
+      await fixture.whenStable();
+      expect(shell.settingsOpen()).toBe(false);
+      expect(shell.module()).toBe('mail');
+      expect(tool(root, 'Mail').getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('creates nothing while the add-account flow is shown', async () => {
+      const fixture = await render();
+      const root = fixture.nativeElement as HTMLElement;
+      const shell = TestBed.inject(ShellState);
+      const calendar = TestBed.inject(CalendarView);
+      shell.module.set('calendar');
+      shell.addingAccount.set(true);
+      await fixture.whenStable();
+      const create = tool(root, 'New message');
+      expect(create.disabled).toBe(true);
+      expect(root.querySelector('.tbar .crumb')).toBeNull();
+      // Even if invoked (a disabled button can still be clicked programmatically in tests).
+      create.disabled = false;
+      create.click();
+      await fixture.whenStable();
+      expect(calendar.editor()).toBeNull();
+      expect(shell.compose()).toBeNull();
+      shell.addingAccount.set(false);
+    });
+  });
+
   it('opens the assistant with an inbox summary', async () => {
     const fixture = await render();
     const root = fixture.nativeElement as HTMLElement;
-    root.querySelector<HTMLButtonElement>('.ai-orb')!.click();
+    root.querySelector<HTMLButtonElement>('.tbar [aria-label="Assistant"]')!.click();
     await fixture.whenStable();
     const panel = root.querySelector('tab-assistant-panel')!;
     expect(panel.textContent).toContain('MAIL = UNTRUSTED DATA');

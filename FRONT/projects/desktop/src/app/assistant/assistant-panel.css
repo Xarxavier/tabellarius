@@ -4,8 +4,11 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-radius: var(--hud-radius-xl);
+  border-radius: var(--hud-radius-panel);
   overflow: hidden;
+  background: var(--hud-panel);
+  border: 1px solid var(--hud-tb-line);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
   transform-origin: 100% 100%;
   animation: unfold 0.32s var(--hud-ease-out);
 }

@@ -1,6 +1,7 @@
 /*
  * "Glass HUD" design tokens (approved desktop design, design/mockups/app-prototype-b.html with the
- * B2 refinements of app-prototype-b2.html: smaller icons, denser list, Windows caption buttons).
+ * B2 refinements of app-prototype-b2.html: smaller icons, denser list, Windows caption buttons),
+ * restyled as translucent panels over an animated background with a sidebar of tabs.
  *
  * Loaded only by the desktop app. The website keeps its own tokens (tokens.css): the names are
  * prefixed with --hud- so both sets can coexist. Components must use these properties instead
@@ -34,7 +35,19 @@
   --hud-glass-hi: rgba(28, 39, 68, 0.62);
   --hud-solid: rgba(11, 17, 33, 0.95);
   --hud-well: rgba(4, 8, 18, 0.55);
-  --hud-popover: #121a30;
+  --hud-popover: #161924;
+
+  /* Translucent panels over the animated background (--panel-alpha: Settings › Appearance) */
+  --panel-alpha: 0.8;
+  --hud-panel: rgba(14, 16, 26, var(--panel-alpha));
+  /* Accent of the scope on screen (the account's colour; set by the shell) */
+  --scope-accent: var(--hud-accent-1);
+  /* Uniform toolbar buttons: 32 x 32 boxes with 16 px stroke icons */
+  --hud-tb: 32px;
+  --hud-tb-icon: 16px;
+  --hud-tb-line: rgba(255, 255, 255, 0.09);
+  --hud-tb-fill: rgba(255, 255, 255, 0.04);
+  --hud-tb-hover: rgba(255, 255, 255, 0.1);
 
   /* Status */
   --hud-warn: #ffbf5e;
@@ -58,6 +71,9 @@
   --hud-radius-xl: 24px;
   --hud-radius-l: 18px;
   --hud-radius-m: 12px;
+  /* Content panels (main panel, assistant, maximized composer). The scope outline traces the main
+     panel with OUTLINE.panelRadius (shell/outline.ts): keep both equal. */
+  --hud-radius-panel: 14px;
   --hud-radius-pill: 999px;
 
   /* Sizes (B2: smaller icons, denser list; click targets stay at least --hud-hit) */
@@ -69,14 +85,10 @@
   --hud-avatar: 32px;
   --hud-avatar-compact: 28px;
   --hud-avatar-reading: 36px;
-  --hud-orb: 36px;
   --hud-orb-sm: 28px;
-  --hud-dock-width: 64px;
-  --hud-folder-pane: 220px;
+  --hud-side-width: 236px;
+  --hud-side-width-compact: 74px;
   --hud-tree-indent: 14px;
-  --hud-dock-icon: 36px;
-  --hud-compose-orb: 42px;
-  --hud-assistant-orb: 52px;
   --hud-unread-dot: 6px;
   --hud-account-dot: 6px;
   --hud-count-badge: 16px;

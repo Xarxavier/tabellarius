@@ -1,18 +1,13 @@
-<div class="space" aria-hidden="true">
-  <div class="stars far"></div>
-  <div class="stars"></div>
-  <div class="floor"></div>
-  <div class="vignette"></div>
-</div>
+<tab-backdrop />
 
 <header class="tbar" data-tauri-drag-region>
   <span class="brand" data-tauri-drag-region>
     <svg
-      width="26"
-      height="26"
+      width="22"
+      height="22"
       viewBox="0 0 32 32"
       fill="none"
-      stroke-width="1.7"
+      stroke-width="1.8"
       aria-hidden="true"
     >
       <ellipse
@@ -33,35 +28,114 @@
       <small class="version">v{{ version }}</small>
     }
   </span>
-  <button
-    #cmd
-    class="cmdbar glass"
-    type="button"
-    aria-haspopup="dialog"
-    aria-keyshortcuts="Control+K"
-    [attr.aria-expanded]="shell.paletteOpen()"
-    (click)="openPalette()"
-  >
-    <tab-icon name="search" />
-    <span class="grow">{{ 'shell.commandBar' | t }}</span>
-    <kbd>Ctrl</kbd><kbd>K</kbd>
-  </button>
-  <div class="tb-right">
-    <span class="sync-pill" role="status">
-      @if (sync.lastSyncedAt() && !sync.syncing()) {
-        <span class="live-dot" aria-hidden="true"></span>
-      }
-      {{ syncLabel() }}
-    </span>
+  @if (crumb(); as c) {
+    <span class="crumb" aria-hidden="true" data-tauri-drag-region>/</span>
+    <span class="crumb" data-tauri-drag-region>{{ c }}</span>
+  }
+  <span class="spacer" data-tauri-drag-region></span>
+  <span class="sync-pill" role="status">
+    <span class="live-dot" [class.pulse]="sync.syncing()" aria-hidden="true"></span>
+    {{ syncLabel() }}
+  </span>
+  <div class="tools" role="toolbar" [attr.aria-label]="'shell.toolbar' | t">
+    @let createLabel = (visibleView() === 'calendar' ? 'toolbar.newEvent' : 'toolbar.newMessage') | t;
     <button
-      class="icon-btn"
+      class="tool-btn primary"
+      type="button"
+      [attr.aria-label]="createLabel"
+      [title]="createLabel"
+      [disabled]="visibleView() === 'addingAccount'"
+      (click)="create()"
+    >
+      <tab-icon name="pen" />
+    </button>
+    <button
+      class="tool-btn"
       type="button"
       [attr.aria-label]="'shell.syncNow' | t"
+      [title]="'shell.syncNow' | t"
       [class.is-spinning]="sync.syncing()"
       [attr.aria-busy]="sync.syncing() || null"
       (click)="sync.start()"
     >
       <tab-icon name="sync" />
+    </button>
+    <button
+      #cmd
+      class="tool-btn"
+      type="button"
+      aria-haspopup="dialog"
+      aria-keyshortcuts="Control+K"
+      [attr.aria-expanded]="shell.paletteOpen()"
+      [attr.aria-label]="'shell.searchButton' | t"
+      [title]="'shell.commandBar' | t"
+      (click)="openPalette()"
+    >
+      <tab-icon name="search" />
+    </button>
+    <span class="sep-v" aria-hidden="true"></span>
+    <button
+      class="tool-btn"
+      type="button"
+      [attr.aria-label]="'toolbar.mail' | t"
+      [title]="'toolbar.mail' | t"
+      [attr.aria-pressed]="visibleView() === 'mail'"
+      (click)="switchTo('mail')"
+    >
+      <tab-icon name="mail" />
+    </button>
+    <button
+      class="tool-btn"
+      type="button"
+      [attr.aria-label]="'toolbar.calendar' | t"
+      [title]="'toolbar.calendar' | t"
+      [attr.aria-pressed]="visibleView() === 'calendar'"
+      (click)="switchTo('calendar')"
+    >
+      <tab-icon name="calendar" />
+    </button>
+    <button
+      #assistantBtn
+      class="tool-btn"
+      type="button"
+      [attr.aria-label]="'shell.assistant' | t"
+      [title]="'shell.assistant' | t"
+      [attr.aria-pressed]="shell.assistantOpen()"
+      (click)="setAssistant(!shell.assistantOpen())"
+    >
+      <tab-icon name="spark" />
+    </button>
+    <span class="sep-v" aria-hidden="true"></span>
+    <button
+      class="tool-btn"
+      type="button"
+      [attr.aria-label]="'shell.compactSidebar' | t"
+      [title]="'shell.compactSidebar' | t"
+      [attr.aria-pressed]="appearance.compactSidebar()"
+      (click)="appearance.toggleCompactSidebar()"
+    >
+      <tab-icon name="sidebar" />
+    </button>
+    <button
+      class="tool-btn"
+      type="button"
+      [attr.aria-label]="
+        (vault.state() === 'locked' ? 'toolbar.vaultLocked' : 'toolbar.vaultUnlockedLockNow') | t
+      "
+      [title]="(vault.state() === 'locked' ? 'toolbar.vaultLocked' : 'toolbar.lockVault') | t"
+      (click)="lockVault()"
+    >
+      <tab-icon [name]="vault.state() === 'locked' ? 'lock' : 'unlock'" />
+    </button>
+    <button
+      class="tool-btn"
+      type="button"
+      [attr.aria-label]="'toolbar.settings' | t"
+      [title]="'toolbar.settings' | t"
+      [attr.aria-pressed]="shell.settingsOpen()"
+      (click)="toggleSettings()"
+    >
+      <tab-icon name="gear" />
     </button>
   </div>
 </header>
@@ -115,51 +189,54 @@
 <tab-mail-open-banner />
 
 <div class="stage" [class.assist-on]="shell.assistantOpen()">
-  <tab-dock (toggleSettings)="toggleSettings()" (lock)="lockVault()" />
-  <!-- Settings, the add-account flow, the calendar, the assistant and the event sheet load on
-       first use (kept out of the initial bundle; the mail view is what a start shows). -->
-  @if (shell.settingsOpen()) {
-    @defer (on immediate) {
-      <tab-settings (back)="toggleSettings()" (lock)="lockVault()" />
-    } @placeholder {
-      <div class="defer-slot" aria-hidden="true"></div>
-    } @error {
-      <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
-    }
-  } @else if (shell.addingAccount()) {
-    @defer (on immediate) {
-      <tab-add-accounts (done)="accountsDone()" />
-    } @placeholder {
-      <div class="defer-slot" aria-hidden="true"></div>
-    } @error {
-      <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
-    }
-  } @else if (shell.module() === 'calendar') {
-    @defer (on immediate) {
-      <tab-calendar-page />
-    } @placeholder {
-      <div class="defer-slot" aria-hidden="true"></div>
-    } @error {
-      <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
-    }
-  } @else {
-    @if (shell.folderPaneOpen()) {
-      <tab-folder-tree />
-    }
-    <tab-message-list />
-    @if (shell.compose(); as request) {
-      @for (r of [request]; track r) {
-        <!-- The composer and its editor load on first use (kept out of the initial bundle). -->
-        @defer (on immediate) {
-          <tab-compose [request]="r" />
-        } @placeholder {
-          <div class="compose-slot"></div>
-        }
+  @let view = visibleView();
+  @let calendarShown = view === 'calendar';
+  @if (!calendarShown) {
+    <tab-folder-tree #side />
+  }
+  <main class="panel" #panel [class.joined]="!calendarShown">
+    <!-- Settings, the add-account flow, the calendar, the assistant and the event sheet load on
+         first use (kept out of the initial bundle; the mail view is what a start shows). -->
+    @if (view === 'settings') {
+      @defer (on immediate) {
+        <tab-settings (back)="toggleSettings()" (lock)="lockVault()" />
+      } @placeholder {
+        <div class="defer-slot" aria-hidden="true"></div>
+      } @error {
+        <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
+      }
+    } @else if (view === 'addingAccount') {
+      @defer (on immediate) {
+        <tab-add-accounts (done)="accountsDone()" />
+      } @placeholder {
+        <div class="defer-slot" aria-hidden="true"></div>
+      } @error {
+        <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
+      }
+    } @else if (calendarShown) {
+      @defer (on immediate) {
+        <tab-calendar-page />
+      } @placeholder {
+        <div class="defer-slot" aria-hidden="true"></div>
+      } @error {
+        <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
       }
     } @else {
-      <tab-reading-sheet />
+      <tab-message-list />
+      @if (shell.compose(); as request) {
+        @for (r of [request]; track r) {
+          <!-- The composer and its editor load on first use (kept out of the initial bundle). -->
+          @defer (on immediate) {
+            <tab-compose [request]="r" />
+          } @placeholder {
+            <div class="compose-slot"></div>
+          }
+        }
+      } @else {
+        <tab-reading-sheet />
+      }
     }
-  }
+  </main>
   @if (shell.assistantOpen()) {
     @defer (on immediate) {
       <tab-assistant-panel (collapse)="setAssistant(false)" />
@@ -168,20 +245,11 @@
     } @error {
       <p class="defer-error" role="alert">{{ 'shell.loadFailed' | t }}</p>
     }
-  } @else {
-    <button
-      #orb
-      class="ai-orb"
-      type="button"
-      aria-expanded="false"
-      [attr.aria-label]="'shell.openAssistant' | t"
-      [attr.data-label]="'shell.assistant' | t"
-      (click)="setAssistant(true)"
-    >
-      <span class="halo" aria-hidden="true"></span>
-      <span class="core" aria-hidden="true"><tab-icon name="spark" /></span>
-    </button>
   }
+  <tab-scope-outline
+    [side]="calendarShown ? null : (sideEl()?.nativeElement ?? null)"
+    [panel]="panelEl().nativeElement"
+  />
 </div>
 
 <!-- Only while there is no mail to show yet; other syncs show just the title-bar pill. -->
@@ -215,3 +283,7 @@
 }
 
 <tab-toast-host />
+
+@if (appearance.pointerRing()) {
+  <tab-pointer-ring />
+}

@@ -14,9 +14,9 @@ import { CommandPalette, Icon, PaletteItem, ToastHost, ToastService } from '@tab
 import { AssistantPanel } from './assistant/assistant-panel';
 import { CalendarPage } from './calendar/calendar-page';
 import { CalendarStore, visibleOccurrences } from './calendar/calendar-store';
-import { CalendarView } from './calendar/calendar-view';
+import { CALENDAR_VIEW_LABELS, CalendarView } from './calendar/calendar-view';
 import { EventEditor } from './calendar/event-editor';
-import { I18n, LANGUAGE_NAMES, TPipe } from './i18n';
+import { I18n, LANGUAGE_NAMES, MessageKey, TPipe } from './i18n';
 import { DesktopBridge } from './desktop-bridge';
 import { AddAccounts } from './mail/add-accounts';
 import { Compose } from './mail/compose';
@@ -24,17 +24,20 @@ import { CLOCK, MailStore } from './mail/mail-store';
 import { MailboxView } from './mail/mailbox-view';
 import { FolderTree } from './mail/folder-tree';
 import { MailActions } from './mail/mail-actions';
+import { folderName } from './mail/mail-queries';
 import { MessageList } from './mail/message-list';
 import { ReadingSheet } from './mail/reading-sheet';
 import { SyncService } from './mail/sync.service';
 import { Appearance } from './shell/appearance';
-import { Dock } from './shell/dock';
+import { Backdrop } from './shell/backdrop/backdrop';
 import { KeyboardService } from './shell/keyboard.service';
 import { buildPaletteEntries, PaletteCommand } from './shell/palette-items';
 import { Settings } from './shell/settings';
 import { MailNotifications } from './shell/mail-notifications.service';
 import { MailOpenBanner } from './shell/mail-open-banner';
-import { ShellState } from './shell/shell-state';
+import { PointerRing } from './shell/pointer-ring';
+import { ScopeOutline } from './shell/scope-outline';
+import { AppModule, ShellState } from './shell/shell-state';
 import { SnapMaximize } from './shell/snap-maximize';
 import { SyncOverlay } from './shell/sync-overlay';
 import { UpdateBanner } from './shell/update-banner';
@@ -46,24 +49,32 @@ import { Vault } from './vault/vault';
 /** Delay before the first sync, so the shell paints first. */
 const FIRST_SYNC_DELAY_MS = 350;
 
-/** The desktop shell ("Glass HUD"): title bar, dock, list, sheet, assistant and overlays. */
+/** What the content panel shows, in priority order: Settings, the add-account flow, a module. */
+export type ShellView = 'settings' | 'addingAccount' | 'calendar' | 'mail';
+
+/**
+ * The desktop shell: animated background, title bar with the toolbar, sidebar (accounts and
+ * folders) joined to the content panel by the scope outline, assistant and overlays.
+ */
 @Component({
   selector: 'tab-root',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     AddAccounts,
     AssistantPanel,
+    Backdrop,
     CalendarPage,
     EventEditor,
     CommandPalette,
     Compose,
-    Dock,
     Icon,
     LockScreen,
     MailOpenBanner,
     FolderTree,
     MessageList,
+    PointerRing,
     ReadingSheet,
+    ScopeOutline,
     Settings,
     SnapMaximize,
     SyncOverlay,
@@ -74,6 +85,8 @@ const FIRST_SYNC_DELAY_MS = 350;
   host: {
     // Maximized windows have square corners (see app.css).
     '[attr.data-maximized]': 'windowState.maximized() ? "" : null',
+    // Accent of the scope on screen: the account's colour, the app accent for all accounts.
+    '[style.--scope-accent]': 'scopeAccent()',
   },
   templateUrl: './app.html',
   styleUrl: './app.css',
@@ -88,7 +101,7 @@ export class App {
   private readonly calendarStore = inject(CalendarStore);
   private readonly view = inject(MailboxView);
   private readonly actions = inject(MailActions);
-  private readonly appearance = inject(Appearance);
+  protected readonly appearance = inject(Appearance);
   private readonly i18n = inject(I18n);
   private readonly toasts = inject(ToastService);
   private readonly bridge = inject(DesktopBridge);
@@ -98,7 +111,10 @@ export class App {
   private readonly now = inject(CLOCK);
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly cmdButton = viewChild.required<ElementRef<HTMLButtonElement>>('cmd');
-  private readonly orbButton = viewChild<ElementRef<HTMLButtonElement>>('orb');
+  private readonly assistantButton =
+    viewChild.required<ElementRef<HTMLButtonElement>>('assistantBtn');
+  protected readonly sideEl = viewChild('side', { read: ElementRef });
+  protected readonly panelEl = viewChild.required<ElementRef<HTMLElement>>('panel');
 
   protected readonly paletteQuery = signal('');
   private paletteOpener: HTMLElement | null = null;
@@ -136,6 +152,36 @@ export class App {
     );
   });
   protected readonly paletteItems = computed(() => this.paletteEntries().map((e) => e.item));
+
+  /** The account's colour while one account is on screen, else the app accent. */
+  protected readonly scopeAccent = computed(() => {
+    const scope = this.view.scope();
+    if (this.shell.module() === 'calendar' || scope === 'all') return null;
+    return this.store.accounts().find((a) => a.id === scope)?.color ?? null;
+  });
+
+  /** The single source of truth for what the content panel shows (template, crumb, create). */
+  protected readonly visibleView = computed<ShellView>(() => {
+    if (this.shell.settingsOpen()) return 'settings';
+    if (this.shell.addingAccount()) return 'addingAccount';
+    return this.shell.module() === 'calendar' ? 'calendar' : 'mail';
+  });
+
+  /** Where the user is, beside the app name: "Work / Inbox", "Calendar / Week", "Settings". */
+  protected readonly crumb = computed(() => {
+    const t = (key: MessageKey) => this.i18n.t(key);
+    const view = this.visibleView();
+    if (view === 'settings') return t('toolbar.settings');
+    if (view === 'addingAccount') return null;
+    if (view === 'calendar') {
+      return `${t('toolbar.calendar')} / ${t(CALENDAR_VIEW_LABELS[this.calendar.view()])}`;
+    }
+    const scope = this.view.scope();
+    const folder = folderName(this.view.folder(), this.store.folders(), t);
+    if (scope === 'all') return `${t('mail.list.allAccounts')} / ${folder}`;
+    const account = this.store.accounts().find((a) => a.id === scope);
+    return account ? `${account.label} / ${folder}` : folder;
+  });
 
   protected readonly syncLabel = computed(() => {
     if (this.store.starting()) return this.i18n.t('shell.openingMail');
@@ -277,6 +323,22 @@ export class App {
     }
   }
 
+  /**
+   * New event while the calendar is on screen, else a new message. Nothing while the add-account
+   * flow is shown: it replaces both modules, so a composer or event sheet would open unseen.
+   */
+  protected create(): void {
+    const view = this.visibleView();
+    if (view === 'addingAccount') return;
+    if (view === 'calendar') this.calendar.createAt(this.calendar.anchor());
+    else this.shell.openCompose();
+  }
+
+  protected switchTo(module: AppModule): void {
+    this.shell.settingsOpen.set(false);
+    this.shell.module.set(module);
+  }
+
   /** Leaving the add-account flow: bring the mail in if it never synced. */
   protected accountsDone(): void {
     this.shell.addingAccount.set(false);
@@ -285,7 +347,7 @@ export class App {
 
   protected setAssistant(open: boolean): void {
     this.shell.assistantOpen.set(open);
-    if (!open) requestAnimationFrame(() => this.orbButton()?.nativeElement.focus());
+    if (!open) requestAnimationFrame(() => this.assistantButton().nativeElement.focus());
   }
 
   protected toggleSettings(): void {

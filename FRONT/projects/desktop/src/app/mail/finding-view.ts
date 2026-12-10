@@ -76,10 +76,10 @@ const ICONS: Record<Finding['kind'], IconName> = {
       grid-template-columns: auto auto 1fr;
       gap: 0 10px;
       align-items: start;
-      padding: 13px 14px;
-      border-radius: 13px;
-      background: rgba(8, 10, 18, 0.82);
-      border: 1px solid rgba(255, 191, 94, 0.18);
+      padding: 9px 10px;
+      border-radius: 9px;
+      background: rgba(0, 0, 0, 0.22);
+      border: 1px solid rgba(255, 191, 94, 0.14);
       color: var(--hud-warn);
     }
     :host(.risk) {
@@ -93,9 +93,9 @@ const ICONS: Record<Finding['kind'], IconName> = {
     }
     .f-n {
       font-family: var(--hud-font-mono);
-      font-size: 11px;
-      opacity: 0.8;
-      margin-top: 3px;
+      font-size: 10.5px;
+      opacity: 0.9;
+      margin-top: 2px;
     }
     :host(:not(.risk):not(.info)) .f-n {
       color: var(--hud-warn-text);
@@ -108,19 +108,22 @@ const ICONS: Record<Finding['kind'], IconName> = {
       display: block;
       font-family: var(--hud-font-ui);
       font-weight: 600;
-      font-size: 13.5px;
-      color: var(--hud-text);
+      font-size: 12.5px;
+      color: #f3e6d3;
     }
     p {
-      font-size: 13.5px;
+      font-size: 12px;
       line-height: 1.5;
-      color: var(--hud-text-2);
+      color: #c9bfae;
       margin-top: 2px;
     }
     code {
       font-family: var(--hud-font-mono);
-      font-size: 12.5px;
+      font-size: 11px;
       color: var(--hud-text);
+      background: rgba(255, 255, 255, 0.05);
+      padding: 0 4px;
+      border-radius: 4px;
       overflow-wrap: anywhere;
     }
     .real {

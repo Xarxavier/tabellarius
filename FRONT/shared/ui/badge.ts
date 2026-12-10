@@ -12,17 +12,23 @@ export type BadgeTone = 'neutral' | 'warn' | 'risk' | 'ok';
     :host {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: 4px;
+      height: 18px;
       font-family: var(--hud-font-mono);
-      font-size: 10.5px;
-      font-weight: 500;
+      font-size: 9.5px;
+      font-weight: 600;
       letter-spacing: 0.08em;
       line-height: 1;
-      padding: 4px 8px;
-      border-radius: var(--hud-radius-pill);
-      border: 1px solid var(--hud-line-2);
+      padding: 0 6px;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(255, 255, 255, 0.04);
       color: var(--hud-text-2);
       white-space: nowrap;
+    }
+    :host ::ng-deep .ico {
+      width: 11px;
+      height: 11px;
     }
     :host(.badge-warn) {
       color: var(--hud-warn-text);
@@ -35,9 +41,9 @@ export type BadgeTone = 'neutral' | 'warn' | 'risk' | 'ok';
       border-color: rgba(255, 143, 128, 0.4);
     }
     :host(.badge-ok) {
-      color: var(--hud-accent-1);
-      border-color: color-mix(in srgb, var(--hud-accent-1) 40%, transparent);
-      background: color-mix(in srgb, var(--hud-accent-1) 7%, transparent);
+      color: var(--hud-ok);
+      background: rgba(111, 224, 184, 0.08);
+      border-color: rgba(111, 224, 184, 0.32);
     }
   `,
 })

@@ -293,9 +293,66 @@
         (input)="setGlow($event)"
       />
     </label>
+    <fieldset>
+      <legend>{{ 'settings.background' | t }}</legend>
+      <div class="opts four">
+        @for (variant of backgrounds; track variant) {
+          <label class="opt">
+            <input
+              type="radio"
+              name="background"
+              [value]="variant"
+              [checked]="appearance.background() === variant"
+              (change)="appearance.background.set(variant)"
+            />
+            <span>{{ backgroundLabel(variant) | t }}</span>
+          </label>
+        }
+      </div>
+    </fieldset>
     <label class="set-line">
-      <input type="checkbox" [checked]="appearance.starDrift()" (change)="setDrift($event)" />
+      {{ 'settings.backgroundIntensity' | t }}
+      <input
+        type="range"
+        [min]="intensityRange.min"
+        [max]="intensityRange.max"
+        step="0.05"
+        [value]="appearance.intensity()"
+        [disabled]="appearance.background() === 'none'"
+        (input)="setRange(appearance.intensity, $event)"
+      />
+    </label>
+    <label class="set-line">
+      {{ 'settings.panelOpacity' | t }}
+      <input
+        type="range"
+        [min]="opacityRange.min"
+        [max]="opacityRange.max"
+        step="0.01"
+        [value]="appearance.panelOpacity()"
+        (input)="setRange(appearance.panelOpacity, $event)"
+      />
+    </label>
+    <label class="set-line">
+      <input type="checkbox" [checked]="appearance.motion()" (change)="setMotion($event)" />
       {{ 'settings.starDrift' | t }}
+    </label>
+    <p class="muted small">{{ 'settings.backgroundNote' | t }}</p>
+    <label class="set-line">
+      <input
+        type="checkbox"
+        [checked]="appearance.pointerRing()"
+        (change)="setFlag(appearance.pointerRing, $event)"
+      />
+      {{ 'settings.pointerRing' | t }}
+    </label>
+    <label class="set-line">
+      <input
+        type="checkbox"
+        [checked]="appearance.compactSidebar()"
+        (change)="setFlag(appearance.compactSidebar, $event)"
+      />
+      {{ 'settings.compactSidebar' | t }}
     </label>
     <fieldset>
       <legend>{{ 'settings.density' | t }}</legend>

@@ -56,7 +56,7 @@ const EMPTY_CUSTOM: readonly [MessageKey, MessageKey] = ['mail.empty.folder.titl
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [ScrollingModule, Avatar, Badge, EmptyState, Icon, MovePicker, TPipe],
   providers: [VariableSizeScrollStrategy, { provide: VIRTUAL_SCROLL_STRATEGY, useExisting: VariableSizeScrollStrategy }],
-  host: { class: 'glass', role: 'region', '[attr.aria-label]': "i18n.t('mail.list.region')" },
+  host: { role: 'region', '[attr.aria-label]': "i18n.t('mail.list.region')" },
   templateUrl: './message-list.html',
   styleUrl: './message-list.css',
 })

@@ -1,82 +1,87 @@
+/* The reading pane shares the content panel's surface (app.css .panel). */
 :host {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-radius: var(--hud-radius-xl);
   overflow: hidden;
   position: relative;
-  background: linear-gradient(180deg, rgba(20, 28, 50, 0.92), var(--hud-solid));
-  border: 1px solid var(--hud-line);
-  -webkit-backdrop-filter: blur(22px);
-  backdrop-filter: blur(22px);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 30px 80px rgba(0, 0, 0, 0.5);
-}
-
-:host::after {
-  content: '';
-  position: absolute;
-  left: 12%;
-  right: 12%;
-  top: 0;
-  height: 1px;
-  pointer-events: none;
-  opacity: var(--hud-glow);
-  background: linear-gradient(90deg, transparent, var(--hud-accent-1), var(--hud-accent-2), transparent);
 }
 
 .sheet-head {
+  height: 56px;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 14px 0 30px;
+  gap: 10px;
+  padding: 0 16px 0 24px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .crumb {
+  flex: 1;
+  min-width: 0;
   font-family: var(--hud-font-mono);
   font-size: 11px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   color: var(--hud-text-3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* Uniform toolbar: the same 32 x 32 boxes as the title bar (hud-base.css .tool-btn). */
 .tools {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 4px;
-  border-radius: var(--hud-radius-pill);
-  background: rgba(6, 10, 22, 0.7);
-  border: 1px solid var(--hud-line);
+  gap: 6px;
   flex: none;
 }
 
-.tools .icon-btn,
-.tools .btn {
-  border-radius: var(--hud-radius-pill);
-}
-
 .tools .icon-btn {
-  width: var(--hud-hit);
-  height: var(--hud-hit);
+  width: var(--hud-tb);
+  height: var(--hud-tb);
+  border-radius: 8px;
+  border: 1px solid var(--hud-tb-line);
+  background: var(--hud-tb-fill);
+  color: #c9cdd8;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.tools .icon-btn:hover:not(:disabled) {
+  background: var(--hud-tb-hover);
+  color: #fff;
+}
+
+.tools .icon-btn:active:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.tools .icon-btn[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--scope-accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--scope-accent) 50%, transparent);
+  color: color-mix(in srgb, var(--scope-accent) 65%, #fff);
+}
+
+.tools .icon-btn ::ng-deep .ico {
+  width: var(--hud-tb-icon);
+  height: var(--hud-tb-icon);
+  stroke-width: 2.3;
 }
 
 .tools .btn {
-  min-height: var(--hud-hit);
+  min-height: var(--hud-tb);
 }
 
 .tools .sep {
   width: 1px;
   height: 20px;
-  background: var(--hud-line-2);
-  margin: 0 5px;
+  background: var(--hud-tb-line);
+  margin: 0 2px;
 }
 
 .tools ::ng-deep .flag-on {
@@ -86,25 +91,25 @@
 .sheet-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 18px 40px 120px 30px;
+  padding: 22px 28px 96px;
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 18px;
 }
 
 .p-subject {
-  font-size: 27px;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  max-width: 30em;
+  font-size: 20px;
+  line-height: 1.3;
+  letter-spacing: 0.005em;
+  max-width: 32em;
   overflow-wrap: anywhere;
 }
 
 .p-from {
   display: flex;
   align-items: center;
-  gap: 14px;
-  --av-size: var(--hud-avatar-reading);
+  gap: 12px;
+  --av-size: 38px;
   --av-font: 13px;
 }
 
@@ -125,7 +130,9 @@
   display: inline-block;
   max-width: 100%;
   margin-left: 4px;
-  font-size: 12.5px;
+  font-family: var(--hud-font-mono);
+  font-size: 11.5px;
+  color: var(--hud-text-2);
   overflow-wrap: anywhere;
 }
 
@@ -135,7 +142,7 @@
 }
 
 .p-to {
-  font-size: 13px;
+  font-size: 11.5px;
   color: var(--hud-text-3);
 }
 
@@ -144,11 +151,11 @@
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 10px 12px 10px 16px;
-  border-radius: 14px;
-  background: rgba(6, 10, 22, 0.6);
-  border: 1px solid var(--hud-line);
-  font-size: 13.5px;
+  padding: 8px 10px 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--hud-tb-line);
+  font-size: 12px;
   color: var(--hud-text-2);
 }
 
@@ -157,7 +164,7 @@
 }
 
 .imgbar .btn {
-  min-height: 34px;
+  min-height: 28px;
 }
 
 .ext-img {
@@ -194,22 +201,24 @@
 .atts {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .att {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 8px 8px 14px;
-  border-radius: 16px;
-  border: 1px solid var(--hud-line-2);
-  background: rgba(6, 10, 22, 0.55);
+  gap: 10px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--hud-tb-line);
+  background: rgba(255, 255, 255, 0.03);
   color: var(--hud-text-2);
 }
 
 .att.risky {
-  border-color: rgba(255, 143, 128, 0.5);
+  border-color: rgba(255, 143, 128, 0.45);
   background: rgba(255, 143, 128, 0.06);
   color: var(--hud-risk);
 }
@@ -222,12 +231,12 @@
 }
 
 .att-name span:first-child {
-  font-family: var(--hud-font-mono);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .att-name span:last-child {
-  font-size: 12px;
+  font-family: var(--hud-font-mono);
+  font-size: 10.5px;
   color: var(--hud-text-3);
 }
 
@@ -239,16 +248,16 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 13.5px;
-  color: var(--hud-text-2);
-  padding: 10px 12px 10px 16px;
-  border: 1px solid var(--hud-line);
-  border-radius: 14px;
-  background: rgba(6, 10, 22, 0.5);
+  font-size: 12.5px;
+  color: #bfeedd;
+  padding: 10px 12px;
+  border: 1px solid rgba(111, 224, 184, 0.25);
+  border-radius: 10px;
+  background: rgba(111, 224, 184, 0.06);
 }
 
 .trusted-note tab-icon {
-  color: var(--hud-accent-1);
+  color: var(--hud-ok);
 }
 
 .trusted-note .btn {
